@@ -1,0 +1,1388 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type {
+  DailyCountRecord,
+  HseRecord,
+  InventoryItem,
+  Permit,
+  PermitStatus,
+  PortalEntry,
+  PortalEntryStatus,
+  PortalModuleId,
+  PortalSeverity,
+  PublicCard,
+  QrSettings,
+  RecordKind,
+  SafetyColorCode,
+  Worker,
+} from '../types';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { parseEgyptianNationalId } from './egyptianId';
+import {
+  buildCodeCandidates,
+  getTodayIso,
+  normalizeWorkerCode,
+  safePhotoSrc,
+  type RecordFormInput,
+  type WorkerFormInput,
+} from './validation';
+
+export function isUserBootstrappedAdmin(email?: string | null, emailVerified?: boolean | null): boolean {
+  return !!email && emailVerified === true && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+}
+
+export async function checkIsAdmin(uid: string, email?: string | null, emailVerified?: boolean | null): Promise<boolean> {
+  if (isUserBootstrappedAdmin(email, emailVerified)) return true;
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function loadAdminDashboard(): Promise<{
+  workers: Worker[];
+  records: HseRecord[];
+  permits: Permit[];
+  portalEntries: PortalEntry[];
+  dailyCounts: DailyCountRecord[];
+  inventoryItems: InventoryItem[];
+  qrSettings: QrSettings;
+}> {
+  const defaultSettings: QrSettings = {
+    baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
+    companyLabel: 'RMED HSE MANAGEMENT',
+    dailyTotalHeadcount: 0,
+  };
+
+  let workers: Worker[] = [];
+  let records: HseRecord[] = [];
+  let permits: Permit[] = [];
+  let portalEntries: PortalEntry[] = [];
+  let dailyCounts: DailyCountRecord[] = [];
+  let inventoryItems: InventoryItem[] = [];
+  let qrSettings: QrSettings = defaultSettings;
+
+  try {
+    const workersSnap = await getDocs(
+      query(collection(db, 'workers'), orderBy('updatedAt', 'desc'), limit(200)),
+    );
+    workers = workersSnap.docs.map((d) => ({
+      ...(d.data() as Worker),
+      code: d.id,
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'workers');
+  }
+
+  try {
+    const recordsSnap = await getDocs(
+      query(collection(db, 'records'), orderBy('createdAt', 'desc'), limit(150)),
+    );
+    records = recordsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<HseRecord, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'records');
+  }
+
+  try {
+    const permitsSnap = await getDocs(
+      query(collection(db, 'permits'), orderBy('createdAt', 'desc'), limit(200)),
+    );
+    permits = permitsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<Permit, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'permits');
+  }
+
+  try {
+    const entriesSnap = await getDocs(
+      query(collection(db, 'portalEntries'), orderBy('createdAt', 'desc'), limit(250)),
+    );
+    portalEntries = entriesSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<PortalEntry, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'portalEntries');
+  }
+
+  try {
+    const countsSnap = await getDocs(
+      query(collection(db, 'dailyCounts'), orderBy('updatedAt', 'desc'), limit(200)),
+    );
+    dailyCounts = countsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<DailyCountRecord, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'dailyCounts');
+  }
+
+  try {
+    const invSnap = await getDocs(
+      query(collection(db, 'inventoryItems'), orderBy('updatedAt', 'desc'), limit(200)),
+    );
+    inventoryItems = invSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<InventoryItem, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'inventoryItems');
+  }
+
+  try {
+    const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
+    if (settingsSnap.exists()) {
+      const data = settingsSnap.data() as QrSettings;
+      qrSettings = {
+        baseUrl: data.baseUrl || defaultSettings.baseUrl,
+        companyLabel: data.companyLabel || defaultSettings.companyLabel,
+        dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
+        updatedBy: data.updatedBy,
+        updatedAt: data.updatedAt,
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'settings/qr');
+  }
+
+  return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
+}
+
+export async function loadPermitsForDate(date: string): Promise<Permit[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'permits'), where('date', '==', date), limit(150)),
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<Permit, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'permits');
+  }
+}
+
+export interface PermitFormInput {
+  permitNo: string;
+  zone: string;
+  contractor: string;
+  workerCount: number;
+  workType: string;
+  supervisor: string;
+  engineer?: string;
+  safetyOfficer?: string;
+  date: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  status: PermitStatus;
+  notes: string;
+}
+
+export async function savePermit(input: PermitFormInput, editId?: string): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const id = editId || `prm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const ref = doc(db, 'permits', id);
+  const now = serverTimestamp();
+
+  const payload = {
+    permitNo: input.permitNo.trim(),
+    zone: input.zone.trim(),
+    contractor: input.contractor.trim(),
+    workerCount: Math.max(0, Math.min(5000, Math.round(Number(input.workerCount) || 0))),
+    workType: input.workType.trim(),
+    supervisor: input.supervisor.trim(),
+    engineer: (input.engineer || '').trim(),
+    safetyOfficer: (input.safetyOfficer || '').trim(),
+    date: input.date.trim() || getTodayIso(),
+    endDate: (input.endDate || '').trim(),
+    startTime: (input.startTime || '').trim(),
+    endTime: (input.endTime || '').trim(),
+    status: input.status,
+    notes: input.notes.trim(),
+    updatedAt: now,
+  };
+
+  try {
+    if (editId) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdBy: uid,
+        createdAt: now,
+      });
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `permits/${id}`);
+  }
+}
+
+export async function updatePermitStatus(id: string, status: PermitStatus): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'permits', id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `permits/${id}`);
+  }
+}
+
+export async function deletePermit(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'permits', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `permits/${id}`);
+  }
+}
+
+export interface DailyCountInput {
+  date: string;
+  company: string;
+  safety: number;
+  total: number;
+  notes?: string;
+}
+
+function makeCompanyDateId(company: string, date: string): string {
+  const ascii = company
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 20);
+  // Deterministic hash so Arabic company names remain unique and match Firestore ID regex
+  let hash = 0;
+  for (let i = 0; i < company.trim().length; i++) {
+    hash = ((hash << 5) - hash + company.trim().charCodeAt(i)) | 0;
+  }
+  const h = Math.abs(hash).toString(36).slice(0, 8);
+  const safeDate = (date || getTodayIso()).replace(/[^0-9-]/g, '');
+  return `dc-${ascii || 'co'}-${h}-${safeDate}`.slice(0, 64);
+}
+
+export async function saveDailyCount(input: DailyCountInput, editId?: string): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  const company = input.company.trim();
+  if (!company) throw new Error('اسم الشركة مطلوب.');
+  const total = Math.max(0, Math.min(50000, Math.round(Number(input.total) || 0)));
+  const safety = Math.max(0, Math.min(5000, Math.round(Number(input.safety) || 0)));
+  if (safety > total) {
+    throw new Error('عدد أفراد السلامة لا يمكن أن يتجاوز إجمالي العمال.');
+  }
+  const date = input.date.trim() || getTodayIso();
+  const id = editId || makeCompanyDateId(company, date);
+  const ref = doc(db, 'dailyCounts', id);
+  const payload = {
+    date,
+    company,
+    safety,
+    total,
+    notes: (input.notes || '').trim().slice(0, 500),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdBy: uid,
+      });
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `dailyCounts/${id}`);
+  }
+}
+
+export async function deleteDailyCount(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'dailyCounts', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `dailyCounts/${id}`);
+  }
+}
+
+export interface InventoryInboundInput {
+  scope: 'store' | 'clinic';
+  existingItemId?: string;
+  name: string;
+  category: string;
+  unit: string;
+  qtyAdded: number;
+  minStock: number;
+  expiryDate?: string;
+  supplier?: string;
+  date: string;
+  notes?: string;
+}
+
+export async function saveInventoryInbound(input: InventoryInboundInput): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  const name = input.name.trim();
+  if (!name) throw new Error('اسم الصنف مطلوب.');
+  const qtyAdded = Math.max(1, Math.min(100000, Math.round(Number(input.qtyAdded) || 0)));
+  const minStock = Math.max(0, Math.min(10000, Math.round(Number(input.minStock) || 10)));
+  const safeDate = input.date.trim() || getTodayIso();
+  if (input.scope === 'clinic' && !input.expiryDate?.trim()) {
+    throw new Error('تاريخ الصلاحية مطلوب عند توريد أدوية للعيادة.');
+  }
+
+  const itemId =
+    input.existingItemId ||
+    `inv-${input.scope}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const itemRef = doc(db, 'inventoryItems', itemId);
+  const logId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const logRef = doc(db, 'portalEntries', logId);
+  const now = serverTimestamp();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(itemRef);
+      if (snap.exists()) {
+        const cur = snap.data() as InventoryItem;
+        tx.update(itemRef, {
+          name,
+          category: input.category.trim() || cur.category,
+          unit: input.unit.trim() || cur.unit,
+          qty: Math.min(1000000, (cur.qty || 0) + qtyAdded),
+          minStock,
+          expiryDate: (input.expiryDate || cur.expiryDate || '').trim(),
+          lastSupplier: (input.supplier || '').trim(),
+          lastInboundDate: safeDate,
+          updatedAt: now,
+        });
+      } else {
+        tx.set(itemRef, {
+          scope: input.scope,
+          name,
+          category: input.category.trim() || (input.scope === 'clinic' ? 'أدوية ومستلزمات' : 'PPE (مهمات وقاية)'),
+          unit: input.unit.trim() || 'قطعة',
+          qty: qtyAdded,
+          minStock,
+          expiryDate: (input.expiryDate || '').trim(),
+          lastSupplier: (input.supplier || '').trim(),
+          lastInboundDate: safeDate,
+          createdBy: uid,
+          updatedAt: now,
+        });
+      }
+
+      tx.set(logRef, {
+        module: input.scope === 'clinic' ? 'clinic' : 'store_stock',
+        title: `وارد: ${name}`,
+        reference: itemId.slice(0, 24),
+        location: input.scope === 'clinic' ? 'العيادة' : 'المخزن الرئيسي',
+        contractor: (input.supplier || '').trim(),
+        owner: '',
+        workerCode: '',
+        workerName: '',
+        status: 'Closed',
+        severity: 'Low',
+        quantity: qtyAdded,
+        date: safeDate,
+        notes: (input.notes || '').trim(),
+        txType: 'inbound',
+        subType: input.category.trim(),
+        calExpiry: (input.expiryDate || '').trim(),
+        createdBy: uid,
+        createdAt: now,
+      });
+    });
+    return itemId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `inventoryItems/${itemId}`);
+  }
+}
+
+export interface InventoryDispenseInput {
+  scope: 'store' | 'clinic';
+  itemId: string;
+  qty: number;
+  workerCode?: string;
+  workerName?: string;
+  contractor?: string;
+  location?: string;
+  diagnosis?: string;
+  date: string;
+  notes?: string;
+}
+
+export async function dispenseInventoryItem(input: InventoryDispenseInput): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  const qty = Math.max(1, Math.min(10000, Math.round(Number(input.qty) || 0)));
+  const linkedCode = normalizeWorkerCode(input.workerCode || '');
+  const linkedName = (input.workerName || '').trim();
+  const safeDate = input.date.trim() || getTodayIso();
+
+  const itemRef = doc(db, 'inventoryItems', input.itemId);
+  const logId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const logRef = doc(db, 'portalEntries', logId);
+  const now = serverTimestamp();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const itemSnap = await tx.get(itemRef);
+      if (!itemSnap.exists()) throw new Error('الصنف غير موجود في المخزن.');
+      const item = itemSnap.data() as InventoryItem;
+      if ((item.qty || 0) < qty) {
+        throw new Error(`الرصيد المتاح (${item.qty}) غير كافٍ لصرف (${qty}).`);
+      }
+
+      let workerExists = false;
+      if (linkedCode) {
+        const wSnap = await tx.get(doc(db, 'workers', linkedCode));
+        workerExists = wSnap.exists();
+      }
+
+      tx.update(itemRef, {
+        qty: item.qty - qty,
+        updatedAt: now,
+      });
+
+      const isClinic = input.scope === 'clinic';
+      const title = isClinic
+        ? `صرف دواء: ${item.name}`
+        : `صرف PPE: ${item.name}`;
+
+      tx.set(logRef, {
+        module: isClinic ? 'clinic' : 'store_stock',
+        title,
+        reference: input.itemId.slice(0, 24),
+        location: (input.location || (isClinic ? 'العيادة' : 'المخزن')).trim(),
+        contractor: (input.contractor || '').trim(),
+        owner: '',
+        workerCode: linkedCode,
+        workerName: linkedName,
+        status: 'Closed',
+        severity: 'Low',
+        quantity: qty,
+        date: safeDate,
+        notes: [input.diagnosis?.trim(), input.notes?.trim()].filter(Boolean).join(' — ').slice(0, 1500),
+        txType: 'outbound',
+        subType: item.unit,
+        createdBy: uid,
+        createdAt: now,
+      });
+
+      if (linkedCode && workerExists) {
+        const kind: RecordKind = isClinic ? 'incident' : 'ppe';
+        const counterKey = counterFieldForKind(kind);
+        tx.set(doc(db, 'publicCards', linkedCode, 'records', logId), {
+          workerCode: linkedCode,
+          kind,
+          title: isClinic ? 'زيارة عيادة / متابعة طبية' : `استلام من المخزن: ${item.name} (${qty} ${item.unit})`,
+          subtitle: isClinic ? 'clinic' : 'store_stock',
+          location: (input.location || (isClinic ? 'العيادة' : 'المخزن')).trim(),
+          quantity: qty,
+          date: safeDate,
+          notes: isClinic ? '' : (input.notes || '').trim(),
+          createdBy: uid,
+          createdAt: now,
+        });
+        tx.update(doc(db, 'workers', linkedCode), {
+          [counterKey]: increment(1),
+          updatedAt: now,
+        });
+        tx.update(doc(db, 'publicCards', linkedCode), {
+          [counterKey]: increment(1),
+          updatedAt: now,
+        });
+      }
+    });
+    return logId;
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('غير كافٍ') || error.message.includes('غير موجود'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `inventoryItems/${input.itemId}`);
+  }
+}
+
+export async function deleteInventoryItem(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'inventoryItems', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `inventoryItems/${id}`);
+  }
+}
+
+export interface PortalEntryInput {
+  module: PortalModuleId;
+  title: string;
+  reference: string;
+  location: string;
+  contractor: string;
+  owner: string;
+  workerCode?: string;
+  workerName?: string;
+  status: PortalEntryStatus;
+  severity: PortalSeverity;
+  quantity: number;
+  date: string;
+  notes: string;
+  // Optional legacy domain fields
+  dueDate?: string;
+  closeDate?: string;
+  closedByCompany?: string;
+  colorCode?: SafetyColorCode;
+  itemCode?: string;
+  serial?: string;
+  calExpiry?: string;
+  operator?: string;
+  directCause?: string;
+  rootCause?: string;
+  correctiveAction?: string;
+  preventiveAction?: string;
+  bodyPart?: string;
+  injuryNature?: string;
+  classification?: string;
+  warningNo?: string;
+  amount?: number;
+  attendance?: number;
+  hours?: number;
+  txType?: string;
+  subType?: string;
+  extraJson?: string;
+}
+
+function mapPortalModuleToRecordKind(module: PortalModuleId): RecordKind {
+  if (
+    module === 'induction' ||
+    module === 'weekly' ||
+    module === 'minutes' ||
+    module === 'evaluation' ||
+    module === 'contractor_eval'
+  ) {
+    return 'training';
+  }
+  if (module === 'store_stock' || module === 'safety_harness') {
+    return 'ppe';
+  }
+  return 'incident';
+}
+
+export async function savePortalEntry(input: PortalEntryInput, editId?: string): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const id = editId || `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const ref = doc(db, 'portalEntries', id);
+  const linkedCode = normalizeWorkerCode(input.workerCode || '');
+  const linkedName = (input.workerName || '').trim();
+  const safeDate = input.date.trim() || getTodayIso();
+  const safeQty = Math.max(0, Math.min(100000, Math.round(Number(input.quantity) || 0)));
+
+  const fields = {
+    title: input.title.trim().slice(0, 200),
+    reference: (input.reference || '').trim().slice(0, 60),
+    location: (input.location || '').trim().slice(0, 140),
+    contractor: (input.contractor || '').trim().slice(0, 100),
+    owner: (input.owner || '').trim().slice(0, 120),
+    workerCode: linkedCode,
+    workerName: linkedName.slice(0, 120),
+    status: input.status,
+    severity: input.severity,
+    quantity: safeQty,
+    date: safeDate,
+    notes: (input.notes || '').trim().slice(0, 1500),
+    dueDate: (input.dueDate || '').trim(),
+    closeDate: (input.closeDate || '').trim(),
+    closedByCompany: (input.closedByCompany || '').trim().slice(0, 100),
+    colorCode: (input.colorCode || '') as SafetyColorCode,
+    itemCode: (input.itemCode || '').trim().slice(0, 60),
+    serial: (input.serial || '').trim().slice(0, 80),
+    calExpiry: (input.calExpiry || '').trim(),
+    operator: (input.operator || '').trim().slice(0, 120),
+    directCause: (input.directCause || '').trim().slice(0, 500),
+    rootCause: (input.rootCause || '').trim().slice(0, 500),
+    correctiveAction: (input.correctiveAction || '').trim().slice(0, 500),
+    preventiveAction: (input.preventiveAction || '').trim().slice(0, 500),
+    bodyPart: (input.bodyPart || '').trim().slice(0, 100),
+    injuryNature: (input.injuryNature || '').trim().slice(0, 100),
+    classification: (input.classification || '').trim().slice(0, 160),
+    warningNo: (input.warningNo || '').trim().slice(0, 40),
+    amount: Math.max(0, Math.min(10000000, Number(input.amount) || 0)),
+    attendance: Math.max(0, Math.min(50000, Math.round(Number(input.attendance) || 0))),
+    hours: Math.max(0, Math.min(100000, Number(input.hours) || 0)),
+    txType: (input.txType || '').trim().slice(0, 40),
+    subType: (input.subType || '').trim().slice(0, 100),
+    extraJson: (input.extraJson || '').trim().slice(0, 4000),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+
+    if (editId) {
+      batch.update(ref, fields);
+      if (linkedCode) {
+        const publicRecRef = doc(db, 'publicCards', linkedCode, 'records', id);
+        const existingRec = await getDoc(publicRecRef);
+        const safeTitle = input.module === 'clinic' ? 'زيارة عيادة / متابعة طبية' : fields.title;
+        const safeNotes = input.module === 'clinic' ? '' : fields.notes;
+        if (existingRec.exists()) {
+          batch.update(publicRecRef, {
+            title: safeTitle,
+            subtitle: input.module,
+            location: fields.location,
+            quantity: Math.min(10000, safeQty),
+            date: safeDate,
+            notes: safeNotes,
+          });
+        } else {
+          const workerSnap = await getDoc(doc(db, 'workers', linkedCode));
+          if (workerSnap.exists()) {
+            const kind = mapPortalModuleToRecordKind(input.module);
+            const counterKey = counterFieldForKind(kind);
+            batch.set(publicRecRef, {
+              workerCode: linkedCode,
+              kind,
+              title: safeTitle,
+              subtitle: input.module,
+              location: fields.location,
+              quantity: Math.min(10000, safeQty),
+              date: safeDate,
+              notes: safeNotes,
+              createdBy: uid,
+              createdAt: now,
+            });
+            batch.update(doc(db, 'workers', linkedCode), {
+              [counterKey]: increment(1),
+              updatedAt: now,
+            });
+            batch.update(doc(db, 'publicCards', linkedCode), {
+              [counterKey]: increment(1),
+              updatedAt: now,
+            });
+          }
+        }
+      }
+    } else {
+      batch.set(ref, {
+        ...fields,
+        module: input.module,
+        createdBy: uid,
+        createdAt: now,
+      });
+
+      // Mirror public-safe copy directly onto the worker's QR badge profile
+      if (linkedCode) {
+        const workerSnap = await getDoc(doc(db, 'workers', linkedCode));
+        if (workerSnap.exists()) {
+          const kind = mapPortalModuleToRecordKind(input.module);
+          const counterKey = counterFieldForKind(kind);
+          const safeTitle = input.module === 'clinic' ? 'زيارة عيادة / متابعة طبية' : fields.title;
+          const safeNotes = input.module === 'clinic' ? '' : fields.notes;
+          batch.set(doc(db, 'publicCards', linkedCode, 'records', id), {
+            workerCode: linkedCode,
+            kind,
+            title: safeTitle,
+            subtitle: input.module,
+            location: fields.location,
+            quantity: Math.min(10000, safeQty),
+            date: safeDate,
+            notes: safeNotes,
+            createdBy: uid,
+            createdAt: now,
+          });
+          batch.update(doc(db, 'workers', linkedCode), {
+            [counterKey]: increment(1),
+            updatedAt: now,
+          });
+          batch.update(doc(db, 'publicCards', linkedCode), {
+            [counterKey]: increment(1),
+            updatedAt: now,
+          });
+        }
+      }
+    }
+
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `portalEntries/${id}`);
+  }
+}
+
+export async function deletePortalEntry(id: string): Promise<void> {
+  try {
+    const entryRef = doc(db, 'portalEntries', id);
+    const snap = await getDoc(entryRef);
+    const batch = writeBatch(db);
+    batch.delete(entryRef);
+    if (snap.exists()) {
+      const data = snap.data() as PortalEntry;
+      if (data.workerCode) {
+        const linkedCode = normalizeWorkerCode(data.workerCode);
+        const pubRecRef = doc(db, 'publicCards', linkedCode, 'records', id);
+        const pubSnap = await getDoc(pubRecRef);
+        if (pubSnap.exists()) {
+          const recKind = (pubSnap.data().kind as RecordKind) || mapPortalModuleToRecordKind(data.module);
+          const counterKey = counterFieldForKind(recKind);
+          const now = serverTimestamp();
+          batch.delete(pubRecRef);
+          batch.update(doc(db, 'workers', linkedCode), { [counterKey]: increment(-1), updatedAt: now });
+          batch.update(doc(db, 'publicCards', linkedCode), { [counterKey]: increment(-1), updatedAt: now });
+        }
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `portalEntries/${id}`);
+  }
+}
+
+/**
+ * Ultra-low-quota public QR lookup:
+ * Fetches 1 document at /publicCards/{code} and lists ONLY records scoped under it.
+ */
+export async function loadPublicQrProfile(rawCode: string): Promise<{
+  card: PublicCard | null;
+  records: HseRecord[];
+}> {
+  const candidates = buildCodeCandidates(rawCode);
+  for (const code of candidates) {
+    try {
+      const cardSnap = await getDoc(doc(db, 'publicCards', code));
+      if (cardSnap.exists()) {
+        const card = { ...(cardSnap.data() as PublicCard), code: cardSnap.id };
+        const recSnap = await getDocs(
+          query(collection(db, 'publicCards', code, 'records'), limit(60)),
+        );
+        const records = recSnap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<HseRecord, 'id'>),
+          }))
+          .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        return { card, records };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
+    }
+  }
+  return { card: null, records: [] };
+}
+
+export async function loadWorkerPrivateDetails(workerCode: string): Promise<Worker | null> {
+  const code = normalizeWorkerCode(workerCode);
+  if (!code) return null;
+  try {
+    const snap = await getDoc(doc(db, 'workers', code));
+    if (!snap.exists()) return null;
+    return { ...(snap.data() as Worker), code: snap.id };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `workers/${code}`);
+  }
+}
+
+export function subscribePublicCard(
+  workerCode: string,
+  onCard: (card: PublicCard) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const code = normalizeWorkerCode(workerCode);
+  return onSnapshot(
+    doc(db, 'publicCards', code),
+    (snap) => {
+      if (!snap.exists()) return;
+      onCard({ ...(snap.data() as PublicCard), code: snap.id });
+    },
+    (error) => {
+      if (onError) onError(error);
+      else handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
+    },
+  );
+}
+
+export interface SaveWorkerResult {
+  status: 'created' | 'updated' | 'renamed' | 'duplicate_rehab';
+  code: string;
+  workerName: string;
+  message: string;
+}
+
+export async function saveWorkerAtomic(
+  input: WorkerFormInput,
+  isEdit: boolean,
+  originalCode?: string,
+): Promise<SaveWorkerResult> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const newCode = normalizeWorkerCode(input.code);
+  const oldCode = normalizeWorkerCode(originalCode || '');
+  const now = serverTimestamp();
+  const cleanPhoto = safePhotoSrc(input.photoUrl);
+
+  const nidInfo = parseEgyptianNationalId(input.nationalId);
+  if (!nidInfo.valid) {
+    throw new Error(nidInfo.error || 'رقم البطاقة غير صحيح.');
+  }
+  if (!nidInfo.ageEligible) {
+    throw new Error(nidInfo.ageError || 'العمر غير مسموح به (يجب أن يكون بين 18 و60 سنة).');
+  }
+
+  const normalizedNid = nidInfo.nationalId;
+  const extractedFields = {
+    nationalId: normalizedNid,
+    birthDate: nidInfo.birthDate || '',
+    age: nidInfo.age || 0,
+    governorate: nidInfo.governorate || '',
+    gender: nidInfo.gender || '',
+  };
+
+  try {
+    // 1) Duplicate National ID check (triggers automatic Re-induction notification + log!)
+    const dupQuery = await getDocs(
+      query(collection(db, 'workers'), where('nationalId', '==', normalizedNid), limit(2)),
+    );
+    const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== (oldCode || newCode));
+
+    if (conflictingDoc) {
+      const existingWorker = conflictingDoc.data() as Worker;
+      const existingCode = conflictingDoc.id;
+      const reinductId = `reind-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const today = getTodayIso();
+
+      const batch = writeBatch(db);
+      const rehabRec = {
+        workerCode: existingCode,
+        kind: 'training' as RecordKind,
+        title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
+        subtitle: 'إعادة توعية تلقائية',
+        location: 'مكتب السلامة / البوابة',
+        quantity: 1,
+        date: today,
+        notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
+        createdBy: uid,
+        createdAt: now,
+      };
+      batch.set(doc(db, 'records', reinductId), {
+        ...rehabRec,
+        workerName: existingWorker.name || existingCode,
+      });
+      batch.set(doc(db, 'publicCards', existingCode, 'records', reinductId), rehabRec);
+
+      const mergedNotes = existingWorker.notes?.includes('إعادة توعية')
+        ? existingWorker.notes
+        : `${existingWorker.notes ? `${existingWorker.notes} | ` : ''}تم تفعيل إعادة التوعية تلقائياً بتاريخ ${today}`;
+
+      batch.update(doc(db, 'workers', existingCode), {
+        isRehab: true,
+        notes: mergedNotes.slice(0, 1000),
+        trainingCount: increment(1),
+        updatedAt: now,
+      });
+      batch.update(doc(db, 'publicCards', existingCode), {
+        isRehab: true,
+        trainingCount: increment(1),
+        updatedAt: now,
+      });
+      await batch.commit();
+
+      return {
+        status: 'duplicate_rehab',
+        code: existingCode,
+        workerName: existingWorker.name,
+        message: `الرقم القومي (${normalizedNid}) مسجل مسبقاً للعامل "${existingWorker.name}" بكود (${existingCode}). تم منع التكرار وتسجيل جلسة إعادة توعية وتفعيل شارة إعادة التأهيل تلقائياً.`,
+      };
+    }
+
+    const commonProfile = {
+      name: input.name.trim(),
+      nameEn: input.nameEn.trim(),
+      job: input.job.trim(),
+      company: input.company.trim(),
+      hireDate: input.hireDate.trim(),
+      status: input.status,
+      isRehab: Boolean(input.isRehab),
+      photoUrl: cleanPhoto,
+      updatedAt: now,
+    };
+
+    // 2) Edit WITH Code Rename (atomic migration preserving all history & QR link!)
+    if (isEdit && oldCode && oldCode !== newCode) {
+      const targetExists = await getDoc(doc(db, 'workers', newCode));
+      if (targetExists.exists()) {
+        throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+      }
+      const oldWorkerSnap = await getDoc(doc(db, 'workers', oldCode));
+      if (!oldWorkerSnap.exists()) {
+        throw new Error(`لم يتم العثور على العامل الأصلي (${oldCode}).`);
+      }
+      const oldData = oldWorkerSnap.data() as Worker;
+      const oldPublicRecs = await getDocs(
+        query(collection(db, 'publicCards', oldCode, 'records'), limit(100)),
+      );
+      const oldAdminRecs = await getDocs(
+        query(collection(db, 'records'), where('workerCode', '==', oldCode), limit(100)),
+      );
+
+      const batch = writeBatch(db);
+      const counters = {
+        trainingCount: oldData.trainingCount || 0,
+        incidentCount: oldData.incidentCount || 0,
+        ppeCount: oldData.ppeCount || 0,
+      };
+      batch.set(doc(db, 'workers', newCode), {
+        ...commonProfile,
+        ...extractedFields,
+        ...counters,
+        code: newCode,
+        health: input.health.trim(),
+        phone: input.phone.trim(),
+        emergency: input.emergency.trim(),
+        kin: input.kin.trim(),
+        notes: input.notes.trim(),
+        createdBy: uid,
+        createdAt: now,
+      });
+      batch.set(doc(db, 'publicCards', newCode), {
+        ...commonProfile,
+        ...counters,
+        code: newCode,
+      });
+
+      // Migrate QR-linked subcollection records
+      oldPublicRecs.docs.forEach((d) => {
+        const rd = d.data();
+        batch.set(doc(db, 'publicCards', newCode, 'records', d.id), {
+          ...rd,
+          workerCode: newCode,
+          createdBy: uid,
+          createdAt: now,
+        });
+        batch.delete(d.ref);
+      });
+
+      // Migrate master admin log records (new doc IDs because workerCode & createdAt are immutable on update)
+      oldAdminRecs.docs.forEach((d, idx) => {
+        const rd = d.data();
+        const newRecId = `rec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+        batch.set(doc(db, 'records', newRecId), {
+          ...rd,
+          workerCode: newCode,
+          workerName: input.name.trim(),
+          createdBy: uid,
+          createdAt: now,
+        });
+        batch.delete(d.ref);
+      });
+
+      // Keep linked portal entries pointing to the new worker code
+      const oldPortalEntries = await getDocs(
+        query(collection(db, 'portalEntries'), where('workerCode', '==', oldCode), limit(100)),
+      );
+      oldPortalEntries.docs.forEach((d) => {
+        batch.update(d.ref, {
+          workerCode: newCode,
+          workerName: input.name.trim(),
+        });
+      });
+
+      batch.delete(doc(db, 'publicCards', oldCode));
+      batch.delete(doc(db, 'workers', oldCode));
+      await batch.commit();
+
+      return {
+        status: 'renamed',
+        code: newCode,
+        workerName: input.name.trim(),
+        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode} ونقل جميع سجلاته وربطه بكود QR الجديد.`,
+      };
+    }
+
+    const workerRef = doc(db, 'workers', newCode);
+    const cardRef = doc(db, 'publicCards', newCode);
+    const batch = writeBatch(db);
+
+    if (isEdit) {
+      batch.update(workerRef, {
+        ...commonProfile,
+        ...extractedFields,
+        health: input.health.trim(),
+        phone: input.phone.trim(),
+        emergency: input.emergency.trim(),
+        kin: input.kin.trim(),
+        notes: input.notes.trim(),
+      });
+      batch.update(cardRef, commonProfile);
+      await batch.commit();
+      return {
+        status: 'updated',
+        code: newCode,
+        workerName: input.name.trim(),
+        message: `تم تحديث بيانات العامل "${input.name.trim()}" ومزامنة كود الـ QR.`,
+      };
+    }
+
+    // 3) Create new worker (strict duplicate code prevention)
+    const existsSnap = await getDoc(workerRef);
+    if (existsSnap.exists()) {
+      throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+    }
+
+    const newCommon = {
+      ...commonProfile,
+      code: newCode,
+      trainingCount: 0,
+      incidentCount: 0,
+      ppeCount: 0,
+    };
+    batch.set(workerRef, {
+      ...newCommon,
+      ...extractedFields,
+      health: input.health.trim(),
+      phone: input.phone.trim(),
+      emergency: input.emergency.trim(),
+      kin: input.kin.trim(),
+      notes: input.notes.trim(),
+      createdBy: uid,
+      createdAt: now,
+    });
+    batch.set(cardRef, newCommon);
+    await batch.commit();
+
+    return {
+      status: 'created',
+      code: newCode,
+      workerName: input.name.trim(),
+      message: `تم تسجيل العامل "${input.name.trim()}" (${newCode}) وتوليد كود الـ QR الخاص به.`,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('مستخدم بالفعل') ||
+        error.message.includes('غير صحيح') ||
+        error.message.includes('مسموح به') ||
+        error.message.includes('لم يتم العثور'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, `workers/${newCode}`);
+  }
+}
+
+export async function deleteWorkerAtomic(workerCode: string): Promise<void> {
+  const code = normalizeWorkerCode(workerCode);
+  try {
+    const subRecords = await getDocs(query(collection(db, 'publicCards', code, 'records'), limit(100)));
+    const batch = writeBatch(db);
+    subRecords.docs.forEach((d) => {
+      batch.delete(d.ref);
+      batch.delete(doc(db, 'records', d.id));
+    });
+    batch.delete(doc(db, 'publicCards', code));
+    batch.delete(doc(db, 'workers', code));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workers/${code}`);
+  }
+}
+
+function counterFieldForKind(kind: RecordKind): 'trainingCount' | 'incidentCount' | 'ppeCount' {
+  if (kind === 'training') return 'trainingCount';
+  if (kind === 'incident') return 'incidentCount';
+  return 'ppeCount';
+}
+
+export async function addRecordAtomic(input: RecordFormInput, workerName: string): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const code = normalizeWorkerCode(input.workerCode);
+  const recordId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const now = serverTimestamp();
+  const counterKey = counterFieldForKind(input.kind);
+
+  const publicRec = {
+    workerCode: code,
+    kind: input.kind,
+    title: input.title.trim(),
+    subtitle: input.subtitle.trim(),
+    location: input.location.trim(),
+    quantity: Number(input.quantity) || 0,
+    date: input.date.trim(),
+    notes: input.notes.trim(),
+    createdBy: uid,
+    createdAt: now,
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'records', recordId), {
+      ...publicRec,
+      workerName: workerName.trim() || code,
+    });
+    batch.set(doc(db, 'publicCards', code, 'records', recordId), publicRec);
+    batch.update(doc(db, 'workers', code), {
+      [counterKey]: increment(1),
+      updatedAt: now,
+    });
+    batch.update(doc(db, 'publicCards', code), {
+      [counterKey]: increment(1),
+      updatedAt: now,
+    });
+    await batch.commit();
+    return recordId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `records/${recordId}`);
+  }
+}
+
+export async function deleteRecordAtomic(record: HseRecord): Promise<void> {
+  const code = normalizeWorkerCode(record.workerCode);
+  const counterKey = counterFieldForKind(record.kind);
+  const now = serverTimestamp();
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'records', record.id));
+    batch.delete(doc(db, 'publicCards', code, 'records', record.id));
+    batch.update(doc(db, 'workers', code), {
+      [counterKey]: increment(-1),
+      updatedAt: now,
+    });
+    batch.update(doc(db, 'publicCards', code), {
+      [counterKey]: increment(-1),
+      updatedAt: now,
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `records/${record.id}`);
+  }
+}
+
+export async function saveQrSettings(
+  baseUrl: string,
+  companyLabel: string,
+  dailyTotalHeadcount?: number,
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const ref = doc(db, 'settings', 'qr');
+  try {
+    const existing = await getDoc(ref);
+    const currentHeadcount = existing.exists() ? (existing.data().dailyTotalHeadcount ?? 0) : 0;
+    const payload = {
+      baseUrl: baseUrl.trim(),
+      companyLabel: companyLabel.trim(),
+      dailyTotalHeadcount:
+        typeof dailyTotalHeadcount === 'number'
+          ? Math.max(0, Math.min(50000, Math.round(dailyTotalHeadcount)))
+          : currentHeadcount,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    };
+    const batch = writeBatch(db);
+    if (existing.exists()) {
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, payload);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/qr');
+  }
+}
+
+/**
+ * Explicit user-triggered sample data loader (workers + permits + linked records).
+ */
+export async function seedSampleWorkers(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const now = serverTimestamp();
+  const samples = [
+    {
+      code: 'RM-9751',
+      name: 'أحمد محمود حسن',
+      nameEn: 'Ahmed Mahmoud Hassan',
+      nationalId: '29105141234567',
+      job: 'كهربائي',
+      company: 'RMED Contracting',
+      hireDate: '2025-02-15',
+      health: 'سليم',
+      phone: '01012345678',
+      emergency: '01098765432',
+      kin: 'أخ',
+      status: 'Active' as const,
+      notes: 'مؤهل للعمل على اللوحات الكهربائية ذات الجهد المنخفض.',
+      isRehab: false,
+      photoUrl: '',
+    },
+    {
+      code: 'RM-9752',
+      name: 'محمد سيد إبراهيم',
+      nameEn: 'Mohamed Sayed Ibrahim',
+      nationalId: '28808221234568',
+      job: 'مشرف سلامة',
+      company: 'RMED HSE Team',
+      hireDate: '2024-11-01',
+      health: 'سليم',
+      phone: '01122334455',
+      emergency: '01155443322',
+      kin: 'زوجة',
+      status: 'Active' as const,
+      notes: '',
+      isRehab: false,
+      photoUrl: '',
+    },
+    {
+      code: 'RM-9753',
+      name: 'خالد عبد الرحمن علي',
+      nameEn: 'Khaled Abdelrahman Ali',
+      nationalId: '29501101234569',
+      job: 'حداد',
+      company: 'RMED Contracting',
+      hireDate: '2025-04-10',
+      health: 'ضغط',
+      phone: '01233445566',
+      emergency: '01266554433',
+      kin: 'أب',
+      status: 'Active' as const,
+      notes: 'إعادة تأهيل سلامة بعد ملاحظة عدم ارتداء حزام الأمان.',
+      isRehab: true,
+      photoUrl: '',
+    },
+  ];
+
+  const batch = writeBatch(db);
+  for (const w of samples) {
+    const publicPart = {
+      code: w.code,
+      name: w.name,
+      nameEn: w.nameEn,
+      job: w.job,
+      company: w.company,
+      hireDate: w.hireDate,
+      status: w.status,
+      isRehab: w.isRehab,
+      photoUrl: w.photoUrl,
+      trainingCount: 0,
+      incidentCount: 0,
+      ppeCount: 0,
+      updatedAt: now,
+    };
+    batch.set(doc(db, 'workers', w.code), {
+      ...publicPart,
+      nationalId: w.nationalId,
+      health: w.health,
+      phone: w.phone,
+      emergency: w.emergency,
+      kin: w.kin,
+      notes: w.notes,
+      createdBy: uid,
+      createdAt: now,
+    });
+    batch.set(doc(db, 'publicCards', w.code), publicPart);
+  }
+  await batch.commit();
+
+  await addRecordAtomic(
+    {
+      workerCode: 'RM-9751',
+      kind: 'training',
+      title: 'السلامة الكهربائية وعزل الطاقة (LOTO)',
+      subtitle: 'تدريب تعريفي إلزامي',
+      location: 'B3',
+      quantity: 1,
+      date: getTodayIso(),
+      notes: 'اجتاز الاختبار العملي بنجاح.',
+    },
+    'أحمد محمود حسن',
+  );
+  await addRecordAtomic(
+    {
+      workerCode: 'RM-9751',
+      kind: 'ppe',
+      title: 'خوذة أمان + قفازات عازلة للكهرباء',
+      subtitle: 'صرف من المخزن',
+      location: 'مخزن المهمات A',
+      quantity: 2,
+      date: getTodayIso(),
+      notes: 'تم التوقيع بالاستلام.',
+    },
+    'أحمد محمود حسن',
+  );
+  await addRecordAtomic(
+    {
+      workerCode: 'RM-9753',
+      kind: 'incident',
+      title: 'ملاحظة سلامة: العمل بدون حزام أمان',
+      subtitle: 'مخالفة سلوكية — إعادة تأهيل',
+      location: 'Zone 08',
+      quantity: 1,
+      date: getTodayIso(),
+      notes: 'تم إيقاف العمل وإلحاق العامل بجلسة توعية فورية.',
+    },
+    'خالد عبد الرحمن علي',
+  );
+}
+
+export async function seedSamplePermits(date: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+
+  const now = serverTimestamp();
+  const samplePermits: Array<Omit<Permit, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>> = [
+    { permitNo: 'PRM-2026-0809', zone: 'B3', contractor: 'السلام', workerCount: 12, workType: 'Cold', supervisor: 'محمد صبره', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0819', zone: 'Zone 08', contractor: 'المغربل', workerCount: 3, workType: 'Lifting Works', supervisor: 'أدهم الشريف', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0813', zone: 'Zone 02 / 07', contractor: 'المغربل', workerCount: 45, workType: 'Cold', supervisor: 'عبدالجواد رمضان', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0825', zone: 'B11', contractor: 'السلام', workerCount: 3, workType: 'Lifting Works', supervisor: 'عمرو مجدي', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0810', zone: 'B3', contractor: 'السلام', workerCount: 12, workType: 'Work at Height', supervisor: 'محمد صبره', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0827', zone: 'B10', contractor: 'السلام', workerCount: 7, workType: 'Work at Height', supervisor: 'محمد صبره', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0814', zone: 'Plot 2', contractor: 'ساسكون', workerCount: 18, workType: 'Cold', supervisor: 'عماد سعيد', date, status: 'Open', notes: '' },
+    { permitNo: 'PRM-2026-0817', zone: 'Zone 08 / 09', contractor: 'المغربل', workerCount: 26, workType: 'Cold', supervisor: 'عبدالجواد رمضان', date, status: 'Open', notes: '' },
+  ];
+
+  const batch = writeBatch(db);
+  for (const p of samplePermits) {
+    const id = `prm-${p.permitNo.replace(/[^A-Z0-9-]/gi, '')}-${date}`;
+    batch.set(doc(db, 'permits', id), {
+      ...p,
+      createdBy: uid,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  await batch.commit();
+}

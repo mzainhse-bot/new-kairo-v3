@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scaffolds V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:26px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select,textarea{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}textarea{min-height:60px;resize:vertical}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.user-bar{background:#fff;border:1px solid #FFD54F;border-radius:14px;padding:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.user-bar input{width:auto;flex:1;min-width:180px}
+.badge{padding:4px 12px;border-radius:99px;font-size:11px;font-weight:800;display:inline-block}.badge.on{background:#E8F5E9;color:#2E7D32}.badge.off{background:#FFEBEE;color:#D32F2F}
+.qr-box{background:#fff;padding:4px;border-radius:8px;display:inline-block;border:1px solid #eee}.qr-box img{width:58px;height:58px;display:block}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 <span data-i18n="scaffolds">Scaffolds</span></a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchSc').value=this.value;renderSc()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">فحص السقالات</span> <span style="color:#FF6B00">• Scaffolds</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="user-bar"><span style="font-weight:800;color:#FF6B00">🦺 Inspector Name:</span><input id="currentUser" placeholder="Write your name once - Will be saved" oninput="localStorage.setItem('safetyUserName',this.value);document.getElementById('sc-inspector').value=this.value;renderSc()"><span style="font-size:12px;color:#2E7D32">Will appear automatically in every inspection</span></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">🏗️</span><div><b id="k-total">0</b><small data-i18n="total">إجمالي السقالات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">🏢</span><div><b id="k-on">0</b><small>Erected • مركبة</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange" id="offIcon">🔧</span><div><b id="k-off">0</b><small>Dismantled • مفككة</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d teal">📊</span><div><b id="k-on-p">0%</b><small>Erected %</small></div></div></div>
+</div>
+
+<div class="two-col">
+<div class="panel"><h3 style="margin:0 0 8px">🏢 Company Breakdown</h3><div id="compTable"></div></div>
+<div class="panel"><h2 style="margin:0" data-i18n="newScaffold">تسجيل فحص سقالة جديدة</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Scaffold number is generated automatically, default status is Erected</p>
+<div class="grid2"><div><label>🏗️ Scaffold Number - Automatic</label><input id="sc-num" placeholder="Will be generated automatically" readonly style="background:#FFF8E1;font-weight:900"></div><div><label>🏢 Company *</label><input id="sc-company" list="compList" placeholder="Example: RMED ..."><datalist id="compList"></datalist></div><div><label>🔧 Scaffold Type *</label><select id="sc-type"><option value="">-- Select Type --</option><option>Cup Lock</option><option>Tube</option><option>Frame</option></select></div><div><label>⚖️ Load *</label><select id="sc-load"><option value="">-- Select Load --</option><option>Light Duty</option><option>Medium Duty</option><option>Heavy Duty</option></select></div><div><label>🏢 Building Number *</label><input id="sc-building" placeholder="A - B - 1..."></div><div><label>🏠 Floor Number *</label><input id="sc-floor" placeholder="Ground - First..."></div><div><label>📍 Cluster Number *</label><input id="sc-cluster" placeholder="C1 - C2..."></div><div><label>📅 Erection Date *</label><input type="date" id="sc-date"></div><div><label>🦺 Inspector Name - Automatic</label><input id="sc-inspector" placeholder="Your name will appear automatically" readonly style="background:#FFF8E1;font-weight:800"></div><div><label>📌 Status *</label><select id="sc-status"><option value="Erected" selected>🟢 Erected</option><option value="Dismantled">🔴 Dismantled</option></select></div><div style="grid-column:1/-1"><label>📝 Inspection Notes</label><textarea id="sc-notes" placeholder="Board condition - Bracing - Ladder..."></textarea></div></div>
+<button class="btn-red" onclick="addSc()">💾 <span data-i18n="save">Save Scaffold</span></button></div>
+</div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل السقالات</h2><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="searchSc" placeholder="Search by scaffold number, company or building..." oninput="renderSc()" style="flex:2"><select id="filterStatus" onchange="renderSc()" style="flex:1"><option value="">All Statuses</option><option>Erected</option><option>Dismantled</option></select><select id="filterType" onchange="renderSc()" style="flex:1"><option value="">All Types</option><option>Cup Lock</option><option>Tube</option><option>Frame</option></select><select id="filterCompany" onchange="renderSc()" style="flex:1"><option value="">All Companies</option></select></div><div id="scTable"></div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn2" onclick="exportSc()" style="flex:1;padding:12px">📥 Export All Record Excel / CSV</button><button class="btn2" onclick="clearSc()" style="flex:1;padding:12px;background:#D32F2F">🗑️ Clear All</button></div></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',scaffolds:'السقالات',notifications:'الإشعارات',title:'فحص السقالات',total:'إجمالي السقالات',newScaffold:'تسجيل فحص سقالة جديدة',save:'حفظ فحص السقالة',records:'سجل السقالات'},en:{home:'Home',scaffolds:'Scaffolds',notifications:'Notifications',title:'Scaffold Inspection',total:'Total Scaffolds',newScaffold:'Register New Scaffold Inspection',save:'Save Scaffold Inspection',records:'Scaffolds Record'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getReporter(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u.name}catch(e){}return localStorage.getItem('safetyUserName')||''}
+let scaffolds=[];
+const STATUS_MAP={'قائمة':'Erected','تم الفك':'Dismantled'};
+const LOAD_MAP={'خفيفة الحمولة':'Light Duty','متوسطة الحمولة':'Medium Duty','عالية الأحمال':'Heavy Duty'};
+function TStatus(v){return STATUS_MAP[String(v||'').trim()]||v||'Erected'}
+function TLoad(v){return LOAD_MAP[String(v||'').trim()]||v||''}
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normSc(raw){
+  let st=String(pick(raw,['status','state'])||'Erected');
+  if(st.toLowerCase().includes('dismant')||st.includes('تم الفك')) st='Dismantled'; else st='Erected';
+  return {
+    id: raw.id, _coll: raw._coll||'scaffolds',
+    num: pick(raw,['num','scaffoldNo','scaffoldNumber','number','code'])||'',
+    company: pick(raw,['company','companyName','contractor'])||'',
+    type: pick(raw,['type','scaffoldType','category'])||'',
+    load: pick(raw,['load','loadType','capacity'])||'',
+    building: pick(raw,['building','buildingNo','buildingNumber'])||'',
+    floor: pick(raw,['floor','floorNo','floorNumber'])||'',
+    cluster: pick(raw,['cluster','clusterNo','clusterNumber'])||'',
+    date: normDate(pick(raw,['date','erectionDate','inspectionDate','createdAt'])),
+    inspector: pick(raw,['inspector','inspectorName','reporter','reporterName'])||'',
+    status: st,
+    notes: pick(raw,['notes','note','remarks'])||'',
+    createdAt: raw.createdAt||''
+  };
+}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['scaffolds','scaffold','scaffoldInspections','scaffold-inspections'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normSc);
+      let merged=[...scaffolds].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+      let old=scaffolds.length; scaffolds=merged;
+      scaffolds.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+      if(scaffolds.length>old&&old>0)playBeep();
+      document.getElementById('loadStatus').textContent='✅ Live - إجمالي السقالات: '+scaffolds.length;
+      renderSc();refreshNum();
+    }, err=>{ console.log('skip',coll,err.message); });
+  });
+ }catch(e){console.log(e)}
+}
+function val(id){return document.getElementById(id).value.trim()}
+function setVal(id,v){document.getElementById(id).value=v||''}
+function genScNum(){let year=new Date().getFullYear();let nums=(scaffolds||[]).map(x=>{let m=(x.num||'').match(/(\d+)$/);return m?parseInt(m[1]):0});let max=nums.length?Math.max(...nums):0;let next=Math.max(scaffolds.length+1,max+1);return 'SC-'+year+'-'+String(next).padStart(3,'0')}
+function refreshNum(){document.getElementById('sc-num').value=genScNum()}
+async function addSc(){
+ if(!val('sc-company'))return alert('Write company name');if(!val('sc-type'))return alert('Select scaffold type');if(!val('sc-load'))return alert('Select load');if(!val('sc-building'))return alert('Write building number');if(!val('sc-floor'))return alert('Write floor number');if(!val('sc-cluster'))return alert('Write cluster number');if(!val('sc-date'))return alert('Select erection date');
+ let insp=val('sc-inspector')||getReporter();if(!insp)return alert('Write inspector name');if(!val('sc-status'))return alert('Select status');
+ let rec={num:val('sc-num')||genScNum(),scaffoldNo:val('sc-num')||genScNum(),company:val('sc-company'),companyName:val('sc-company'),type:val('sc-type'),scaffoldType:val('sc-type'),load:val('sc-load'),building:val('sc-building'),floor:val('sc-floor'),cluster:val('sc-cluster'),date:val('sc-date'),erectionDate:val('sc-date'),inspector:insp,reporter:insp,reporterName:insp,status:val('sc-status'),state:val('sc-status'),notes:val('sc-notes'),createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('scaffolds').add(rec);playBeep()}catch(e){return alert('Save problem: '+e.message)}
+ renderSc();refreshNum();alert('✅ Saved scaffold '+rec.num+' - '+rec.company+' - '+rec.status);['sc-company','sc-building','sc-floor','sc-cluster','sc-notes'].forEach(id=>setVal(id,''));setVal('sc-type','');setVal('sc-load','');setVal('sc-status','Erected');
+}
+function renderSc(){
+ let all=scaffolds||[];let comps=[...new Set(all.map(x=>x.company).filter(Boolean))];document.getElementById('compList').innerHTML=comps.map(c=>`<option value="${escapeHtml(c)}">`).join('');let sel=document.getElementById('filterCompany');let cur=sel.value;sel.innerHTML='<option value="">All Companies</option>'+comps.map(c=>`<option ${c===cur?'selected':''}>${escapeHtml(c)}</option>`).join('');
+ let total=all.length,on=all.filter(x=>TStatus(x.status)==='Erected').length,off=all.filter(x=>TStatus(x.status)==='Dismantled').length;
+ animateNum('k-total',total);animateNum('k-on',on);animateNum('k-off',off);document.getElementById('k-on-p').textContent=total?Math.round(on/total*100)+'%':'0%';document.getElementById('offIcon').classList.toggle('shake',off>0);
+ let byComp={};all.forEach(x=>{let c=x.company||'Not Specified';if(!byComp[c])byComp[c]={total:0,on:0,off:0};byComp[c].total++;if(TStatus(x.status)==='Erected')byComp[c].on++;else byComp[c].off++});
+ let compArr=Object.entries(byComp).sort((a,b)=>b[1].total-a[1].total);
+ document.getElementById('compTable').innerHTML=compArr.length?'<table><tr><th>Company</th><th>Total</th><th>🟢 Erected</th><th>🔴 Dismantled</th><th>Erected %</th></tr>'+compArr.map(([name,v])=>`<tr><td><b>${escapeHtml(name)}</b></td><td>${v.total}</td><td style="color:#2E7D32;font-weight:800">${v.on}</td><td style="color:#D32F2F;font-weight:800">${v.off}</td><td>${v.total?Math.round(v.on/v.total*100):0}%</td></tr>`).join('')+'</table>':'<p style="text-align:center;color:#999">No scaffolds yet</p>';
+ let q=(document.getElementById('searchSc').value||'').toLowerCase();let fs=document.getElementById('filterStatus').value;let ft=document.getElementById('filterType').value;let fc=document.getElementById('filterCompany').value;
+ let list=all.filter(x=>((x.num||'')+(x.company||'')+(x.building||'')+(x.floor||'')+(x.cluster||'')+(x.type||'')).toLowerCase().includes(q)&&(!fs||TStatus(x.status)===fs)&&(!ft||x.type===ft)&&(!fc||x.company===fc));
+ if(!list.length){document.getElementById('scTable').innerHTML='<p style="text-align:center;color:#888">No scaffolds registered yet - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ document.getElementById('scTable').innerHTML='<table><tr><th>Scaffold Number</th><th>Company</th><th>Type</th><th>Load</th><th>Building / Floor / Cluster</th><th>Erection Date</th><th>Inspector</th><th>Status</th><th>QR</th><th>Change Status</th><th>Delete</th></tr>'+list.map(x=>{let idx=scaffolds.indexOf(x);let qr='https://api.qrserver.com/v1/create-qr-code/?size=60x60&data='+encodeURIComponent(x.num+' | '+x.company+' | '+TStatus(x.status));return `<tr><td><b style="color:#FF6B00">${escapeHtml(x.num)}</b></td><td><b>${escapeHtml(x.company)}</b></td><td>${escapeHtml(x.type)}</td><td>${escapeHtml(TLoad(x.load))}</td><td>Building ${escapeHtml(x.building)}<br>Floor ${escapeHtml(x.floor)}<br>Cluster ${escapeHtml(x.cluster)}</td><td>${escapeHtml(x.date)}</td><td>${escapeHtml(x.inspector)}</td><td><span class="badge ${TStatus(x.status)==='Erected'?'on':'off'}">${escapeHtml(TStatus(x.status))}</span><br><small style="color:#666">${escapeHtml(x.notes||'')}</small></td><td><span class="qr-box"><img src="${qr}"></span></td><td><button class="btn2" onclick="toggleSc(${idx})">${TStatus(x.status)==='Erected'?'🔴 Dismantle':'🟢 Return To Erected'}</button></td><td><button class="btn2" style="background:#D32F2F" onclick="delSc(${idx})">🗑️</button></td></tr>`}).join('')+'</table>';
+ let notifs=all.filter(x=>TStatus(x.status)==='Erected').slice(0,3).map(x=>`🪜 سقالة مركبة: ${x.num} - ${x.company} - Building ${x.building} - Floor ${x.floor}`);
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+async function toggleSc(i){let rec=scaffolds[i];let newStatus=TStatus(rec.status)==='Erected'?'Dismantled':'Erected';try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'scaffolds'; await firebase.firestore().collection(coll).doc(realId).update({status:newStatus,state:newStatus})}catch(e){}rec.status=newStatus;renderSc()}
+async function delSc(i){if(!confirm('Delete this scaffold?'))return;let rec=scaffolds[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'scaffolds'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}scaffolds.splice(i,1);renderSc();refreshNum()}
+async function clearSc(){if(!confirm('Delete all scaffolds record from Firebase?'))return;try{for(let coll of ['scaffolds','scaffold','scaffoldInspections','scaffold-inspections']){let snap=await firebase.firestore().collection(coll).get();for(let d of snap.docs)await firebase.firestore().collection(coll).doc(d.id).delete()}}catch(e){}scaffolds=[];renderSc();refreshNum()}
+function exportSc(){if(!scaffolds.length)return alert('No data');let csv='Scaffold Number,Company Name,Scaffold Type,Load,Building Number,Floor Number,Cluster Number,Erection Date,Inspector Name,Status,Notes\n'+scaffolds.map(x=>[x.num,x.company,x.type,TLoad(x.load),x.building,x.floor,x.cluster,x.date,x.inspector,TStatus(x.status),'"'+String(x.notes||'').replace(/"/g,'""')+'"'].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='scaffolds.csv';a.click()}
+let savedUser=getReporter();document.getElementById('currentUser').value=savedUser;document.getElementById('sc-inspector').value=savedUser;document.getElementById('sc-date').value=new Date().toISOString().slice(0,10);loadLive();
+</script>
+</body>
+</html>

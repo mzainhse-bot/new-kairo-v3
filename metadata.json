@@ -1,0 +1,6 @@
+{
+  "name": "RMED HSE System",
+  "description": "نظام إدارة السلامة والصحة المهنية RMED لربط بيانات العمال والتدريبات والحوادث ومهمات الوقاية (PPE) بكود QR على الكارنيهات عبر Firebase.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

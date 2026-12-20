@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Site Statistics V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;cursor:pointer}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.filter{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}.filter button{border:1px solid #ddd;background:#F8F9FA;padding:10px 14px;border-radius:99px;cursor:pointer;font-weight:700}.filter button.active{background:#111;color:#fff;border-color:#111}
+.selector{background:#FFF3E0;border:1px solid #FFCC80;border-radius:14px;padding:12px;margin-bottom:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}.selector select{padding:10px 12px;border-radius:10px;border:1px solid #FFB74D;font-weight:700;background:#fff;min-width:140px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:20px;display:block;line-height:1.2}.kpi small{color:#666;font-size:12px}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.ramadan{padding:10px 16px;border-radius:99px;border:none;font-weight:800;cursor:pointer;background:#FFD54F;color:#000}.ramadan.on{background:#2E7D32;color:#fff}
+table{width:100%;border-collapse:collapse;font-size:13px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.print-head{display:none}.debug{background:#FFF3E0;border:2px solid #FF9800;border-radius:12px;padding:12px;margin-bottom:14px;font-size:13px;line-height:1.8}
+canvas{max-width:260px;margin:auto;display:block}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media print{body{background:#fff}.sidebar,.topbar,.no-print,.debug{display:none!important}.main{margin:0}.print-head{display:block;text-align:center;border-bottom:2px solid #0F2A4D;padding-bottom:10px;margin-bottom:12px}.three{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:repeat(4,1fr)}@page{margin:12mm}}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.grid{grid-template-columns:repeat(2,1fr)}.three{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 <span data-i18n="reports">Reports</span></a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input placeholder="Search..."></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<div class="print-head"><h1>📊 Safety Statistics Report - RMED</h1><p id="printPeriod">-</p><p id="printDate">-</p></div>
+<div class="debug no-print" id="debugBox">⏳ Loading from Firebase...</div>
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">إحصائيات الموقع</span> <span style="color:#FF6B00">• Statistics</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • بتقرا كل الكوليكشنز - الداتا القديمة بتتقرا عادي</p>
+<p style="color:#666;font-size:13px"><span id="hero-safe">Safe Hours: 0</span> • <span id="hero-workers">Workers: 0</span> • <span id="hero-ncr">NCR Closing: 0%</span></p>
+
+<div class="filter"><b>📅 Period Type:</b><button data-period="month" onclick="setPeriod('month',this)">Monthly</button><button data-period="quarter" onclick="setPeriod('quarter',this)">Quarterly</button><button data-period="half" onclick="setPeriod('half',this)">Half Yearly</button><button data-period="year" onclick="setPeriod('year',this)">Yearly</button><button data-period="all" onclick="setPeriod('all',this)" class="active">From Project Start</button><span style="flex:1"></span><button id="ramadanBtn" class="ramadan" onclick="toggleRamadan()">🌙 Ramadan: Off</button></div>
+<div class="selector" id="selectorBox" style="display:none"><span id="selectorTitle" style="font-weight:800">🗓️ Select Month:</span><span id="selectorControls"></span><span id="periodLabel" style="font-weight:800"></span></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" class="no-print"><button class="btn-red" onclick="exportPDF()">📄 Export PDF / Print</button><button class="btn-ghost" onclick="location.href='dashboard.html'">🏠 My Achievements</button></div>
+
+<div class="grid">
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue">👷</span><div><b id="s-avgWorkers">0</b><small>Average Workers</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d teal">📅</span><div><b id="s-workDays">0</b><small>Total Work Days</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">⏰</span><div><b id="s-safeHours">0</b><small>Total Safe Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">🎓</span><div><b id="s-inductionCount">0</b><small>Induction Lectures</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">⏰</span><div><b id="s-inductionHours">0</b><small>Induction Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d purple">👥</span><div><b id="s-weeklyCount">0</b><small>Weekly Lectures</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d purple small">👥</span><div><b id="s-weeklyAttend">0</b><small>Weekly Attendance</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d purple small">⏰</span><div><b id="s-weeklyHours">0</b><small>Weekly Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange">🎓</span><div><b id="s-trainCount">0</b><small>Trainings Count</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange small">👥</span><div><b id="s-trainPeople">0</b><small>Trainees Count</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange small">⏰</span><div><b id="s-trainHours">0</b><small>Trainings Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red">🚑</span><div><b id="s-accidents">0</b><small>Accidents Count</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red small">🩹</span><div><b id="s-injuries">0</b><small>Injuries Count</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">⚠️</span><div><b id="s-contractViol">0</b><small>Contractor Violations</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">💰</span><div><b id="s-contractMoney">0 EGP</b><small>Contractor Fines Total</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue small">👤</span><div><b id="s-empViol">0</b><small>Employee Violations</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red small">📋</span><div><b id="s-ncrCount">0</b><small>NCR Count</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green small">📊</span><div><b id="s-ncrRate">0%</b><small>NCR Closing %</small></div></div></div>
+</div>
+
+<div class="three" style="margin-top:14px">
+<div class="panel"><h3 style="margin:0">⚡ Near Miss</h3><p>Count: <b id="nm-count">0</b> | Closing %: <b id="nm-rate">0%</b><br>Closed: <b id="nm-closed">0</b> | Open: <b id="nm-open">0</b></p><canvas id="nmChart" width="260" height="260"></canvas></div>
+<div class="panel"><h3 style="margin:0">👀 Safety Observations</h3><p>Count: <b id="obs-count">0</b> | Closing %: <b id="obs-rate">0%</b><br>Closed: <b id="obs-closed">0</b> | Open: <b id="obs-open">0</b></p><canvas id="obsChart" width="260" height="260"></canvas></div>
+<div class="panel"><h3 style="margin:0">📋 NCR</h3><p>Count: <b id="ncr-count2">0</b> | Closing %: <b id="ncr-rate2">0%</b><br>Closed: <b id="ncr-closed">0</b> | Open: <b id="ncr-open">0</b></p><canvas id="ncrChart" width="260" height="260"></canvas></div>
+</div>
+<div class="panel"><h3 style="margin:0 0 10px">📋 Period Summary - <span id="summaryPeriod"></span></h3><div id="summary"></div></div>
+<div class="panel no-print" style="text-align:center"><button class="btn-red" onclick="exportPDF()">📄 Export PDF / Print Report</button></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',reports:'التقارير',notifications:'الإشعارات',title:'إحصائيات الموقع'},en:{home:'Home',reports:'Reports',notifications:'Notifications',title:'Site Statistics'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0;let target=parseFloat(String(val).replace(/[^0-9.-]/g,''))||0;let step=Math.max(1,Math.round(target/20));let suffix=String(val).includes('EGP')?' EGP':String(val).includes('%')?'%':'';let t=setInterval(()=>{cur+=step;if(cur>=target){cur=target;clearInterval(t)}el.textContent=Math.round(cur).toLocaleString('en-US')+suffix},20)}
+let DB={dailyWorkers:[],induction:[],weeklyLect:[],train:[],accidents:[],violations:[],empViolations:[],ncr:[],nearMiss:[],observations:[]};
+let loaded=false;
+// ===== FIX: dedupe بقى بيعتمد على الـ _coll + id الحقيقي، مش على التاريخ =====
+function dedupe(arr){
+  let seen=new Set(); let out=[];
+  for(let x of (arr||[])){
+    let key=(x._coll||'x')+':'+String(x.id||'').split(':').pop();
+    if(x.id && !String(x.id).startsWith('local-')){
+      if(seen.has(key)) continue; seen.add(key);
+    }
+    out.push(x);
+  }
+  return out;
+}
+function normDateStr(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  let cols=[
+    ['dailyWorkers',['dailyWorkers','daily-count','dailyCount','daily_count','dailyWorkersCount']],
+    ['induction',['induction','inductions']],
+    ['weeklyLect',['weekly','weeklyLect','weeklyMeetings','weeklyMeeting','weeklyLectures']],
+    ['train',['train','trainings','training']],
+    ['accidents',['accidents','accident']],
+    ['violations',['violations','contractorViolations','contractor-violations']],
+    ['empViolations',['employeeViolations','employee-violations','empViolations','employeeViolation']],
+    ['ncr',['ncr','NCR','ncrs']],
+    ['nearMiss',['nearMiss','near-miss','near_miss','nearMisses']],
+    ['observations',['observations','safetyObservations','safety-observations','safety_observations','safetyObs']]
+  ];
+  cols.forEach(([key,names])=>{
+   names.forEach(n=>{
+    db.collection(n).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:n+':'+d.id,_coll:n,...d.data()}));
+      // دمج: شيل القديم من نفس الكوليكشن بس، وسيب الباقي
+      let merged=[...DB[key].filter(x=>x._coll!==n),...arr];
+      DB[key]=dedupe(merged);
+      loaded=true; render();
+    }, ()=>{});
+   });
+  });
+  setTimeout(()=>{if(!loaded){document.getElementById('debugBox').innerHTML='⚠️ مفيش داتا - اتأكد إن Firebase شغال';}},8000);
+ }catch(e){console.log(e)}
+}
+let PROJECT_START=new Date('2026-05-01');
+let period='all';let ramadan=localStorage.getItem('safetyRamadan')==='1';
+let nowD=new Date();let selYear=nowD.getFullYear();let selMonth=nowD.getMonth();let selQuarter=Math.floor(nowD.getMonth()/3)+1;let selHalf=nowD.getMonth()<6?1:2;
+function setPeriod(p,btn){period=p;document.querySelectorAll('[data-period]').forEach(b=>b.classList.remove('active'));if(btn)btn.classList.add('active');buildSelector();render()}
+function toggleRamadan(){ramadan=!ramadan;localStorage.setItem('safetyRamadan',ramadan?'1':'0');render()}
+function exportPDF(){let r=getRange();let pName={month:'Monthly',quarter:'Quarterly',half:'Half Yearly',year:'Yearly',all:'From Project Start'}[period];let detail='';if(period==='month')detail=' - '+getMonthName(selMonth)+' '+selYear;if(period==='quarter')detail=' - Quarter '+selQuarter+' - '+selYear;if(period==='half')detail=' - '+(selHalf===1?'First':'Second')+' Half - '+selYear;if(period==='year')detail=' - Year '+selYear;document.getElementById('printPeriod').innerText='Period: '+pName+detail+' - From '+r.start.toLocaleDateString('en-US')+' To '+r.end.toLocaleDateString('en-US');document.getElementById('printDate').innerText='Report Extraction Date: '+new Date().toLocaleDateString('en-US');document.title='Safety Statistics Report - '+pName+detail+' - RMED';window.print()}
+function getMonthName(m){return ['January','February','March','April','May','June','July','August','September','October','November','December'][m]}
+function yearOptions(selected){let html='';for(let y=2026;y<=2030;y++){html+='<option value="'+y+'" '+(y==selected?'selected':'')+'>'+y+'</option>'}return html}
+function buildSelector(){let box=document.getElementById('selectorControls');let title=document.getElementById('selectorTitle');let selBox=document.getElementById('selectorBox');if(period==='all'){selBox.style.display='none';return}selBox.style.display='flex';if(period==='month'){title.innerText='🗓️ Select Month & Year:';box.innerHTML='<label>Year:</label><select id="inYear" onchange="selYear=+this.value;render()">'+yearOptions(selYear)+'</select><label>Month:</label><select id="inMonth" onchange="selMonth=+this.value;render()">'+[0,1,2,3,4,5,6,7,8,9,10,11].map(m=>'<option value="'+m+'" '+(m==selMonth?'selected':'')+'>'+getMonthName(m)+'</option>').join('')+'</select>'}if(period==='quarter'){title.innerText='🗓️ Select Quarter & Year:';box.innerHTML='<label>Year:</label><select id="inYear" onchange="selYear=+this.value;render()">'+yearOptions(selYear)+'</select><label>Quarter:</label><select id="inQuarter" onchange="selQuarter=+this.value;render()"><option value="1" '+(selQuarter==1?'selected':'')+'>First Quarter</option><option value="2" '+(selQuarter==2?'selected':'')+'>Second Quarter</option><option value="3" '+(selQuarter==3?'selected':'')+'>Third Quarter</option><option value="4" '+(selQuarter==4?'selected':'')+'>Fourth Quarter</option></select>'}if(period==='half'){title.innerText='🗓️ Select Half & Year:';box.innerHTML='<label>Year:</label><select id="inYear" onchange="selYear=+this.value;render()">'+yearOptions(selYear)+'</select><label>Half:</label><select id="inHalf" onchange="selHalf=+this.value;render()"><option value="1" '+(selHalf==1?'selected':'')+'>First Half</option><option value="2" '+(selHalf==2?'selected':'')+'>Second Half</option></select>'}if(period==='year'){title.innerText='🗓️ Select Year:';box.innerHTML='<label>Year:</label><select id="inYear" onchange="selYear=+this.value;render()">'+yearOptions(selYear)+'</select>'}}
+function getRange(){let now=new Date(),start,end;if(period==='month'){start=new Date(selYear,selMonth,1);end=new Date(selYear,selMonth+1,0,23,59,59);if(end>now)end=now}if(period==='quarter'){let sm=(selQuarter-1)*3;start=new Date(selYear,sm,1);end=new Date(selYear,sm+3,0,23,59,59);if(end>now)end=now}if(period==='half'){let sm=selHalf===1?0:6;start=new Date(selYear,sm,1);end=new Date(selYear,sm+6,0,23,59,59);if(end>now)end=now}if(period==='year'){start=new Date(selYear,0,1);end=new Date(selYear,11,31,23,59,59);if(end>now)end=now}if(period==='all'){start=new Date(PROJECT_START);end=now}return{start,end}}
+function parseDate(d){
+  if(!d) return null;
+  if(d && d.toDate) return d.toDate();
+  if(d && d.seconds) return new Date(d.seconds*1000);
+  let s=normDateStr(d);
+  if(!s) return null;
+  let dt=new Date(s+'T00:00:00');
+  return isNaN(dt)?null:dt;
+}
+function inRange(d,r){let dt=parseDate(d);if(!dt)return false;return dt>=r.start&&dt<=r.end}
+function getItemDate(x){return x.date||x.createdAt||x.day||x.inspectionDate||''}
+function sum(arr,key){return(arr||[]).reduce((a,x)=>a+(parseFloat(x[key])||0),0)}
+function pickNum(x,keys){ for(let k of keys){ let v=parseFloat(x[k]); if(!isNaN(v) && v!==0) return v; } return 0; }
+function isClosed(x){let s=(x.status||x.state||'').toString().trim().toLowerCase();return ['closed','done','مغلق','تم','تم الغلق','مغلقة'].includes(s)||x.isClosed===true||x.closed===true}
+function drawPie(canvasId,closed,open){let c=document.getElementById(canvasId);if(!c)return;let ctx=c.getContext('2d');ctx.clearRect(0,0,260,260);let total=closed+open;if(total===0){ctx.font='bold 16px Arial';ctx.textAlign='center';ctx.fillText('No Data',130,130);return}let a1=(closed/total)*Math.PI*2;ctx.strokeStyle='#FFD54F';ctx.lineWidth=10;ctx.beginPath();ctx.arc(130,130,122,0,Math.PI*2);ctx.stroke();ctx.beginPath();ctx.moveTo(130,130);ctx.arc(130,130,110,-Math.PI/2,-Math.PI/2+a1);ctx.closePath();ctx.fillStyle='#2E7D32';ctx.fill();ctx.beginPath();ctx.moveTo(130,130);ctx.arc(130,130,110,-Math.PI/2+a1,-Math.PI/2+Math.PI*2);ctx.closePath();ctx.fillStyle='#D32F2F';ctx.fill();ctx.beginPath();ctx.arc(130,130,55,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();ctx.fillStyle='#0A1F44';ctx.font='bold 20px Arial';ctx.textAlign='center';ctx.fillText(Math.round(closed/total*100)+'%',130,135);ctx.font='12px Arial';ctx.fillStyle='#2E7D32';ctx.fillText('■ Closed '+closed,130,200);ctx.fillStyle='#D32F2F';ctx.fillText('■ Open '+open,130,220)}
+function render(){
+ if(!loaded) return;
+ let r=getRange();let pName={month:'Monthly',quarter:'Quarterly',half:'Half Yearly',year:'Yearly',all:'From Project Start'}[period];let detail='';if(period==='month')detail=' - '+getMonthName(selMonth)+' '+selYear;if(period==='quarter')detail=' - Quarter '+selQuarter+' - '+selYear;if(period==='half')detail=' - '+(selHalf===1?'First':'Second')+' Half - '+selYear;if(period==='year')detail=' - Year '+selYear;
+ let pl=document.getElementById('periodLabel');if(pl)pl.innerText='From '+r.start.toLocaleDateString('en-US')+' To '+r.end.toLocaleDateString('en-US');document.getElementById('summaryPeriod').innerText=pName+detail;
+ let btn=document.getElementById('ramadanBtn');btn.innerText=ramadan?'🌙 Ramadan: On - Multiply by 6':'🌙 Ramadan: Off';btn.classList.toggle('on',ramadan);
+ let daily=(DB.dailyWorkers||[]).filter(x=>inRange(getItemDate(x),r));
+ // ===== FIX: بيجمع workers من كل الأسماء =====
+ let getW=x=>pickNum(x,['workers','count','total','totalWorkers','num','workersCount','workersTotal'])||pickNum(x,['staff','manpower']);
+ let avgWorkers=daily.length?daily.reduce((a,x)=>a+getW(x),0)/daily.length:0;
+ let workDays=new Set(daily.map(x=>normDateStr(getItemDate(x)))).size;
+ let safeHours=0;let map={};daily.forEach(x=>{let d=normDateStr(getItemDate(x));if(d)map[d]=getW(x)});
+ let lastWorkers=avgWorkers;let cur=new Date(r.start);let end=new Date(r.end);
+ while(cur<=end){let key=cur.toISOString().slice(0,10);let w=map[key]||lastWorkers;if(map[key])lastWorkers=map[key];let day=cur.getDay();if(ramadan)safeHours+=w*6;else if(day===5)safeHours+=w*5;else safeHours+=w*12;cur.setDate(cur.getDate()+1)}
+ let induction=(DB.induction||[]).filter(x=>inRange(getItemDate(x),r));let weekly=(DB.weeklyLect||[]).filter(x=>inRange(getItemDate(x),r));let weeklyAttend=weekly.reduce((a,x)=>a+(pickNum(x,['attendance','attendees','present','count','attendeeCount'])),0);if(weeklyAttend===0)weeklyAttend=weekly.reduce((a,x)=>a+((x.attendeesList||x.list||[]).length||0),0);
+ let trains=(DB.train||[]).filter(x=>inRange(getItemDate(x),r));let trainPeople=trains.reduce((a,x)=>a+(pickNum(x,['trainees','count','traineeCount','people'])),0);if(trainPeople===0)trainPeople=trains.reduce((a,x)=>a+((x.traineesList||[]).length||0),0);let trainHours=sum(trains,'hours')||sum(trains,'totalHours')||sum(trains,'duration');
+ let nm=(DB.nearMiss||[]).filter(x=>inRange(getItemDate(x),r));let nmClosed=nm.filter(isClosed).length;let obs=(DB.observations||[]).filter(x=>inRange(getItemDate(x),r));let obsClosed=obs.filter(isClosed).length;let ncr=(DB.ncr||[]).filter(x=>inRange(getItemDate(x),r));let ncrClosed=ncr.filter(isClosed).length;let ncrRate=ncr.length?Math.round(ncrClosed/ncr.length*100):0;
+ let cViol=(DB.violations||[]).filter(x=>inRange(getItemDate(x),r));let cMoney=sum(cViol,'deduct')||sum(cViol,'amount')||sum(cViol,'fine')||sum(cViol,'value')||sum(cViol,'deduction');let eViol=(DB.empViolations||[]).filter(x=>inRange(getItemDate(x),r));let acc=(DB.accidents||[]).filter(x=>inRange(getItemDate(x),r));let injuries=acc.filter(x=>x.hasInjury===true||x.injury==='نعم'||x.injury==='yes'||(+x.injuryCount||0)>0||x.injuries>0).length;
+ document.getElementById('debugBox').innerHTML='🔍 <b>Total in Database (Before Date Filter):</b> Daily Workers: <b>'+DB.dailyWorkers.length+'</b> | Induction: <b>'+DB.induction.length+'</b> | Weekly: <b>'+DB.weeklyLect.length+'</b> | Contractor Violations: <b>'+DB.violations.length+'</b> | Employee Violations: <b>'+DB.empViolations.length+'</b> | Accidents: <b>'+DB.accidents.length+'</b> | Near Miss: <b>'+DB.nearMiss.length+'</b> | Observations: <b>'+DB.observations.length+'</b> | NCR: <b>'+DB.ncr.length+'</b> | Trainings: <b>'+DB.train.length+'</b>';
+ document.getElementById('s-avgWorkers').textContent=Math.round(avgWorkers*10)/10;document.getElementById('s-workDays').textContent=workDays;document.getElementById('s-safeHours').textContent=Math.round(safeHours).toLocaleString('en-US');document.getElementById('hero-safe').textContent='Safe Hours: '+Math.round(safeHours).toLocaleString('en-US');document.getElementById('hero-workers').textContent='Workers: '+(Math.round(avgWorkers*10)/10);document.getElementById('hero-ncr').textContent='NCR Closing: '+ncrRate+'%';document.getElementById('s-inductionCount').textContent=induction.length;document.getElementById('s-inductionHours').textContent=(induction.length*0.25).toFixed(2)+' Hours';document.getElementById('s-weeklyCount').textContent=weekly.length;document.getElementById('s-weeklyAttend').textContent=weeklyAttend;document.getElementById('s-weeklyHours').textContent=(weeklyAttend*0.5).toFixed(1)+' Hours';document.getElementById('s-trainCount').textContent=trains.length;document.getElementById('s-trainPeople').textContent=trainPeople;document.getElementById('s-trainHours').textContent=trainHours.toFixed(1)+' Hours';document.getElementById('s-accidents').textContent=acc.length;document.getElementById('s-injuries').textContent=injuries;document.getElementById('s-contractViol').textContent=cViol.length;document.getElementById('s-contractMoney').textContent=cMoney.toLocaleString('en-US')+' EGP';document.getElementById('s-empViol').textContent=eViol.length;document.getElementById('s-ncrCount').textContent=ncr.length;document.getElementById('s-ncrRate').textContent=ncrRate+'%';document.getElementById('nm-count').textContent=nm.length;document.getElementById('nm-closed').textContent=nmClosed;document.getElementById('nm-open').textContent=nm.length-nmClosed;document.getElementById('nm-rate').textContent=nm.length?Math.round(nmClosed/nm.length*100)+'%':'0%';document.getElementById('obs-count').textContent=obs.length;document.getElementById('obs-closed').textContent=obsClosed;document.getElementById('obs-open').textContent=obs.length-obsClosed;document.getElementById('obs-rate').textContent=obs.length?Math.round(obsClosed/obs.length*100)+'%':'0%';document.getElementById('ncr-count2').textContent=ncr.length;document.getElementById('ncr-closed').textContent=ncrClosed;document.getElementById('ncr-open').textContent=ncr.length-ncrClosed;document.getElementById('ncr-rate2').textContent=ncrRate+'%';drawPie('nmChart',nmClosed,nm.length-nmClosed);drawPie('obsChart',obsClosed,obs.length-obsClosed);drawPie('ncrChart',ncrClosed,ncr.length-ncrClosed);
+ document.getElementById('summary').innerHTML='<table><tr><th>Item</th><th>Value</th><th>Formula</th></tr><tr><td>Average Workers</td><td>'+(Math.round(avgWorkers*10)/10)+'</td><td>From Daily Workers Count</td></tr><tr><td>Safe Hours</td><td>'+Math.round(safeHours).toLocaleString('en-US')+'</td><td>Sat-Thu x12, Fri x5, Ramadan x6</td></tr><tr><td>Induction Hours</td><td>'+(induction.length*0.25).toFixed(2)+'</td><td>Lectures Count x 0.25</td></tr><tr><td>Weekly Hours</td><td>'+(weeklyAttend*0.5).toFixed(1)+'</td><td>Total Attendance x 0.5</td></tr><tr><td>Trainings Hours</td><td>'+trainHours.toFixed(1)+'</td><td>Sum of Recorded Hours</td></tr><tr><td>Near Miss Closing %</td><td>'+(nm.length?Math.round(nmClosed/nm.length*100):0)+'%</td><td>Closed / Total x100</td></tr><tr><td>Observations Closing %</td><td>'+(obs.length?Math.round(obsClosed/obs.length*100):0)+'%</td><td>Closed / Total x100</td></tr><tr><td>NCR Closing %</td><td>'+ncrRate+'%</td><td>Closed / Total x100</td></tr></table>';
+ let notifs=[...nm.filter(x=>!isClosed(x)).slice(0,2).map(x=>`⚡ Near Miss مفتوح: ${x.company||''} - ${String(x.desc||x.description||'').slice(0,30)}`),...ncr.filter(x=>!isClosed(x)).slice(0,2).map(x=>`📄 NCR مفتوح: ${x.company||''} - ${String(x.desc||x.description||'').slice(0,30)}`)];
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+buildSelector();loadLive();
+</script>
+</body>
+</html>

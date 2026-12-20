@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lifting Equipment V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 10px;border-radius:9px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:26px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+label{display:block;font-size:12px;font-weight:800;margin:11px 0 6px}input,select{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.alert-box{background:#FFEBEE;border:1px solid #FF8A80;border-radius:14px;padding:14px;margin-bottom:14px;display:none}.alert-box.show{display:block}
+.notify-box{background:#FFF8E1;border:1px solid #FFD54F;border-radius:14px;padding:14px;margin-bottom:14px;display:none}.notify-box.show{display:block}
+.warn-box{background:#FFF3E0;border:1px solid #FFB300;border-radius:12px;padding:10px 12px;color:#000;font-size:12px;font-weight:700;display:none;margin-top:8px}.warn-box.show{display:block}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.thumbs img{width:80px;height:80px;object-fit:cover;border-radius:11px;border:2px solid #FF6B00;cursor:pointer}
+.rec-card{background:#fff;border:1px solid #eee;border-radius:14px;padding:12px;margin-bottom:12px;transition:.2s}.rec-card:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(0,0,0,.08)}
+.chip{display:inline-block;padding:4px 9px;border-radius:99px;font-size:11px;font-weight:900;margin:2px}.chip.green{background:#E8F5E9;color:#2E7D32}.chip.red{background:#FFEBEE;color:#D32F2F}.chip.gold{background:#FFF8E1;color:#B8860B}.chip.blue{background:#E3F2FD;color:#1565C0}.chip.orange{background:#FFF3E0;color:#EF6C00}
+.photos{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;margin:10px 0}.photos div{background:#F8F9FA;border-radius:11px;padding:8px;text-align:center;font-size:11px;color:#666}.photos img{width:100%;height:100px;object-fit:cover;border-radius:9px}
+.color-dot{width:22px;height:22px;border-radius:50%;display:inline-block;border:2px solid #ddd;vertical-align:middle}
+.sec-title{background:#0F2A4D;color:#FFD54F;padding:10px 14px;border-radius:10px;font-weight:800;margin:16px 0 4px;font-size:13px}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.grid2,.grid3{grid-template-columns:1fr}.photos{grid-template-columns:1fr 1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ <span data-i18n="liftEq">Lifting Equipment</span></a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="renderEq()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">معدات الرفع</span> <span style="color:#FF6B00">• Lifting Equipment</span></h1>
+<p style="color:#666;font-size:13px">New Kairo Project • Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div id="notifyBox" class="notify-box"><b>🔔 <span data-i18n="monthlyReminder">تذكير بالفحص الشهري</span></b><br><span id="notifyText"></span><br><button class="btn2" onclick="dismissNotify()" style="margin-top:8px">✅ تمام - فهمت</button></div>
+<div id="overdueBox" class="alert-box"><b>⚠️ <span data-i18n="overdue">شركات متأخرة في الفحص</span></b><br><span id="overdueText"></span></div>
+<div id="expiryBox" class="alert-box" style="background:#FFF3E0;border-color:#FFB74D"><b>⏰ <span data-i18n="expiry">رخص / معايرة قربت تنتهي (أقل من 30 يوم)</span></b><br><span id="expiryText"></span></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">🏗️</span><div><b id="k-total">0</b><small data-i18n="total">إجمالي المعدات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">✅</span><div><b id="k-approved">0</b><small>Approved • مقبول</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red" id="rejectedIcon">❌</span><div><b id="k-rejected">0</b><small>Rejected • مرفوض</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange" id="expiredIcon">📜</span><div><b id="k-expired">0</b><small>Calibration Expired</small></div></div></div>
+</div>
+
+<div class="panel"><h2 style="margin:0;display:flex;gap:10px;align-items:center"><span class="icon3d small gold">🏗️</span> <span data-i18n="perType">عدد المعدات لكل نوع</span></h2><div id="perType" style="margin-top:12px"></div></div>
+<div class="panel"><h2 style="margin:0;display:flex;gap:10px;align-items:center"><span class="icon3d small blue">🏢</span> <span data-i18n="perCompany">عدد المعدات عند كل شركة</span></h2><div id="perCompany" style="margin-top:12px"></div></div>
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start">
+<div class="panel"><h2 style="margin:0;display:flex;gap:10px;align-items:center"><span class="icon3d small teal">📝</span> <span data-i18n="add">إضافة معدة رفع جديدة</span></h2>
+<div><label>Project - ثابت</label><input value="New Kairo Project" readonly style="background:#FFF8E1;font-weight:900"></div>
+<div class="grid2"><div><label data-i18n="date">Date *</label><input type="date" id="le-date"></div><div><label data-i18n="company">Company *</label><input id="le-company" list="compList" placeholder="اسم الشركة..."><datalist id="compList"></datalist></div></div>
+<div><label data-i18n="location">Location *</label><input id="le-location" list="placeList" placeholder="Building A / Zone B"><datalist id="placeList"></datalist></div>
+<div class="grid2"><div><label>Type *</label><select id="le-type"><option value="Mobile Crane">Mobile Crane • ونش تلسكوبي</option><option value="Boom Lift">Boom Lift • مان ليفت</option><option value="Scissor Lift">Scissor Lift • سيزر ليفت</option><option value="Telescopic Forklift">Telescopic Forklift • فوركلفت تلسكوبي</option><option value="Crawler Crane">Crawler Crane • ونش كاتينة</option><option value="Manbasket">Manbasket • مان باسكت</option></select></div><div><label>Serial Number *</label><input id="le-serial" placeholder="SN-12345"></div></div>
+<div><label>Code *</label><div style="display:flex;gap:6px"><input id="le-code" placeholder="LE-XXXX"><button type="button" class="btn2" onclick="genCode()" style="width:auto;white-space:nowrap">🎲 جديد</button></div></div>
+<div class="grid3"><div><label>Manufacturer *</label><input id="le-manuf" placeholder="Liebherr / Terex"></div><div><label>Model *</label><input id="le-model" placeholder="LTM 1050"></div><div><label>Capacity (Ton) *</label><div style="display:flex;gap:6px;align-items:center"><input type="number" id="le-capacity" placeholder="50" min="0" step="0.5"><span style="font-weight:900;white-space:nowrap">Ton</span></div></div></div>
+<div class="grid2"><div><label>Status *</label><select id="le-status" onchange="onStatusChange()"><option value="Approved">Approved • مقبول ✅</option><option value="Rejected">Rejected • مرفوض ❌</option></select></div><div><label>Color Code *</label><div style="display:flex;gap:8px;align-items:center"><span id="colorPreview" class="color-dot" style="background:#2ECC71"></span><select id="le-color" onchange="onColorChange()"><option value="Green - أخضر" data-hex="#2ECC71">🟢 Green - أخضر</option><option value="Yellow - أصفر" data-hex="#FFEB3B">🟡 Yellow - أصفر</option><option value="Brown - بني" data-hex="#8D6E63">🟤 Brown - بني</option><option value="Blue - أزرق" data-hex="#2196F3">🔵 Blue - أزرق</option><option value="Red - أحمر 🔴" data-hex="#E53935" hidden>🔴 Red - أحمر</option></select></div><small style="color:#888;font-size:11px">لو مرفوض هيبقى أحمر أوتوماتيك 🔴</small></div></div>
+<div class="sec-title">👷 Operator • المشغل</div><div><label>Operator Name *</label><input id="le-operator" placeholder="اسم المشغل..."></div><div class="grid2"><div><label>Operator License *</label><input id="le-license" placeholder="رقم الرخصة..."></div><div><label>License Expiry *</label><input type="date" id="le-license-expiry"></div></div>
+<div class="sec-title">📜 Calibration • المعايرة</div><div><label>Calibration Certificate *</label><input id="le-cal-cert" placeholder="رقم شهادة المعايرة..."></div><div class="grid2"><div><label>Calibration Date *</label><input type="date" id="le-cal-date" onchange="checkCal()"></div><div><label>Calibration Expiry *</label><input type="date" id="le-cal-expiry" onchange="checkCal()"></div></div>
+<div id="calWarn" class="warn-box">⚠️ تنبيه: تاريخ الانتهاء أكتر من 6 شهور من تاريخ المعايرة - مش هيقبل الإضافة!</div>
+<div><label>Inspector *</label><input id="le-inspector" placeholder="اسم الفاحص..."></div><div><label>Notes</label><input id="le-notes" placeholder="أي ملاحظات..."></div>
+<div class="grid2"><div><label>📋 Checklist Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-check','check')"><div class="thumbs" id="prev-check"></div></div><div><label>🏗️ Equipment Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-eq','eq')"><div class="thumbs" id="prev-eq"></div></div><div><label>📜 Calibration Cert Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-cal','cal')"><div class="thumbs" id="prev-cal"></div></div><div><label>🪪 Operator License Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-lic','lic')"><div class="thumbs" id="prev-lic"></div></div></div>
+<button class="btn-red" onclick="addEq()">💾 <span data-i18n="save">Save Equipment</span></button></div>
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل معدات الرفع</h2><div style="display:flex;gap:8px;margin:12px 0"><input id="searchLe" placeholder="🔍 Search..." oninput="renderEq()" style="flex:2"><select id="filterType" onchange="renderEq()" style="flex:1"><option value="">All Types</option><option>Mobile Crane</option><option>Boom Lift</option><option>Scissor Lift</option><option>Telescopic Forklift</option><option>Crawler Crane</option><option>Manbasket</option></select><select id="filterStatus" onchange="renderEq()" style="flex:1"><option value="">All Status</option><option>Approved</option><option>Rejected</option></select></div><button class="btn2" onclick="exportEq()" style="width:100%">📥 Export Excel</button><div id="leTable" style="margin-top:12px"></div></div>
+</div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',liftEq:'معدات الرفع',notifications:'الإشعارات',title:'معدات الرفع',monthlyReminder:'تذكير بالفحص الشهري',overdue:'شركات متأخرة في الفحص',expiry:'رخص / معايرة قربت تنتهي',total:'إجمالي المعدات',perType:'عدد المعدات لكل نوع',perCompany:'عدد المعدات عند كل شركة',add:'إضافة معدة رفع جديدة',date:'التاريخ *',company:'الشركة *',location:'المكان *',save:'حفظ المعدة',records:'سجل معدات الرفع'},en:{home:'Home',liftEq:'Lifting Equipment',notifications:'Notifications',title:'Lifting Equipment',monthlyReminder:'Monthly Inspection Reminder',overdue:'Overdue Companies',expiry:'License / Calibration Expiring Soon',total:'Total Equipment',perType:'Equipment Per Type',perCompany:'Equipment Per Company',add:'Add New Lifting Equipment',date:'Date *',company:'Company *',location:'Location *',save:'Save Equipment',records:'Equipment Records'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+let allEq=[],checkImgs=[],eqImgs=[],calImgs=[],licImgs=[],permits=[];
+// ===== FIX: توحيد الحقول القديمة والجديدة =====
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normEq(raw){
+  let status=String(pick(raw,['status','state','result'])||'Approved');
+  if(status.toLowerCase().includes('reject')||status.includes('مرفوض')) status='Rejected'; else status='Approved';
+  let color=pick(raw,['colorCode','color','colour']);
+  if(status==='Rejected' && !color) color='Red - أحمر 🔴';
+  let capVal=pick(raw,['capacityValue','capacity','cap','load']);
+  let capText=String(pick(raw,['capacity'])||'');
+  let capacity=capText.includes('Ton')?capText:(capVal?capVal+' Ton':'');
+  return {
+    id: raw.id, _coll: raw._coll||'liftingEquipment',
+    project: pick(raw,['project','projectName'])||'New Kairo Project',
+    date: normDate(pick(raw,['date','inspectionDate','createdAt'])),
+    company: pick(raw,['company','companyName','contractor']),
+    location: pick(raw,['location','workLocation','place','site','building']),
+    type: pick(raw,['type','equipmentType','category'])||'Mobile Crane',
+    serial: pick(raw,['serial','serialNo','serialNumber','sn']),
+    code: pick(raw,['code','equipmentCode','eqCode','leCode']),
+    manuf: pick(raw,['manuf','manufacturer','brand']),
+    model: pick(raw,['model','modelNo']),
+    capacity: capacity,
+    capacityValue: capVal,
+    operator: pick(raw,['operator','operatorName','driver','driverName']),
+    license: pick(raw,['license','licenseNo','operatorLicense','licenseNumber']),
+    licenseExpiry: normDate(pick(raw,['licenseExpiry','licenseExpire','licenseExp'])),
+    calCert: pick(raw,['calCert','calibrationCert','calibrationCertificate','cert']),
+    calDate: normDate(pick(raw,['calDate','calibrationDate'])),
+    calExpiry: normDate(pick(raw,['calExpiry','calibrationExpiry','calibrationExpire'])),
+    status: status,
+    colorCode: color||'Green - أخضر',
+    colorHex: pick(raw,['colorHex','hex'])||(status==='Rejected'?'#E53935':'#2ECC71'),
+    inspector: pick(raw,['inspector','inspectorName','checkedBy','reporter']),
+    notes: pick(raw,['notes','note','remarks','desc']),
+    checkImgs: raw.checkImgs||raw.checklistImgs||[],
+    eqImgs: raw.eqImgs||raw.images||raw.photos||[],
+    calImgs: raw.calImgs||raw.calibrationImgs||[],
+    licImgs: raw.licImgs||raw.licenseImgs||[],
+    createdAt: raw.createdAt||''
+  };
+}
+function genCode(){let L='ABCDEFGHIJKMNOPQRSTUVWXYZ';let c='LE-'+L[Math.floor(Math.random()*L.length)]+L[Math.floor(Math.random()*L.length)]+'-'+Math.floor(1000+Math.random()*9000);document.getElementById('le-code').value=c;return c}
+function getColorHex(){let s=document.getElementById('le-color');return s.options[s.selectedIndex]?.getAttribute('data-hex')||'#2ECC71'}
+function onColorChange(){document.getElementById('colorPreview').style.background=getColorHex()}
+function onStatusChange(){let st=document.getElementById('le-status').value,sel=document.getElementById('le-color');if(st==='Rejected'){sel.value='Red - أحمر 🔴';sel.disabled=true;document.getElementById('colorPreview').style.background='#E53935'}else{sel.disabled=false;if(sel.value.includes('أحمر'))sel.value='Green - أخضر';document.getElementById('colorPreview').style.background=getColorHex()}}
+function checkCal(){let cal=document.getElementById('le-cal-date').value,exp=document.getElementById('le-cal-expiry').value,warn=document.getElementById('calWarn');if(!cal||!exp){warn.classList.remove('show');return false}let d1=new Date(cal),d2=new Date(exp);if(d2<=d1){warn.textContent='⚠️ تاريخ الانتهاء لازم يكون بعد تاريخ المعايرة';warn.classList.add('show');return true}let limit=new Date(d1);limit.setMonth(limit.getMonth()+6);if(d2>limit){warn.textContent='⚠️ تنبيه: تاريخ الانتهاء أكتر من 6 شهور من تاريخ المعايرة - مش هيقبل الإضافة!';warn.classList.add('show');return true}warn.classList.remove('show');return false}
+function previewOne(input,pid,type){let f=input.files[0];if(!f)return;let r=new FileReader();r.onload=e=>{let arr=type==='check'?checkImgs:type==='eq'?eqImgs:type==='cal'?calImgs:licImgs;arr.length=0;arr.push(e.target.result);document.getElementById(pid).innerHTML='<img src="'+e.target.result+'" onclick="this.remove()">'};r.readAsDataURL(f);input.value=''}
+function checkNotify(){let today=new Date(),day=today.getDate();let key='le_notify_'+today.getFullYear()+'-'+(today.getMonth()+1)+'-'+day;if([1,2,3].includes(day)&&localStorage.getItem(key)!=='done'){document.getElementById('notifyBox').classList.add('show');document.getElementById('notifyText').textContent='اليوم '+day+' من الشهر - لازم ترفع فحص معدات الرفع لكل الشركات'}}
+function dismissNotify(){let t=new Date();localStorage.setItem('le_notify_'+t.getFullYear()+'-'+(t.getMonth()+1)+'-'+t.getDate(),'done');document.getElementById('notifyBox').classList.remove('show')}
+function daysLeft(d){if(!d)return 9999;let a=new Date(d),n=new Date();a.setHours(0,0,0,0);n.setHours(0,0,0,0);return Math.round((a-n)/86400000)}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['liftingEquipment','lifting-equipment','lifting_equipment'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normEq);
+      let merged=[...allEq].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+      let old=allEq.length; allEq=merged;
+      allEq.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+      if(allEq.length>old&&old>0)playBeep();
+      document.getElementById('loadStatus').textContent='✅ Live - إجمالي المعدات: '+allEq.length;
+      renderEq();
+    }, err=>{ console.log('skip',coll,err.message); });
+  });
+  try{ let local=JSON.parse(localStorage.getItem('liftingEquipment')||'[]'); if(Array.isArray(local)) local.forEach((l,i)=>{ if(!allEq.find(x=>x.id==='local-'+i)) allEq.push(normEq({id:'local-'+i,_coll:'local',...l})); }); }catch(e){}
+  db.collection('permits').onSnapshot(snap=>{permits=snap.docs.map(d=>({id:d.id,...d.data()}));let places=[...new Set(permits.map(p=>pick(p,['location','workLocation','place','site'])).filter(Boolean))];document.getElementById('placeList').innerHTML=places.map(p=>`<option value="${escapeHtml(p)}">`).join('');}, ()=>{});
+ }catch(e){console.log(e)}
+}
+async function addEq(){
+ let company=document.getElementById('le-company').value.trim(),code=document.getElementById('le-code').value.trim(),loc=document.getElementById('le-location').value.trim(),serial=document.getElementById('le-serial').value.trim(),manuf=document.getElementById('le-manuf').value.trim(),model=document.getElementById('le-model').value.trim(),cap=document.getElementById('le-capacity').value.trim(),op=document.getElementById('le-operator').value.trim(),lic=document.getElementById('le-license').value.trim(),cert=document.getElementById('le-cal-cert').value.trim(),ins=document.getElementById('le-inspector').value.trim(),calDate=document.getElementById('le-cal-date').value,calExp=document.getElementById('le-cal-expiry').value;
+ if(!company||!code||!loc||!serial||!manuf||!model||!cap||!op||!lic||!cert||!ins||!calDate||!calExp) return alert('املأ كل الحقول المطلوبة *');
+ if(new Date(calExp)<=new Date(calDate)) return alert('تاريخ الانتهاء لازم يكون بعد تاريخ المعايرة');
+ if(checkCal()) return alert('مش هينفع تضيف - الانتهاء أكتر من 6 شهور من المعايرة!');
+ let data={project:'New Kairo Project',date:document.getElementById('le-date').value||new Date().toISOString().slice(0,10),company,location:loc,workLocation:loc,type:document.getElementById('le-type').value,serial,serialNo:serial,code,equipmentCode:code,manuf,manufacturer:manuf,model,capacity:cap+' Ton',capacityValue:cap,operator:op,operatorName:op,driver:op,license:lic,licenseNo:lic,licenseExpiry:document.getElementById('le-license-expiry').value,calCert:cert,calibrationCert:cert,calDate,calibrationDate:calDate,calExpiry:calExp,calibrationExpiry:calExp,status:document.getElementById('le-status').value,colorCode:document.getElementById('le-color').value,colorHex:getColorHex(),inspector:ins,notes:document.getElementById('le-notes').value,checkImgs,eqImgs,calImgs,licImgs,createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('liftingEquipment').add(data);alert('✅ تم حفظ معدة الرفع');if(data.status==='Rejected')playBeep();}catch(e){alert(e.message)}
+ ['le-company','le-location','le-serial','le-manuf','le-model','le-capacity','le-operator','le-license','le-cal-cert','le-notes'].forEach(id=>document.getElementById(id).value='');['le-license-expiry','le-cal-date','le-cal-expiry'].forEach(id=>document.getElementById(id).value='');checkImgs=[];eqImgs=[];calImgs=[];licImgs=[];['prev-check','prev-eq','prev-cal','prev-lic'].forEach(id=>document.getElementById(id).innerHTML='');document.getElementById('calWarn').classList.remove('show');genCode();onStatusChange();
+}
+function renderEq(){
+ let q=((document.getElementById('searchLe').value||'')+' '+(document.getElementById('topSearch').value||'')).toLowerCase(),ft=document.getElementById('filterType').value||'',fs=document.getElementById('filterStatus').value||'';
+ let list=allEq.filter(p=>((p.company||'')+' '+(p.code||'')+' '+(p.location||'')+' '+(p.serial||'')+' '+(p.operator||'')+' '+(p.manuf||'')+' '+(p.model||'')+' '+(p.inspector||'')).toLowerCase().includes(q.trim())&&(!ft||p.type===ft)&&(!fs||p.status===fs));
+ let today=new Date().toISOString().slice(0,10);
+ animateNum('k-total',allEq.length);animateNum('k-approved',allEq.filter(p=>p.status==='Approved').length);let rej=allEq.filter(p=>p.status==='Rejected').length;animateNum('k-rejected',rej);let exp=allEq.filter(p=>p.calExpiry&&p.calExpiry<today).length;animateNum('k-expired',exp);document.getElementById('rejectedIcon').classList.toggle('shake',rej>0);document.getElementById('expiredIcon').classList.toggle('shake',exp>0);
+ let perType={};allEq.forEach(p=>perType[p.type]=(perType[p.type]||0)+1);
+ document.getElementById('perType').innerHTML=Object.keys(perType).length?Object.entries(perType).map(([t,c])=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:13px"><span>🏗️ ${escapeHtml(t)}</span><span><b style="color:#FF6B00">${c}</b></span></div>`).join(''):'<p style="text-align:center;color:#888">لا توجد معدات بعد - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';
+ let per={};allEq.forEach(p=>{let c=p.company||'Not Specified';if(!per[c])per[c]={total:0,approved:0,rejected:0};per[c].total++;if(p.status==='Approved')per[c].approved++;if(p.status==='Rejected')per[c].rejected++});
+ document.getElementById('perCompany').innerHTML=Object.keys(per).length?Object.entries(per).map(([c,v])=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:13px"><span>🏢 ${escapeHtml(c)}</span><span><b style="color:#FF6B00">${v.total}</b> معدة | مقبول: ${v.approved} | مرفوض: ${v.rejected}</span></div>`).join(''):'<p style="text-align:center;color:#888">لا توجد معدات بعد</p>';
+ document.getElementById('compList').innerHTML=Object.keys(per).map(c=>`<option value="${escapeHtml(c)}">`).join('');
+ let now=new Date(),curMonth=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+ let thisMonth=new Set(allEq.filter(p=>(p.date||'').startsWith(curMonth)).map(p=>p.company)),allComp=new Set(allEq.map(p=>p.company));
+ let overdue=[...allComp].filter(c=>!thisMonth.has(c));
+ if(overdue.length){document.getElementById('overdueBox').classList.add('show');document.getElementById('overdueText').textContent='الشركات دي عدى معاد فحصها: '+overdue.join(' ، ')}else document.getElementById('overdueBox').classList.remove('show');
+ let expiring=[];
+ allEq.forEach(p=>{let ld=daysLeft(p.licenseExpiry),cd=daysLeft(p.calExpiry);if(ld>=0&&ld<=30)expiring.push(`🪪 رخصة ${p.operator} (${p.code}) تنتهي بعد ${ld} يوم`);if(cd>=0&&cd<=30)expiring.push(`📜 معايرة ${p.code} تنتهي بعد ${cd} يوم`);});
+ if(expiring.length){document.getElementById('expiryBox').classList.add('show');document.getElementById('expiryText').textContent=expiring.join(' | ')}else document.getElementById('expiryBox').classList.remove('show');
+ document.getElementById('leTable').innerHTML=list.length?list.map(p=>{let ld=daysLeft(p.licenseExpiry),cd=daysLeft(p.calExpiry);let warn=(ld>=0&&ld<=30)||(cd>=0&&cd<=30)?`<div style="background:#FFF3E0;padding:8px;border-radius:8px;font-size:12px;margin-top:8px">⏰ ${ld<=30?'رخصة تنتهي بعد '+ld+' يوم | ':''}${cd<=30?'معايرة تنتهي بعد '+cd+' يوم':''}</div>`:'';return `<div class="rec-card"><h3 style="margin:0">🏗️ ${escapeHtml(p.code||'-')} - ${escapeHtml(p.company)} - 📍 ${escapeHtml(p.location)}</h3><small>${escapeHtml(p.date)} • Type: ${escapeHtml(p.type)} • Serial: ${escapeHtml(p.serial)} • Manuf: ${escapeHtml(p.manuf)} • Model: ${escapeHtml(p.model)} • Capacity: ${escapeHtml(p.capacity)}</small><br><small>Operator: ${escapeHtml(p.operator)} • License: ${escapeHtml(p.license)} • Expiry: ${escapeHtml(p.licenseExpiry||'-')}</small><br><small>Cal Cert: ${escapeHtml(p.calCert)} • Cal Date: ${escapeHtml(p.calDate)} • Cal Expiry: ${escapeHtml(p.calExpiry)} ${p.calExpiry<today?' <b style="color:#E53935">• منتهية ⚠️</b>':''} • Inspector: ${escapeHtml(p.inspector)}</small><div style="margin:8px 0"><span class="chip gold">${escapeHtml(p.type)}</span><span class="chip ${p.status==='Approved'?'green':'red'}">${escapeHtml(p.status)}</span><span class="chip" style="background:${escapeHtml(p.colorHex)};color:#fff">${escapeHtml(p.colorCode)}</span></div><div style="font-size:12px;color:#666">${p.notes?escapeHtml(p.notes):''}</div>${warn}${p.checkImgs?.length?'<div class="photos">'+p.checkImgs.map(img=>`<div><img src="${img}"><br>Checklist</div>`).join('')+'</div>':''}${p.eqImgs?.length?'<div class="photos">'+p.eqImgs.map(img=>`<div><img src="${img}"><br>Equipment</div>`).join('')+'</div>':''}${p.calImgs?.length?'<div class="photos">'+p.calImgs.map(img=>`<div><img src="${img}"><br>Calibration</div>`).join('')+'</div>':''}${p.licImgs?.length?'<div class="photos">'+p.licImgs.map(img=>`<div><img src="${img}"><br>License</div>`).join('')+'</div>':''}<div style="display:flex;gap:6px;margin-top:8px"><button class="btn2" style="background:#D32F2F" onclick="delEq('${p.id}')">🗑️ Delete</button><button class="btn2" onclick="printEq('${p.id}')">🖨️ Print</button></div></div>`}).join(''):'<p style="text-align:center;color:#888">No equipment yet</p>';
+ let notifs=[...allEq.filter(p=>p.status==='Rejected').slice(0,3).map(p=>`❌ معدة مرفوضة: ${p.code} - ${p.company}`),...expiring.slice(0,3),...overdue.map(c=>`⚠️ شركة ${c} متأخرة`)];
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+async function delEq(id){if(!confirm('حذف؟'))return; if(String(id).startsWith('local-')){ allEq=allEq.filter(x=>x.id!==id); renderEq(); return; } let realId=String(id).includes(':')?String(id).split(':').slice(1).join(':'):id; let coll=String(id).includes(':')?String(id).split(':')[0]:'liftingEquipment'; await firebase.firestore().collection(coll).doc(realId).delete();}
+function printEq(id){let p=allEq.find(x=>x.id==id);if(!p)return;let w=window.open('');w.document.write(`<h2>Lifting Equipment - New Kairo</h2><p>${escapeHtml(p.code)} | ${escapeHtml(p.company)} | ${escapeHtml(p.type)}</p><p>Operator: ${escapeHtml(p.operator)} | License: ${escapeHtml(p.license)}</p>`);w.print();}
+function exportEq(){let rows=[['Project','Date','Company','Location','Type','Serial','Code','Manuf','Model','Capacity','Operator','License','License Expiry','Cal Cert','Cal Date','Cal Expiry','Status','Color','Inspector','Notes']];allEq.forEach(p=>rows.push([p.project,p.date,p.company,p.location,p.type,p.serial,p.code,p.manuf,p.model,p.capacity,p.operator,p.license,p.licenseExpiry,p.calCert,p.calDate,p.calExpiry,p.status,p.colorCode,p.inspector,p.notes]));let csv=rows.map(r=>r.map(c=>'"'+String(c||'').replace(/"/g,'""')+'"').join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='lifting-equipment.csv';a.click();}
+document.getElementById('le-date').value=new Date().toISOString().slice(0,10);genCode();onStatusChange();checkNotify();loadLive();
+</script>
+</body>
+</html>

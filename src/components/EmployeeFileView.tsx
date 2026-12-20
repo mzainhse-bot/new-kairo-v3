@@ -1,0 +1,278 @@
+import { useMemo, useState } from 'react';
+import { Download, ExternalLink, Printer, QrCode, Search } from 'lucide-react';
+import {
+  PORTAL_MODULES,
+  STATUS_LABELS,
+  type HseRecord,
+  type PortalEntry,
+  type Worker,
+} from '../types';
+import { WorkerPhoto } from './WorkerPhoto';
+
+interface EmployeeFileViewProps {
+  workers: Worker[];
+  records: HseRecord[];
+  portalEntries: PortalEntry[];
+  onOpenProfile: (code: string) => void;
+  onPrintBadge: (code: string) => void;
+}
+
+interface TimelineItem {
+  id: string;
+  date: string;
+  category: string;
+  color: string;
+  title: string;
+  detail: string;
+}
+
+export function EmployeeFileView({
+  workers,
+  records,
+  portalEntries,
+  onOpenProfile,
+  onPrintBadge,
+}: EmployeeFileViewProps) {
+  const [query, setQuery] = useState('');
+  const [selectedCode, setSelectedCode] = useState<string>('');
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return workers.slice(0, 12);
+    return workers.filter(
+      (w) =>
+        w.name.toLowerCase().includes(q) ||
+        w.code.toLowerCase().includes(q) ||
+        (w.nationalId || '').toLowerCase().includes(q) ||
+        (w.phone || '').toLowerCase().includes(q),
+    );
+  }, [workers, query]);
+
+  const worker = useMemo(
+    () => workers.find((w) => w.code === selectedCode) || matches[0] || null,
+    [workers, selectedCode, matches],
+  );
+
+  const timeline = useMemo<TimelineItem[]>(() => {
+    if (!worker) return [];
+    const items: TimelineItem[] = [];
+    if (worker.hireDate) {
+      items.push({
+        id: 'hire',
+        date: worker.hireDate,
+        category: 'تعيين وتوعية أولية',
+        color: 'bg-emerald-100 text-emerald-800',
+        title: `تعيين العامل (${worker.job})`,
+        detail: `${worker.company || 'RMED'} · توعية أولية (0.25 ساعة)`,
+      });
+    }
+    records
+      .filter((r) => r.workerCode === worker.code)
+      .forEach((r) => {
+        items.push({
+          id: `rec-${r.id}`,
+          date: r.date,
+          category: r.kind === 'training' ? 'تدريب' : r.kind === 'ppe' ? 'مخزن PPE' : 'مخالفة / حادث',
+          color:
+            r.kind === 'training'
+              ? 'bg-blue-100 text-blue-800'
+              : r.kind === 'ppe'
+                ? 'bg-amber-100 text-amber-800'
+                : 'bg-red-100 text-red-800',
+          title: r.title,
+          detail: [r.location, r.subtitle, r.notes].filter(Boolean).join(' · '),
+        });
+      });
+
+    portalEntries
+      .filter((e) => e.workerCode === worker.code || (worker.name && e.workerName === worker.name))
+      .forEach((e) => {
+        const mod = PORTAL_MODULES[e.module];
+        items.push({
+          id: `ent-${e.id}`,
+          date: e.date,
+          category: mod ? mod.titleEn : e.module,
+          color:
+            e.module === 'clinic'
+              ? 'bg-purple-100 text-purple-800'
+              : e.module === 'accident' || e.module === 'employee_violation'
+                ? 'bg-red-100 text-red-800'
+                : 'bg-slate-100 text-slate-800',
+          title: e.title,
+          detail: [e.location, e.notes].filter(Boolean).join(' · '),
+        });
+      });
+
+    return items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [worker, records, portalEntries]);
+
+  const handleExportCsv = () => {
+    if (!worker) return;
+    const header = 'Date,Category,Title,Detail';
+    const rows = timeline.map((t) =>
+      [t.date, t.category, t.title, t.detail]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .join(','),
+    );
+    const csv = `\uFEFF${header}\n${rows.join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rmed-employee-file-${worker.code}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#0f223d]">
+            ملف العامل الكامل <span className="text-[#f97316] text-base">· Employee Files</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            ابحث بالاسم أو الكود أو الرقم القومي أو التليفون لعرض الخط الزمني الكامل (تدريبات، مخالفات، حوادث، مخزن، عيادة).
+          </p>
+        </div>
+
+        {worker && (
+          <div className="no-print flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0f223d] rounded-lg cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              طباعة الملف
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="relative max-w-lg">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="بحث بالاسم، الكود، الرقم القومي، رقم الهاتف..."
+            className="w-full pr-9 pl-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
+          />
+        </div>
+
+        {matches.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {matches.slice(0, 10).map((m) => (
+              <button
+                key={m.code}
+                type="button"
+                onClick={() => setSelectedCode(m.code)}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
+                  worker?.code === m.code
+                    ? 'bg-[#0f223d] text-white border-[#0f223d]'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-[#f97316]'
+                }`}
+              >
+                {m.name} ({m.code})
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {!worker ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
+          لا يوجد عامل مطابق للبحث.
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <WorkerPhoto src={worker.photoUrl} alt={worker.name} className="w-16 h-20 rounded-xl border border-slate-200" />
+              <div>
+                <h2 className="text-xl font-extrabold text-[#0f223d]">{worker.name}</h2>
+                <div className="text-xs text-slate-600 mt-1 space-y-0.5">
+                  <div>
+                    الكود: <span className="font-mono font-bold">{worker.code}</span> · المهنة: {worker.job} · الشركة: {worker.company || '—'}
+                  </div>
+                  <div>
+                    الرقم القومي: <span className="font-mono">{worker.nationalId || '—'}</span>
+                    {worker.age ? ` (${worker.age} سنة · ${worker.governorate || ''})` : ''}
+                  </div>
+                  <div>
+                    الهاتف: <span className="font-mono">{worker.phone || '—'}</span> · الطوارئ: <span className="font-mono">{worker.emergency || '—'}</span> ({worker.kin || '—'}) · الحالة الطبية: {worker.health || '—'}
+                  </div>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs font-bold">
+                  <span className={worker.status === 'Active' ? 'text-emerald-700' : 'text-red-700'}>
+                    {STATUS_LABELS[worker.status]}
+                  </span>
+                  {worker.isRehab && <span className="text-amber-800">· إعادة توعية وتأهيل</span>}
+                </div>
+              </div>
+            </div>
+
+            <div className="no-print flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenProfile(worker.code)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#0f223d] text-white rounded-lg cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                صفحة QR
+              </button>
+              <button
+                type="button"
+                onClick={() => onPrintBadge(worker.code)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#f5ecd0] text-[#0f223d] border border-[#d4af37] rounded-lg cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                طباعة الكارنيه
+              </button>
+            </div>
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-base font-bold text-[#0f223d]">
+              الخط الزمني الكامل ({timeline.length} حدث)
+            </h3>
+            {timeline.length === 0 ? (
+              <div className="text-sm text-slate-500">لا توجد سجلات مرتبطة بهذا العامل بعد.</div>
+            ) : (
+              <div className="space-y-3">
+                {timeline.map((t) => (
+                  <div key={t.id} className="p-3.5 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${t.color}`}>
+                          {t.category}
+                        </span>
+                        <span className="font-bold text-sm text-slate-900">{t.title}</span>
+                      </div>
+                      {t.detail && <div className="text-xs text-slate-600">{t.detail}</div>}
+                    </div>
+                    <div className="font-mono text-xs text-slate-500 shrink-0" dir="ltr">
+                      {t.date || '—'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

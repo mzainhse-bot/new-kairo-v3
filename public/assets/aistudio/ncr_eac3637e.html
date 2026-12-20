@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NCR V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.side-logo{display:block;width:100%;max-width:220px;margin:0 auto 8px;background:#fff;border-radius:12px;padding:6px}
+.top-logo{height:40px;width:auto;mix-blend-mode:multiply}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:26px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select,textarea{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}textarea{min-height:70px;resize:vertical}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.manager-grid{display:grid;grid-template-columns:1fr 1.2fr;gap:12px;margin-bottom:14px}
+.donut-card{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;text-align:center}.donut-wrap{position:relative;width:150px;height:150px;margin:10px auto}.donut-wrap canvas{width:100%;height:100%}.donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}.donut-center b{font-size:28px;color:#2E7D32}
+.best-card{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px}.best-head{display:flex;gap:10px;align-items:center}.best-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #eee}.best-row:last-child{border-bottom:none}
+.medal{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:16px;flex-shrink:0}.medal.gold{background:#FFD54F;color:#000}.medal.silver{background:#C0C0C0;color:#000}.medal.bronze{background:#CD7F32;color:#fff}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.badge{padding:4px 12px;border-radius:99px;font-size:11px;font-weight:800;display:inline-block}.badge.open{background:#FFF3E0;color:#E65100}.badge.closed{background:#E8F5E9;color:#2E7D32}.badge.simple{background:#E3F2FD;color:#1565C0}.badge.critical{background:#FFEBEE;color:#D32F2F}
+.bar{height:18px;background:#eee;border-radius:99px;overflow:hidden;margin:6px 0}.bar-fill{height:100%;background:#2E7D32;transition:width .3s}.bar-fill.open{background:#FF9800}
+.user-bar{background:#fff;border:1px solid #FFD54F;border-radius:14px;padding:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.user-bar input{width:auto;flex:1;min-width:180px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:1000;display:none;align-items:center;justify-content:center;padding:16px}.modal.show{display:flex}.modal-box{background:#fff;border-radius:18px;padding:18px;width:100%;max-width:420px}
+.date-quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.date-quick button{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:6px 10px;border-radius:99px;font-size:11px;font-weight:700;cursor:pointer}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(3,1fr)}.grid2,.manager-grid{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><img src="logo.jpeg" alt="RMED Joint Venture" class="side-logo"><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 <span data-i18n="ncr">NCR</span></a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<img src="logo.jpeg" alt="RMED" class="top-logo">
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchNcr').value=this.value;renderNcr()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">تقرير عدم المطابقة</span> <span style="color:#FF6B00">• NCR</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="user-bar"><span style="font-weight:800;color:#FF6B00">🦺 Report Preparer Name:</span><input id="currentUser" placeholder="Write your name once - Will be saved" oninput="localStorage.setItem('safetyUserName',this.value);document.getElementById('ncr-reporter').value=this.value"><span style="font-size:12px;color:#2E7D32">Will appear automatically in every report</span></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange">📂</span><div><b id="k-open">0</b><small data-i18n="open">الحالات المفتوحة</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red" id="critIcon">⚠️</span><div><b id="k-critical">0</b><small>Critical Cases</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">✅</span><div><b id="k-closed-count">0</b><small>Closed • المغلقة</small></div></div></div>
+</div>
+
+<div class="manager-grid">
+<div class="donut-card"><b style="font-size:14px">نسبة الإغلاق • Closing %</b><div class="donut-wrap"><canvas id="chart" width="150" height="150"></canvas><div class="donut-center"><b id="k-close-p">0%</b><small style="color:#999;font-size:11px">Closing</small></div></div><div style="font-size:12px;color:#2E7D32;font-weight:700">↑ +5% This Month</div><div style="display:flex;justify-content:space-between;font-size:12px;margin-top:10px"><span>🟢 Closed: <b id="leg-closed">0</b></span><span id="leg-closed-p">0%</span></div><div class="bar"><div class="bar-fill" id="bar-closed" style="width:0%"></div></div><div style="display:flex;justify-content:space-between;font-size:12px"><span>🟠 Open: <b id="leg-open">0</b></span><span id="leg-open-p">0%</span></div><div class="bar"><div class="bar-fill open" id="bar-open" style="width:0%"></div></div><div style="display:flex;justify-content:space-between;font-size:12px"><span>🔴 Critical: <b id="leg-crit">0</b></span><span>🔵 Simple: <b id="leg-simple">0</b></span></div><div style="display:flex;justify-content:space-between;font-size:12px;margin-top:8px"><span>⏰ Overdue: <b id="leg-overdue" style="color:#D32F2F">0</b></span><span>Total: <b id="leg-total">0</b></span></div></div>
+<div class="best-card"><div class="best-head"><span class="icon3d gold small">🏆</span><div><b style="font-size:14px">تصنيف الشركات • Company Ranking</b><br><small style="color:#E65100;font-weight:700">أفضل شركة إغلاق • Best Closing Company</small></div></div><div id="bestList" style="margin-top:10px"></div><div style="margin-top:10px;background:#FFF3E0;border-radius:10px;padding:10px;text-align:center"><small style="color:#999">🏢 Company With Highest NCR</small><br><b id="top-count-name" style="font-size:16px">-</b><br><span id="top-count-detail" style="font-size:12px;color:#E65100">0 reports</span></div><div id="compTable"></div></div>
+</div>
+
+<div class="panel"><h3 style="margin:0 0 10px">🏆 Company Ranking - Full Table</h3><div class="grid2"><div style="background:#FFF3E0;padding:14px;border-radius:12px;text-align:center"><small style="color:#999">🏢 Highest NCR Count</small><br><b id="top-count-name2" style="font-size:18px">-</b><br><span id="top-count-detail2" style="font-size:13px;color:#E65100">0 reports</span></div><div style="background:#E8F5E9;padding:14px;border-radius:12px;text-align:center"><small style="color:#999">✅ Highest Closing %</small><br><b id="top-close-name" style="font-size:18px">-</b><br><span id="top-close-detail" style="font-size:13px;color:#2E7D32">0% closed</span></div><div style="background:#FFEBEE;padding:14px;border-radius:12px;text-align:center"><small style="color:#999">⚠️ Highest Open %</small><br><b id="top-open-name" style="font-size:18px">-</b><br><span id="top-open-detail" style="font-size:13px;color:#D32F2F">0% open</span></div></div></div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="newNcr">تسجيل حالة NCR جديدة</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Default status is Open, closing date is recorded when you close the case</p>
+<div class="grid2"><div><label>🏢 Company Name *</label><input id="ncr-company" list="compList" placeholder="Example: RMED ..."><datalist id="compList"></datalist></div><div><label>📅 Date *</label><input type="date" id="ncr-date"></div><div><label>📌 Case Classification *</label><select id="ncr-class"><option value="">-- Select Classification --</option><option>Simple</option><option>Critical</option></select></div><div><label>🦺 Report Preparer Name - Automatic</label><input id="ncr-reporter" placeholder="Your name will appear automatically" readonly style="background:#FFF8E1;font-weight:800"></div><div><label>📅 ميعاد القفل المستهدف * - Due Date</label><input type="date" id="ncr-due"><div class="date-quick"><button type="button" onclick="setDueDays(1)">+1 يوم</button><button type="button" onclick="setDueDays(3)">+3 أيام</button><button type="button" onclick="setDueDays(7)">+7 أيام</button><button type="button" onclick="setDueDays(14)">+14 يوم</button></div></div><div><label>📋 Status *</label><select id="ncr-status" onchange="toggleCloseDate()"><option value="Open" selected>🟠 Open</option><option value="Closed">🟢 Closed</option></select></div><div><label>📅 Closing Date - تاريخ القفل الفعلي</label><input type="date" id="ncr-close" disabled></div><div style="grid-column:1/-1"><label>📝 Case Description *</label><textarea id="ncr-desc" placeholder="Write case description in detail..."></textarea></div></div>
+<button class="btn-red" onclick="addNcr()">💾 <span data-i18n="save">Save NCR Case</span></button></div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل حالات NCR</h2><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="searchNcr" placeholder="Search by company or case description..." oninput="renderNcr()" style="flex:2"><select id="filterStatus" onchange="renderNcr()" style="flex:1"><option value="">All Statuses</option><option>Open</option><option>Closed</option></select><select id="filterClass" onchange="renderNcr()" style="flex:1"><option value="">All Classifications</option><option>Simple</option><option>Critical</option></select><select id="filterCompany" onchange="renderNcr()" style="flex:1"><option value="">All Companies</option></select></div><div id="ncrTable"></div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn2" onclick="exportNcr()" style="flex:1;padding:12px">📥 Export All Record Excel / CSV</button><button class="btn2" onclick="clearNcr()" style="flex:1;padding:12px;background:#D32F2F">🗑️ Clear All</button></div></div>
+</div></div>
+
+<div class="modal" id="dueModal"><div class="modal-box"><h3 style="margin:0 0 6px">✏️ تعديل ميعاد القفل المستهدف</h3><p id="dueModalDesc" style="color:#FF6B00;font-size:13px"></p><label>📅 ميعاد القفل الجديد *</label><input type="date" id="editDueInput"><div class="date-quick"><button type="button" onclick="setEditDueDays(1)">+1 يوم</button><button type="button" onclick="setEditDueDays(3)">+3 أيام</button><button type="button" onclick="setEditDueDays(7)">+7 أيام</button><button type="button" onclick="setEditDueDays(14)">+14 يوم</button></div><label>📝 سبب التعديل (اختياري)</label><input id="editDueReason" placeholder="مثال: الشركة طلبت مهلة إضافية..."><div style="display:flex;gap:8px;margin-top:14px"><button class="btn2" style="flex:1;padding:12px;background:#2E7D32" onclick="confirmEditDue()">✅ حفظ الميعاد الجديد</button><button class="btn2" style="flex:1;padding:12px" onclick="closeDueModal()">✕ إلغاء</button></div></div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',ncr:'NCR',notifications:'الإشعارات',title:'تقرير عدم المطابقة',open:'الحالات المفتوحة',newNcr:'تسجيل حالة NCR جديدة',save:'حفظ حالة NCR',records:'سجل حالات NCR'},en:{home:'Home',ncr:'NCR',notifications:'Notifications',title:'Non-Conformance Report',open:'Open Cases',newNcr:'Register New NCR Case',save:'Save NCR Case',records:'NCR Cases Record'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getReporter(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u.name}catch(e){}return localStorage.getItem('safetyUserName')||''}
+let ncrList=[];let editDueIdx=null;
+const STATUS_MAP={'مفتوح':'Open','تم الغلق':'Closed'};const CLASS_MAP={'بسيط':'Simple','حرج':'Critical'};
+function TStatus(v){return STATUS_MAP[String(v||'').trim()]||v||'Open'}
+function TClass(v){return CLASS_MAP[String(v||'').trim()]||v||''}
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normNcr(raw){
+  let st=String(pick(raw,['status','state'])||'Open');
+  if(st.toLowerCase().includes('close')||st.includes('مغلق')||st.includes('تم الغلق')) st='Closed'; else st='Open';
+  let cl=String(pick(raw,['class','classification','type','severity'])||'');
+  if(cl.toLowerCase().includes('crit')||cl.includes('حرج')) cl='Critical'; else if(cl.toLowerCase().includes('simple')||cl.includes('بسيط')) cl='Simple'; else cl=cl||'Simple';
+  return {
+    id: raw.id, _coll: raw._coll||'ncr',
+    company: pick(raw,['company','companyName','contractor'])||'',
+    date: normDate(pick(raw,['date','createdAt'])),
+    dueDate: normDate(pick(raw,['dueDate','due','deadline','targetDate'])),
+    due: normDate(pick(raw,['due','dueDate'])),
+    class: cl,
+    classification: cl,
+    desc: pick(raw,['desc','description','details','case'])||'',
+    reporter: pick(raw,['reporter','reporterName','createdBy','author'])||'',
+    status: st,
+    closeDate: normDate(pick(raw,['closeDate','closedDate','closedAt'])),
+    createdAt: raw.createdAt||''
+  };
+}
+function todayStr(){return new Date().toISOString().slice(0,10)}
+function addDaysStr(days){let d=new Date();d.setDate(d.getDate()+days);return d.toISOString().slice(0,10)}
+function diffDays(due){if(!due)return 999;let t=new Date(todayStr());let d=new Date(due);return Math.round((d-t)/86400000)}
+function dueLabel(x){let due=x.dueDate||x.due;if(!due)return '-';if(TStatus(x.status)==='Closed')return due+'<br><small style="color:#2E7D32">تم القفل</small>';let dd=diffDays(due);if(dd<0)return due+'<br><small style="color:#D32F2F">🔴 متأخر '+Math.abs(dd)+' يوم</small>';if(dd===0)return due+'<br><small style="color:#FF9800">🟠 النهاردة</small>';if(dd<=3)return due+'<br><small style="color:#FF9800">🟡 فاضل '+dd+' يوم</small>';return due+'<br><small style="color:#2E7D32">🟢 فاضل '+dd+' يوم</small>'}
+function setDueDays(days){document.getElementById('ncr-due').value=addDaysStr(days)}
+function setEditDueDays(days){document.getElementById('editDueInput').value=addDaysStr(days)}
+function val(id){return document.getElementById(id).value.trim()}
+function setVal(id,v){document.getElementById(id).value=v||''}
+function toggleCloseDate(){let st=val('ncr-status');let inp=document.getElementById('ncr-close');if(st==='Closed'){inp.disabled=false;if(!inp.value)inp.value=todayStr()}else{inp.disabled=true;inp.value=''}}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['ncr','ncrs','nonConformance','non-conformance'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normNcr);
+      let merged=[...ncrList].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+      let old=ncrList.length; ncrList=merged;
+      ncrList.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+      if(ncrList.length>old&&old>0)playBeep();
+      document.getElementById('loadStatus').textContent='✅ Live - إجمالي NCR: '+ncrList.length;
+      renderNcr();
+    }, err=>{ console.log('skip',coll,err.message); });
+  });
+ }catch(e){console.log(e)}
+}
+async function addNcr(){
+ if(!val('ncr-company'))return alert('Write company name');if(!val('ncr-date'))return alert('Select date');if(!val('ncr-due'))return alert('⚠️ اختار ميعاد القفل المستهدف');if(!val('ncr-class'))return alert('Select case classification');if(!val('ncr-desc'))return alert('Write case description');
+ let rep=val('ncr-reporter')||getReporter();if(!rep)return alert('Write report preparer name');
+ if(val('ncr-status')==='Closed'&&!val('ncr-close'))return alert('Select closing date');
+ let rec={company:val('ncr-company'),companyName:val('ncr-company'),date:val('ncr-date'),dueDate:val('ncr-due'),due:val('ncr-due'),class:val('ncr-class'),classification:val('ncr-class'),desc:val('ncr-desc'),description:val('ncr-desc'),reporter:rep,reporterName:rep,status:val('ncr-status'),state:val('ncr-status'),closeDate:val('ncr-close'),createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('ncr').add(rec);if(rec.class==='Critical')playBeep();}catch(e){return alert('Save problem: '+e.message)}
+ alert('✅ Saved NCR - '+rec.company+' - ميعاد القفل: '+rec.dueDate);setVal('ncr-company','');setVal('ncr-class','');setVal('ncr-desc','');setVal('ncr-status','Open');setVal('ncr-due',addDaysStr(7));toggleCloseDate();
+}
+function drawChart(closed,open){let c=document.getElementById('chart');let ctx=c.getContext('2d');ctx.clearRect(0,0,150,150);let total=closed+open;if(!total){ctx.fillStyle='#EEE';ctx.beginPath();ctx.arc(75,75,68,0,Math.PI*2);ctx.fill();return}let aClosed=(closed/total)*Math.PI*2;ctx.strokeStyle='#FFD54F';ctx.lineWidth=10;ctx.beginPath();ctx.arc(75,75,68,0,Math.PI*2);ctx.stroke();ctx.fillStyle='#2E7D32';ctx.beginPath();ctx.moveTo(75,75);ctx.arc(75,75,62,-Math.PI/2,-Math.PI/2+aClosed);ctx.closePath();ctx.fill();ctx.fillStyle='#FF9800';ctx.beginPath();ctx.moveTo(75,75);ctx.arc(75,75,62,-Math.PI/2+aClosed,-Math.PI/2+Math.PI*2);ctx.closePath();ctx.fill();ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(75,75,40,0,Math.PI*2);ctx.fill()}
+function renderNcr(){
+ let all=ncrList||[];
+ let comps=[...new Set(all.map(x=>x.company).filter(Boolean))];document.getElementById('compList').innerHTML=comps.map(c=>`<option value="${escapeHtml(c)}">`).join('');
+ let sel=document.getElementById('filterCompany');let cur=sel.value;sel.innerHTML='<option value="">All Companies</option>'+comps.map(c=>`<option ${c===cur?'selected':''}>${escapeHtml(c)}</option>`).join('');
+ let total=all.length,closed=all.filter(x=>TStatus(x.status)==='Closed').length,open=total-closed,crit=all.filter(x=>TClass(x.class)==='Critical').length,simple=total-crit,closeP=total?Math.round(closed/total*100):0,openP=total?Math.round(open/total*100):0,overdue=all.filter(x=>TStatus(x.status)==='Open'&&(x.dueDate||x.due)&&diffDays(x.dueDate||x.due)<0).length;
+ animateNum('k-open',open);animateNum('k-critical',crit);animateNum('k-closed-count',closed);document.getElementById('k-close-p').textContent=closeP+'%';document.getElementById('leg-closed').textContent=closed;document.getElementById('leg-closed-p').textContent=closeP+'%';document.getElementById('leg-open').textContent=open;document.getElementById('leg-open-p').textContent=openP+'%';document.getElementById('leg-crit').textContent=crit;document.getElementById('leg-simple').textContent=simple;document.getElementById('leg-overdue').textContent=overdue;document.getElementById('leg-total').textContent=total;document.getElementById('bar-closed').style.width=closeP+'%';document.getElementById('bar-open').style.width=openP+'%';drawChart(closed,open);document.getElementById('critIcon').classList.toggle('shake',crit>0||overdue>0);
+ let byComp={};all.forEach(x=>{let c=x.company||'Not Specified';if(!byComp[c])byComp[c]={total:0,closed:0,open:0,crit:0};byComp[c].total++;if(TStatus(x.status)==='Closed')byComp[c].closed++;else byComp[c].open++;if(TClass(x.class)==='Critical')byComp[c].crit++});
+ let arr=Object.entries(byComp).map(([name,v])=>({name,...v,closeP:v.total?Math.round(v.closed/v.total*100):0,openP:v.total?Math.round(v.open/v.total*100):0}));arr.sort((a,b)=>b.total-a.total);
+ if(!arr.length){document.getElementById('top-count-name').textContent='-';document.getElementById('top-count-detail').textContent='0 reports';document.getElementById('top-count-name2').textContent='-';document.getElementById('top-count-detail2').textContent='0 reports';document.getElementById('top-close-name').textContent='-';document.getElementById('top-close-detail').textContent='0% closed';document.getElementById('top-open-name').textContent='-';document.getElementById('top-open-detail').textContent='0% open';document.getElementById('compTable').innerHTML='<p style="text-align:center;color:#999">No reports yet</p>';document.getElementById('bestList').innerHTML='<p style="text-align:center;color:#999">No companies yet</p>'}
+ else{let topCount=[...arr].sort((a,b)=>b.total-a.total)[0];let topClose=[...arr].sort((a,b)=>b.closeP-a.closeP||b.total-a.total)[0];let topOpen=[...arr].sort((a,b)=>b.openP-a.openP||b.total-a.total)[0];document.getElementById('top-count-name').textContent=topCount.name;document.getElementById('top-count-detail').textContent=topCount.total+' total - '+topCount.closed+' closed - '+topCount.open+' open - Closing '+topCount.closeP+'%';document.getElementById('top-count-name2').textContent=topCount.name;document.getElementById('top-count-detail2').textContent=topCount.total+' total - '+topCount.closed+' closed - '+topCount.open+' open';document.getElementById('top-close-name').textContent=topClose.name;document.getElementById('top-close-detail').textContent=topClose.closeP+'% closed - Total '+topClose.total;document.getElementById('top-open-name').textContent=topOpen.name;document.getElementById('top-open-detail').textContent=topOpen.openP+'% open - Total '+topOpen.total;let bestSorted=[...arr].sort((a,b)=>b.closeP-a.closeP||b.total-a.total).slice(0,3);document.getElementById('bestList').innerHTML=bestSorted.map((v,i)=>{let cls=i===0?'gold':i===1?'silver':'bronze';let txt=i===0?'🥇':i===1?'🥈':'🥉';return `<div class="best-row"><span class="medal ${cls}">${txt}</span><div style="flex:1"><b style="font-size:13px">${escapeHtml(v.name)}</b><br><small style="color:#999">${v.total} reports • ${v.closed} closed</small></div><b style="color:#2E7D32">${v.closeP}%</b><small style="color:#999"> Closed</small></div>`}).join('');document.getElementById('compTable').innerHTML='<table><tr><th>Company</th><th>Total</th><th>🟢 Closed</th><th>🟠 Open</th><th>🔴 Critical</th><th>Closing %</th></tr>'+arr.map(v=>`<tr><td><b>${escapeHtml(v.name)}</b></td><td>${v.total}</td><td style="color:#2E7D32;font-weight:800">${v.closed}</td><td style="color:#FF9800;font-weight:800">${v.open}</td><td>${v.crit}</td><td>${v.closeP}%</td></tr>`).join('')+'</table>'}
+ let q=(document.getElementById('searchNcr').value||'').toLowerCase();let fs=document.getElementById('filterStatus').value;let fc=document.getElementById('filterClass').value;let fcomp=document.getElementById('filterCompany').value;
+ let list=all.filter(x=>((x.company||'')+(x.desc||'')+(x.reporter||'')).toLowerCase().includes(q)&&(!fs||TStatus(x.status)===fs)&&(!fc||TClass(x.class)===fc)&&(!fcomp||x.company===fcomp));
+ if(!list.length){document.getElementById('ncrTable').innerHTML='<p style="text-align:center;color:#888">No NCR cases yet - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ document.getElementById('ncrTable').innerHTML='<table><tr><th>Company</th><th>Date</th><th>Classification</th><th>Description</th><th>Reporter</th><th>Status</th><th>📅 ميعاد القفل</th><th>Closing Date</th><th>Change Status</th><th>✏️ تعديل الميعاد</th><th>Delete</th></tr>'+list.map(x=>{let idx=ncrList.indexOf(x);return `<tr><td><b>${escapeHtml(x.company)}</b></td><td>${escapeHtml(x.date)}</td><td><span class="badge ${TClass(x.class)==='Critical'?'critical':'simple'}">${escapeHtml(TClass(x.class))}</span></td><td style="text-align:left;max-width:220px">${escapeHtml(x.desc)}</td><td>${escapeHtml(x.reporter)}</td><td><span class="badge ${TStatus(x.status)==='Open'?'open':'closed'}">${escapeHtml(TStatus(x.status))}</span></td><td>${dueLabel(x)}</td><td>${escapeHtml(x.closeDate||'-')}</td><td><button class="btn2" onclick="toggleNcr(${idx})">${TStatus(x.status)==='Open'?'✅ Close It':'🔓 Open It'}</button></td><td><button class="btn2" style="background:#FFD54F;color:#000" onclick="openDueModal(${idx})">✏️ تعديل الميعاد</button></td><td><button class="btn2" style="background:#D32F2F" onclick="delNcr(${idx})">🗑️</button></td></tr>`}).join('')+'</table>';
+ let notifs=[...all.filter(x=>TClass(x.class)==='Critical'&&TStatus(x.status)==='Open').slice(0,3).map(x=>`🔴 NCR حرج مفتوح: ${x.company} - ${String(x.desc||'').slice(0,40)}`),...all.filter(x=>TStatus(x.status)==='Open'&&(x.dueDate||x.due)&&diffDays(x.dueDate||x.due)<0).slice(0,3).map(x=>`⏰ NCR متأخر: ${x.company} - ميعاده ${x.dueDate||x.due}`)];
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+function openDueModal(i){editDueIdx=i;let rec=ncrList[i];document.getElementById('dueModalDesc').textContent='الشركة: '+rec.company+' | الوصف: '+String(rec.desc||'').slice(0,60)+' | الميعاد الحالي: '+(rec.dueDate||rec.due||'-');document.getElementById('editDueInput').value=rec.dueDate||rec.due||todayStr();document.getElementById('editDueReason').value='';document.getElementById('dueModal').classList.add('show')}
+function closeDueModal(){document.getElementById('dueModal').classList.remove('show');editDueIdx=null}
+async function confirmEditDue(){let newDue=val('editDueInput');if(!newDue)return alert('اختار ميعاد القفل الجديد');let rec=ncrList[editDueIdx];let oldDue=rec.dueDate||rec.due||'';rec.dueDate=newDue;rec.due=newDue;try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'ncr'; await firebase.firestore().collection(coll).doc(realId).update({dueDate:newDue,due:newDue,dueUpdatedAt:new Date().toISOString(),dueUpdatedBy:getReporter(),dueReason:val('editDueReason')})}catch(e){}closeDueModal();renderNcr();alert('✅ تم تعديل ميعاد القفل من '+oldDue+' إلى '+newDue)}
+async function toggleNcr(i){let rec=ncrList[i];let newStatus=TStatus(rec.status)==='Open'?'Closed':'Open';let newClose=newStatus==='Closed'?todayStr():'';try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'ncr'; await firebase.firestore().collection(coll).doc(realId).update({status:newStatus,state:newStatus,closeDate:newClose})}catch(e){}rec.status=newStatus;rec.closeDate=newClose;renderNcr();if(newStatus==='Closed')playBeep()}
+async function delNcr(i){if(!confirm('Delete this case?'))return;let rec=ncrList[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'ncr'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}ncrList.splice(i,1);renderNcr()}
+async function clearNcr(){if(!confirm('Delete all NCR record from Firebase?'))return;try{for(let coll of ['ncr','ncrs','nonConformance']){let snap=await firebase.firestore().collection(coll).get();for(let d of snap.docs){await firebase.firestore().collection(coll).doc(d.id).delete()}}}catch(e){}ncrList=[];renderNcr()}
+function exportNcr(){if(!ncrList.length)return alert('No data');let csv='Company Name,Date,DueDate,Case Classification,Case Description,Report Preparer Name,Status,Closing Date\n'+ncrList.map(x=>[x.company,x.date,x.dueDate||x.due||'',TClass(x.class),'"'+String(x.desc||'').replace(/"/g,'""')+'"',x.reporter,TStatus(x.status),x.closeDate||''].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='ncr.csv';a.click()}
+let savedUser=getReporter();document.getElementById('currentUser').value=savedUser;document.getElementById('ncr-reporter').value=savedUser;document.getElementById('ncr-date').value=todayStr();document.getElementById('ncr-due').value=addDaysStr(7);loadLive();
+</script>
+</body>
+</html>

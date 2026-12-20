@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weekly Meeting V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}.icon3d.pink{background:linear-gradient(145deg,#F48FB1,#C2185B);color:#fff}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;cursor:pointer}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:24px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.two-col{display:grid;grid-template-columns:1fr 1.1fr;gap:14px;margin-bottom:14px;align-items:start}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}input[readonly]{background:#FFF8E1;color:#FF6B00;font-weight:900}
+.total-box{background:#FFF3E0;border:2px dashed #FF9800;border-radius:12px;padding:12px;text-align:center;margin-top:12px}.total-box b{font-size:26px;color:#D32F2F;display:block}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.pill2{padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;display:inline-block}.pill2.green{background:#2E7D32;color:#fff}.pill2.yellow{background:#FFC107;color:#000}.pill2.red{background:#D32F2F;color:#fff}.pill2.blue{background:#1565C0;color:#fff}
+.bar{height:10px;background:#eee;border-radius:999px;overflow:hidden;margin-top:4px}.bar-fill{height:100%;border-radius:999px}
+.compare-box{background:#fff;border:1px solid #FFCC80;border-radius:20px;padding:14px;margin-bottom:14px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 <span data-i18n="weekly">Weekly Meeting</span></a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchD').value=this.value;renderMeetings()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">المحاضرة الأسبوعية</span> <span style="color:#FF6B00">• Weekly</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p style="color:#666;font-size:13px" id="hero-date">Today • اليوم</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">📅</span><div><b id="k-lectures">0</b><small data-i18n="lectures">عدد المحاضرات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d teal">👥</span><div><b id="k-attendance">0</b><small>Total Attendance</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue">⏰</span><div><b id="k-hours">0</b><small>Total Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">🎓</span><div><b id="k-companies">0</b><small>Companies</small></div></div></div>
+</div>
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">🏆</span><div><b id="k-top-lect" style="font-size:15px">-</b><small>Top Company - Lectures</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue small">🏢</span><div><b id="k-low-lect" style="font-size:15px">-</b><small>Lowest Company - Lectures</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange small">⏱️</span><div><b id="k-top-hours" style="font-size:15px">-</b><small>Top Company - Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d purple small">⌛</span><div><b id="k-low-hours" style="font-size:15px">-</b><small>Lowest Company - Hours</small></div></div></div>
+</div>
+
+<div class="compare-box"><div style="display:flex;gap:12px;align-items:center"><span class="icon3d pink small">📈</span><div><b style="font-size:16px">📊 Monthly Hours Comparison</b><div style="color:#666;font-size:12px">This month vs Last month</div></div></div><div style="text-align:right"><b id="compare-pct" style="font-size:22px;color:#FF6B00">0%</b><div id="compare-text" style="font-size:12px;color:#2E7D32;font-weight:700">No change</div><div style="font-size:11px;color:#666"><span id="compare-this">This: 0h</span> • <span id="compare-last">Last: 0h</span></div></div><div style="width:100%"><div class="bar" style="height:12px"><div id="compare-bar" class="bar-fill" style="width:50%;background:linear-gradient(90deg,#FFD54F,#FF9800)"></div></div></div></div>
+
+<div class="two-col">
+<div class="panel"><h2 style="margin:0" data-i18n="newMeeting">تسجيل محاضرة أسبوعية</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Register new weekly safety lecture</p>
+<div class="grid2"><div><label>📅 Date *</label><input type="date" id="d-date"></div><div><label>🏢 Company *</label><input id="d-company" list="compList" placeholder="Al Salam Construction"><datalist id="compList"></datalist></div><div style="grid-column:1/-1"><label>📖 Lecture Title *</label><input id="d-title" placeholder="Work at Height Safety"></div><div><label>👥 Attendance Count *</label><input type="number" id="d-attendance" placeholder="40" min="0" oninput="calcHours()"></div><div><label>⏰ Hours (أوتوماتيك)</label><input id="d-hours" readonly placeholder="0.0 - Attendance × 0.5"></div><div><label>👨‍🏫 Lecturer Name *</label><input id="d-lecturer" placeholder="Eng. Ahmed Ali"></div><div><label>📍 Lecture Place *</label><input id="d-place" placeholder="Site Office"></div></div>
+<div class="total-box"><small>Hours For This Lecture</small><b id="total-preview">0.0 Hour</b><small>Attendance × 0.5 Hour</small></div>
+<div style="display:flex;gap:8px"><button class="btn-red" onclick="addMeeting()" style="flex:2">💾 <span data-i18n="save">Save Meeting</span></button><button class="btn2" onclick="clearForm()" style="flex:1;padding:13px;margin-top:14px">Clear</button></div></div>
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجلات المحاضرات</h2><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="searchD" placeholder="Search by company / title / lecturer..." oninput="renderMeetings()" style="flex:2"><input type="month" id="filterMonth" onchange="renderMeetings()" style="flex:1"><select id="filterCompany" onchange="renderMeetings()" style="flex:1"><option value="">All Companies</option></select><button class="btn2" onclick="clearMonthFilter()" style="padding:10px">Show All • كل الشهور</button></div><div id="countTable"></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn2" onclick="exportMeetings()" style="flex:1;padding:12px">📥 Export Excel / CSV</button><button class="btn2" onclick="clearMeetings()" style="flex:1;padding:12px;background:#D32F2F">🗑️ Clear All</button></div></div>
+</div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',weekly:'المحاضرة الأسبوعية',notifications:'الإشعارات',title:'المحاضرة الأسبوعية',lectures:'عدد المحاضرات',newMeeting:'تسجيل محاضرة أسبوعية',save:'حفظ المحاضرة',records:'سجلات المحاضرات'},en:{home:'Home',weekly:'Weekly Meeting',notifications:'Notifications',title:'Weekly Meeting',lectures:'Total Lectures',newMeeting:'Register Weekly Meeting',save:'Save Meeting',records:'Weekly Meetings Records'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getMe(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u}catch(e){}return null}
+let meetings=[];
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normM(raw){
+  let att=Number(pick(raw,['attendance','attendees','attendeeCount','count'])||0)||0;
+  let hrs=Number(pick(raw,['hours','totalHours'])||0)||0;
+  if(!hrs && att) hrs=att*0.5;
+  return {
+    id: raw.id, _coll: raw._coll||'weeklyMeetings',
+    date: normDate(pick(raw,['date','meetingDate','createdAt'])),
+    company: pick(raw,['company','companyName','contractor'])||'',
+    title: pick(raw,['title','lectureTitle','topic','subject'])||'',
+    attendance: att,
+    hours: hrs,
+    lecturer: pick(raw,['lecturer','lecturerName','trainer'])||'',
+    place: pick(raw,['place','location','venue'])||'',
+    createdAt: raw.createdAt||''
+  };
+}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['weeklyMeetings','weekly','weeklyMeeting','weeklyLectures','weeklyLect'].forEach(col=>{
+   db.collection(col).onSnapshot(snap=>{
+    let arr=snap.docs.map(d=>({id:col+':'+d.id,_coll:col,...d.data()})).map(normM);
+    let merged=[...meetings].filter(m=>m._coll!==col); merged=[...merged,...arr];
+    meetings=merged;
+    meetings.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+    document.getElementById('loadStatus').textContent='✅ Live - عدد المحاضرات: '+meetings.length;
+    renderMeetings();
+   }, err=>{ console.log('skip',col,err.message); });
+  });
+ }catch(e){console.log(e)}
+}
+function val(id){return document.getElementById(id).value.trim()}
+function getTodayStr(){return new Date().toISOString().slice(0,10)}
+function calcHours(){let att=parseInt(val('d-attendance'))||0;let hours=att*0.5;document.getElementById('d-hours').value=hours.toFixed(1);document.getElementById('total-preview').innerText=hours.toFixed(1)+' Hour'}
+function clearMonthFilter(){document.getElementById('filterMonth').value='';renderMeetings()}
+async function addMeeting(){
+ if(!val('d-date'))return alert('Select date');if(!val('d-company'))return alert('Write company name');if(!val('d-title'))return alert('Write lecture title');if(!val('d-attendance'))return alert('Write attendance count');if(!val('d-lecturer'))return alert('Write lecturer name');if(!val('d-place'))return alert('Write lecture place');
+ let _m=getMe();let att=parseInt(val('d-attendance'));let hours=att*0.5;
+ let rec={date:val('d-date'),meetingDate:val('d-date'),company:val('d-company'),companyName:val('d-company'),title:val('d-title'),lectureTitle:val('d-title'),attendance:att,attendees:att,hours:hours,totalHours:hours,lecturer:val('d-lecturer'),lecturerName:val('d-lecturer'),place:val('d-place'),location:val('d-place'),reporter:_m?_m.name:'',reporterName:_m?_m.name:'',createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('weeklyMeetings').add(rec);playBeep()}catch(e){return alert('Save problem: '+e.message)}
+ renderMeetings();alert('✅ Saved - '+rec.company+' - '+rec.title+' - '+rec.attendance+' attendees - '+rec.hours.toFixed(1)+'h');document.getElementById('d-company').value='';document.getElementById('d-title').value='';document.getElementById('d-attendance').value='';document.getElementById('d-hours').value='';document.getElementById('d-lecturer').value='';document.getElementById('d-place').value='';calcHours();
+}
+function clearForm(){document.getElementById('d-company').value='';document.getElementById('d-title').value='';document.getElementById('d-attendance').value='';document.getElementById('d-hours').value='';document.getElementById('d-lecturer').value='';document.getElementById('d-place').value='';calcHours()}
+function renderMeetings(){
+ let q=(document.getElementById('searchD').value||'').toLowerCase();let fMonth=document.getElementById('filterMonth').value;let fComp=document.getElementById('filterCompany').value;
+ // ===== FIX: لو مفيش فلتر شهر، الـ KPIs على الكل مش على الشهر الحالي =====
+ let now=new Date();let curMonth=fMonth||(now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0'));let curYear=parseInt(curMonth.split('-')[0]),curM=parseInt(curMonth.split('-')[1])-1;let prevDate=new Date(curYear,curM-1,1);let prevMonth=prevDate.getFullYear()+'-'+String(prevDate.getMonth()+1).padStart(2,'0');
+ let monthList=fMonth?meetings.filter(x=>String(x.date||'').slice(0,7)===fMonth):meetings;
+ let prevList=meetings.filter(x=>String(x.date||'').slice(0,7)===prevMonth);
+ let totalLectures=monthList.length;let totalAttendance=monthList.reduce((s,x)=>s+(parseInt(x.attendance||0)||0),0);let totalHours=monthList.reduce((s,x)=>s+(parseFloat(x.hours||0)||0),0);if(!totalHours&&totalAttendance)totalHours=totalAttendance*0.5;
+ let prevHours=prevList.reduce((s,x)=>s+(parseFloat(x.hours||0)||0),0);if(!prevHours&&prevList.length)prevHours=prevList.reduce((s,x)=>s+(parseInt(x.attendance||0)||0),0)*0.5;
+ let byComp={};monthList.forEach(x=>{let c=x.company||'Not Specified';if(!byComp[c])byComp[c]={lectures:0,attendance:0,hours:0};byComp[c].lectures++;byComp[c].attendance+=(parseInt(x.attendance||0)||0);byComp[c].hours+=(parseFloat(x.hours||0)||(parseInt(x.attendance||0)*0.5))});
+ let compArr=Object.entries(byComp).map(([name,v])=>({name,...v}));let byLectures=[...compArr].sort((a,b)=>b.lectures-a.lectures);let byHours=[...compArr].sort((a,b)=>b.hours-a.hours);
+ animateNum('k-lectures',totalLectures);animateNum('k-attendance',totalAttendance);document.getElementById('k-hours').textContent=totalHours.toFixed(1);animateNum('k-companies',compArr.length);
+ document.getElementById('k-top-lect').innerText=byLectures.length?byLectures[0].name:'-';document.getElementById('k-low-lect').innerText=byLectures.length?byLectures[byLectures.length-1].name:'-';document.getElementById('k-top-hours').innerText=byHours.length?byHours[0].name:'-';document.getElementById('k-low-hours').innerText=byHours.length?byHours[byHours.length-1].name:'-';
+ let diff=totalHours-prevHours;let pct=prevHours>0?Math.round(diff/prevHours*100):(totalHours>0?100:0);let pctEl=document.getElementById('compare-pct');pctEl.innerText=(pct>=0?'+':'')+pct+'%';pctEl.style.color=pct>=0?'#2E7D32':'#D32F2F';
+ let txt=document.getElementById('compare-text');txt.innerText=pct>0?'▲ Increased by '+Math.abs(diff).toFixed(1)+'h vs last month':pct<0?'▼ Decreased by '+Math.abs(diff).toFixed(1)+'h vs last month':'No change';txt.style.color=pct>=0?'#2E7D32':'#D32F2F';
+ document.getElementById('compare-this').innerText='This: '+totalHours.toFixed(1)+'h';document.getElementById('compare-last').innerText='Last: '+prevHours.toFixed(1)+'h';let maxH=Math.max(totalHours,prevHours,1);document.getElementById('compare-bar').style.width=Math.round(totalHours/maxH*100)+'%';
+ let allComps=[...new Set(meetings.map(x=>x.company).filter(Boolean))];document.getElementById('compList').innerHTML=allComps.map(c=>`<option value="${escapeHtml(c)}">`).join('');let sel=document.getElementById('filterCompany');let cur=sel.value;sel.innerHTML='<option value="">All Companies</option>'+allComps.map(c=>`<option ${c===cur?'selected':''}>${escapeHtml(c)}</option>`).join('');
+ let list=meetings.filter(x=>{let okQ=((x.company||'')+' '+(x.title||'')+' '+(x.lecturer||'')).toLowerCase().includes(q);let okD=!fMonth||String(x.date||'').slice(0,7)===fMonth;let okC=!fComp||x.company===fComp;return okQ&&okD&&okC});
+ if(!list.length){document.getElementById('countTable').innerHTML='<p style="text-align:center;color:#888">No meetings yet - Register first meeting above - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ let maxAtt=Math.max(...list.map(x=>parseInt(x.attendance||0)||0),1);
+ document.getElementById('countTable').innerHTML='<table><tr><th>Date</th><th>Company</th><th>Title</th><th>Attendance</th><th>Hours</th><th>Lecturer / Place</th><th>Delete</th></tr>'+list.slice(0,50).map(x=>{let idx=meetings.indexOf(x);let att=parseInt(x.attendance||0)||0;let hrs=parseFloat(x.hours||0)||att*0.5;let pct2=Math.round(att/maxAtt*100);let barColor=pct2>=70?'#2E7D32':pct2>=40?'#FFC107':pct2>=20?'#1565C0':'#D32F2F';return `<tr><td>${escapeHtml(x.date||'')}</td><td><b>${escapeHtml(x.company||'')}</b></td><td style="text-align:left"><b>${escapeHtml(x.title||'')}</b></td><td><b>${att.toLocaleString()}</b><div class="bar"><div class="bar-fill" style="width:${pct2}%;background:${barColor}"></div></div></td><td><span class="pill2 blue">${hrs.toFixed(1)}h</span></td><td style="text-align:left">👨‍🏫 ${escapeHtml(x.lecturer||'-')}<br>📍 ${escapeHtml(x.place||'-')}</td><td><button class="btn2" style="background:#D32F2F" onclick="delMeeting(${idx})">🗑️</button></td></tr>`}).join('')+'</table>';
+ let notifs=list.slice(0,3).map(x=>`📅 محاضرة أسبوعية: ${x.company} - ${x.title} - ${x.attendance} حاضر - ${x.hours}h`);
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+async function delMeeting(i){if(!confirm('Delete this meeting?'))return;let rec=meetings[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'weeklyMeetings'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}meetings.splice(i,1);renderMeetings()}
+async function clearMeetings(){if(!confirm('Delete all weekly meetings from Firebase?'))return;try{for(let coll of ['weeklyMeetings','weekly','weeklyMeeting','weeklyLectures','weeklyLect']){let snap=await firebase.firestore().collection(coll).get();for(let d of snap.docs)await firebase.firestore().collection(coll).doc(d.id).delete()}}catch(e){}meetings=[];renderMeetings()}
+function exportMeetings(){if(!meetings.length)return alert('No data');let csv='Date,Company,Lecture Title,Attendance,Hours,Lecturer,Place\n'+meetings.map(x=>[x.date,x.company,'"'+String(x.title||'').replace(/"/g,'""')+'"',(x.attendance||0),(parseFloat(x.hours||0)||0).toFixed(1),'"'+String(x.lecturer||'').replace(/"/g,'""')+'"', '"'+String(x.place||'').replace(/"/g,'""')+'"'].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='weekly-meetings.csv';a.click()}
+document.getElementById('d-date').value=getTodayStr();document.getElementById('hero-date').innerText='Today • اليوم • '+getTodayStr()+' • '+new Date().toTimeString().slice(0,5);loadLive();calcHours();
+</script>
+</body>
+</html>

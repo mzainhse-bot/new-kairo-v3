@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Worker Profile - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.wrap{max-width:720px;margin:auto;padding:14px 14px 40px}
+.top{background:#0F2A4D;color:#fff;border-radius:18px;padding:18px;text-align:center;position:relative;overflow:hidden}
+.top b{font-size:34px;letter-spacing:2px;color:#D4AF37}
+.top small{display:block;color:#D4AF37;font-size:11px;letter-spacing:1px}
+.live{display:inline-flex;gap:6px;align-items:center;background:#1E7A3A;color:#fff;padding:5px 12px;border-radius:99px;font-size:12px;font-weight:800;margin-top:10px}
+.card{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;margin-top:14px}
+.profile-head{display:flex;gap:14px;align-items:flex-start}
+.profile-head img{width:110px;height:135px;object-fit:cover;border-radius:12px;border:2px solid #D4AF37;background:#eee}
+.profile-head .ph{width:110px;height:135px;border-radius:12px;border:2px dashed #D4AF37;background:#0F2A4D;color:#D4AF37;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:900;font-size:13px}
+.profile-head h1{margin:0;font-size:26px;line-height:1.2;color:#0F2A4D}
+.profile-head p{margin:4px 0 0;color:#666;font-size:13px}
+.job-badge{display:inline-block;background:linear-gradient(180deg,#FFE082,#D4AF37);color:#0A1F44;padding:7px 14px;border-radius:99px;font-weight:900;font-size:14px;margin-top:10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.field{border:1px solid #eee;background:#F9FAFB;border-radius:12px;padding:10px}
+.field b{display:block;font-size:11px;color:#888}
+.field span{display:block;font-size:15px;font-weight:800;margin-top:3px;word-break:break-word}
+.pill{display:inline-block;padding:4px 12px;border-radius:99px;font-size:12px;font-weight:900}
+.pill.green{background:#E8F5E9;color:#2E7D32}.pill.red{background:#FFEBEE;color:#D32F2F}.pill.gold{background:#FFF3E0;color:#8a6d00}
+.sec-title{margin:0 0 10px;font-size:17px;display:flex;justify-content:space-between;align-items:center}
+.count{background:#0F2A4D;color:#fff;min-width:28px;height:28px;border-radius:99px;display:flex;align-items:center;justify-content:center;font-size:13px;padding:0 8px}
+.item{border:1px solid #eee;border-radius:12px;padding:11px;margin-bottom:8px;background:#fff}
+.item b{font-size:14px;display:block}
+.item small{color:#666;font-size:12px;display:block;margin-top:3px;line-height:1.5}
+.empty{color:#888;text-align:center;padding:14px;font-size:13px}
+.loading{text-align:center;padding:30px;color:#666}
+.notfound{text-align:center;padding:30px}
+.notfound b{font-size:20px;color:#B71C1C}
+.search-box{display:flex;gap:8px;margin-top:14px}
+.search-box input{flex:1;padding:12px;border:1.5px solid #ddd;border-radius:12px;outline:none}
+.search-box button{background:#FF6B00;color:#fff;border:none;padding:12px 16px;border-radius:12px;font-weight:900;cursor:pointer}
+.qr-box{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0}
+#qrcode{padding:10px;background:#fff;border:2px solid #0F2A4D;border-radius:12px;display:inline-block}
+.qr-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.qr-btn{background:#0F2A4D;color:#D4AF37;border:none;padding:9px 14px;border-radius:10px;font-weight:800;font-size:13px;cursor:pointer}
+.qr-btn.sec{background:#F9FAFB;color:#0F2A4D;border:1px solid #ddd}
+.debug{background:#FFF3E0;border:1px solid #FFB300;border-radius:12px;padding:10px;font-size:12px;margin-top:14px;display:none;white-space:pre-wrap;word-break:break-all}
+.footer{text-align:center;color:#888;font-size:12px;margin-top:18px}
+@media(max-width:520px){.grid{grid-template-columns:1fr}.profile-head h1{font-size:22px}}
+@media print{.qr-actions,.search-box,#debug{display:none!important}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+<div class="wrap">
+  <div class="top"><b>RMED</b><small>HSE MANAGEMENT SYSTEM</small><br><span class="live">● LIVE - ملف العامل</span></div>
+
+  <div id="loading" class="loading">⏳ جاري تحميل ملف العامل...<br><small id="loadingDetail" style="color:#999"></small></div>
+
+  <div id="notFound" class="notfound" style="display:none">
+    <b>⚠️ العامل غير موجود</b><p style="color:#666">اتأكد من الكود، أو اعمل سكان تاني للكارنيه.</p>
+    <p style="font-size:12px;color:#888">الكود اللي بندور عليه: <b id="searchedCode">-</b></p>
+    <div class="search-box"><input id="manualCode" placeholder="اكتب كود العامل مثلا RM-9751"><button onclick="openByCode()">بحث</button></div>
+    <div class="search-box"><input id="manualNational" placeholder="أو اكتب الرقم القومي"><button onclick="openByNational()">بحث بالرقم القومي</button></div>
+  </div>
+
+  <div id="debug" class="debug"></div>
+
+  <div id="profile" style="display:none">
+    <div class="card">
+      <div class="profile-head">
+        <div><img id="p-photo" style="display:none"><div id="p-photo-ph" class="ph">NO<br>PHOTO</div></div>
+        <div style="flex:1">
+          <h1 id="p-name">-</h1>
+          <p id="p-name-en">-</p>
+          <span class="job-badge" id="p-job">-</span><br>
+          <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">
+            <span class="pill green" id="p-status">Active</span>
+            <span class="pill gold" id="p-rehab" style="display:none">🔁 Rehabilitation</span>
+          </div>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="field"><b>كود العامل / Code</b><span id="p-code">-</span></div>
+        <div class="field"><b>الرقم القومي / National ID</b><span id="p-national">-</span></div>
+        <div class="field"><b>الشركة / Company</b><span id="p-company">-</span></div>
+        <div class="field"><b>تاريخ المباشرة / Start Date</b><span id="p-date">-</span></div>
+        <div class="field"><b>التليفون / Phone</b><span id="p-phone">-</span></div>
+        <div class="field"><b>رقم الطوارئ / Emergency</b><span id="p-emergency">-</span></div>
+        <div class="field"><b>صلة القرابة / Relationship</b><span id="p-kin">-</span></div>
+        <div class="field"><b>الحالة الصحية / Health</b><span id="p-health">-</span></div>
+      </div>
+      <div id="p-notes-box" class="field" style="margin-top:10px;display:none"><b>ملاحظات / Notes</b><span id="p-notes">-</span></div>
+      <p style="font-size:11px;color:#999;margin:10px 0 0">آخر تحديث: <span id="p-updated">-</span> • الصفحة دي بتتحدث لوحدها من غير Refresh • المصدر: <span id="p-source">-</span></p>
+    </div>
+
+    <div class="card">
+      <h3 class="sec-title">📱 QR Code ملف العامل</h3>
+      <div class="qr-box">
+        <div id="qrcode"></div>
+        <small id="qr-url" style="color:#888;font-size:11px;word-break:break-all;text-align:center">-</small>
+        <div class="qr-actions">
+          <button class="qr-btn" onclick="downloadQR()">⬇️ تحميل QR</button>
+          <button class="qr-btn sec" onclick="window.print()">🖨️ طباعة الملف</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card"><h3 class="sec-title">🎓 التدريبات <span class="count" id="c-train">0</span></h3><div id="list-train"></div></div>
+    <div class="card"><h3 class="sec-title">🚑 الحوادث / الإصابات / المخالفات <span class="count" id="c-inc">0</span></h3><div id="list-inc"></div></div>
+    <div class="card"><h3 class="sec-title">🦺 مهمات الوقاية PPE من المخزن <span class="count" id="c-ppe">0</span></h3><div id="list-ppe"></div></div>
+
+    <p class="footer">RMED • HSE MANAGEMENT SYSTEM • صفحة عرض فقط - لا يمكن التعديل من هنا</p>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+function esc(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+function pick(o,keys){for(let k of keys){if(o[k]!==undefined&&o[k]!==null&&o[k]!=='')return o[k]}return''}
+function normDate(v){if(!v)return'';if(v.toDate){try{return v.toDate().toISOString().slice(0,10)}catch(e){}}let s=String(v).trim();if(s.length>10)s=s.slice(0,10);return s.replace(/\//g,'-')}
+const STATUS_MAP={'نشط':'Active','استقال':'Resigned','استبعاد':'Excluded'};
+const HEALTH_MAP={'سليم':'Healthy','سكر':'Diabetes','ضغط':'Blood Pressure','قلب':'Heart','حساسية':'Allergy','ربو':'Asthma'};
+const KIN_MAP={'أب':'Father','أم':'Mother','أخ':'Brother','أخت':'Sister','زوجة':'Wife','زوج':'Husband'};
+const JOB_MAP={'عامل':'Laborer','كهربائي':'Electrician','سباك':'Plumber','نجار':'Carpenter','حداد':'Steel Fixer','مشرف':'Supervisor','مهندس':'Engineer','سائق':'Driver'};
+function T(v,map){return map[String(v||'').trim()]||v||'-'}
+// تنظيف الكود - يشيل rm من البداية فقط
+function cleanCode(s){return String(s||'').trim().toLowerCase().replace(/[\s\-_]/g,'').replace(/^rm/,'')}
+function normWorker(raw, coll, docId){
+  return {
+    _coll: coll||'',
+    _id: docId||'',
+    name: pick(raw,['name','fullName','employeeName','workerName','Name']),
+    code: String(pick(raw,['code','employeeCode','empCode','workerCode','id','ID','employeeId','userCode'])||docId||''),
+    nationalId: String(pick(raw,['nationalId','nid','idNumber','nationalID','identity','NationalID','national_number'])||''),
+    job: pick(raw,['job','profession','position','Job','jobTitle']),
+    company: pick(raw,['company','companyName','contractor','Company']),
+    hire: normDate(pick(raw,['hire','hireDate','startDate','date','createdAt','joinDate'])),
+    health: pick(raw,['health','healthStatus','medical','Health']),
+    phone: pick(raw,['phone','phoneNumber','mobile','Phone']),
+    emergency: pick(raw,['emergency','emergencyNumber','emergencyPhone','Emergency']),
+    kin: pick(raw,['kin','relationship','relation','Relation']),
+    status: pick(raw,['status','state','Status']),
+    notes: pick(raw,['notes','note','remarks','Notes']),
+    isRehab: !!raw.isRehab,
+    img: pick(raw,['img','photo','image','avatar','photoURL','Photo']),
+    updated: raw.updatedAt||raw.createdAt||''
+  }
+}
+function openByCode(){let c=document.getElementById('manualCode').value.trim();if(!c)return;location.href='worker-profile.html?code='+encodeURIComponent(c)}
+function openByNational(){let c=document.getElementById('manualNational').value.trim();if(!c)return;location.href='worker-profile.html?code='+encodeURIComponent(c)+'&by=national'}
+
+let params=new URLSearchParams(location.search);
+let CODE=(params.get('code')||params.get('id')||'').trim();
+let currentWorker=null;
+let allData={trainByColl:{},incByColl:{},ppe:[]};
+let lastQrUrl='';
+
+function buildProfileUrl(x){
+  let base=location.origin+location.pathname;
+  let idVal=x.code||x.nationalId||CODE;
+  let url=base+'?code='+encodeURIComponent(idVal);
+  if(!x.code && x.nationalId) url+='&by=national';
+  return url;
+}
+function renderQR(x){
+  let url=buildProfileUrl(x);
+  if(url===lastQrUrl) return;
+  lastQrUrl=url;
+  let box=document.getElementById('qrcode');
+  box.innerHTML='';
+  document.getElementById('qr-url').textContent=url;
+  if(typeof QRCode!=='undefined'){
+    new QRCode(box,{text:url,width:180,height:180,colorDark:'#0F2A4D',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.H});
+  }
+}
+function downloadQR(){
+  let canvas=document.querySelector('#qrcode canvas');
+  let img=document.querySelector('#qrcode img');
+  let dataUrl=canvas?canvas.toDataURL('image/png'):(img?img.src:'');
+  if(!dataUrl) return;
+  let a=document.createElement('a');
+  a.href=dataUrl;
+  a.download='QR-'+(currentWorker&&currentWorker.code?currentWorker.code:'worker')+'.png';
+  a.click();
+}
+
+function matchDoc(doc,x){
+  let hay=JSON.stringify(doc||{}).toLowerCase();
+  if(hay.includes('دواء')||hay.includes('medicine')||hay.includes('clinic')||hay.includes('عيادة')) return false;
+  let keys=[x.name,x.code,x.nationalId].filter(Boolean).map(s=>String(s).toLowerCase());
+  let cleanKeys=[cleanCode(x.code), cleanCode(x.nationalId)].filter(Boolean);
+  if(keys.some(k=>k&&k.length>2&&hay.includes(k))) return true;
+  if(cleanKeys.some(k=>k&&k.length>3&&hay.includes(k))) return true;
+  return false;
+}
+function renderWorker(){
+  if(!currentWorker) return;
+  let x=currentWorker;
+  document.getElementById('loading').style.display='none';
+  document.getElementById('notFound').style.display='none';
+  document.getElementById('profile').style.display='block';
+  document.getElementById('p-name').textContent=x.name||'-';
+  document.getElementById('p-name-en').textContent=(x.name||'-').toUpperCase();
+  document.getElementById('p-job').textContent=T(x.job,JOB_MAP);
+  document.getElementById('p-code').textContent=x.code||'-';
+  document.getElementById('p-national').textContent=x.nationalId||'-';
+  document.getElementById('p-company').textContent=x.company||'-';
+  document.getElementById('p-date').textContent=x.hire||'-';
+  document.getElementById('p-phone').textContent=x.phone||'-';
+  document.getElementById('p-emergency').textContent=x.emergency||'-';
+  document.getElementById('p-kin').textContent=T(x.kin,KIN_MAP);
+  document.getElementById('p-health').textContent=T(x.health,HEALTH_MAP);
+  document.getElementById('p-source').textContent=x._coll||'-';
+  let st=T(x.status,STATUS_MAP);
+  let stEl=document.getElementById('p-status'); stEl.textContent=st; stEl.className='pill '+(st==='Active'?'green':'red');
+  let isRehab=x.isRehab||String(x.notes||'').includes('Rehabilitation')||String(x.notes||'').includes('إعادة تأهيل');
+  document.getElementById('p-rehab').style.display=isRehab?'inline-block':'none';
+  if(x.notes){document.getElementById('p-notes-box').style.display='block';document.getElementById('p-notes').textContent=x.notes}
+  else document.getElementById('p-notes-box').style.display='none';
+  document.getElementById('p-updated').textContent=x.updated?String(x.updated).slice(0,16).replace('T',' '):'الآن';
+  let ph=document.getElementById('p-photo'), ph2=document.getElementById('p-photo-ph');
+  if(x.img){ph.src=x.img;ph.style.display='block';ph2.style.display='none'} else {ph.style.display='none';ph2.style.display='flex'}
+  document.title='Worker - '+(x.name||'')+' ('+(x.code||'')+')';
+  renderQR(x);
+  renderLists();
+}
+function renderLists(){
+  let x=currentWorker; if(!x) return;
+  let allTrain=[].concat(...Object.values(allData.trainByColl));
+  let allInc=[].concat(...Object.values(allData.incByColl));
+  let trains=allTrain.filter(d=>matchDoc(d,x));
+  let inc=allInc.filter(d=>matchDoc(d,x));
+  let ppe=allData.ppe.filter(d=>matchDoc(d,x));
+  document.getElementById('c-train').textContent=trains.length;
+  document.getElementById('c-inc').textContent=inc.length;
+  document.getElementById('c-ppe').textContent=ppe.length;
+  document.getElementById('list-train').innerHTML=trains.length?trains.map(d=>`<div class="item"><b>${esc(pick(d,['title','topic','course','type','name'])||'Training')}</b><small>${esc(pick(d,['date','createdAt'])||'')} • ${esc(pick(d,['description','details','notes'])||'')}</small></div>`).join(''):'<div class="empty">لا يوجد تدريبات مسجلة</div>';
+  document.getElementById('list-inc').innerHTML=inc.length?inc.map(d=>`<div class="item"><b>${esc(pick(d,['title','type','description'])||'Incident')}</b><small>${esc(pick(d,['date','createdAt'])||'')} • ${esc(pick(d,['location','description','details','notes'])||'')}</small></div>`).join(''):'<div class="empty">لا يوجد حوادث / مخالفات - سجل نظيف ✅</div>';
+  document.getElementById('list-ppe').innerHTML=ppe.length?ppe.map(d=>`<div class="item"><b>${esc(pick(d,['item','itemName','ppe','name'])||'PPE')}</b><small>كمية: ${esc(pick(d,['quantity','qty'])||'-')} • ${esc(pick(d,['date','createdAt'])||'')}</small></div>`).join(''):'<div class="empty">لا يوجد PPE مسجل من المخزن</div>';
+}
+async function init(){
+  if(!CODE){document.getElementById('loading').style.display='none';document.getElementById('notFound').style.display='block';return}
+  document.getElementById('searchedCode').textContent=CODE;
+  try{
+    let db=firebase.firestore();
+    let found=null;
+    let targetClean=cleanCode(CODE);
+    let targetLower=String(CODE).trim().toLowerCase();
+    let debugLines=['بندور على: '+CODE, 'الكود بعد التنظيف: '+targetClean];
+    let colls=['workers','users','employees','induction'];
+    for(let coll of colls){
+      try{
+        document.getElementById('loadingDetail').textContent='جاري فحص '+coll+'...';
+        let snap=await db.collection(coll).limit(500).get();
+        debugLines.push(coll+': '+snap.size+' مستند');
+        for(let doc of snap.docs){
+          let w=normWorker(doc.data(), coll, doc.id);
+          let isMatch=false;
+          if(w.code && targetClean && cleanCode(w.code)===targetClean) isMatch=true;
+          if(w.nationalId && String(w.nationalId).trim()===String(CODE).trim()) isMatch=true;
+          if(w.code && String(w.code).trim().toLowerCase()===targetLower) isMatch=true;
+          if(w.name && String(w.name).trim().toLowerCase()===targetLower) isMatch=true;
+          if(doc.id && targetClean && cleanCode(doc.id)===targetClean) isMatch=true;
+          if(isMatch){ found=w; debugLines.push('✅ لقيناه في '+coll+' - '+w.name); break; }
+        }
+        if(found) break;
+      }catch(e){ debugLines.push('❌ '+coll+': '+e.message); }
+    }
+    if(!found){
+      document.getElementById('loading').style.display='none';
+      document.getElementById('notFound').style.display='block';
+      let dbg=document.getElementById('debug'); dbg.style.display='block'; dbg.textContent=debugLines.join('\n')+'\n\nلو مش لاقي العامل، ابعت سكرين شوت للجزء ده';
+      return;
+    }
+    currentWorker=found; renderWorker();
+    // Live على مستند العامل نفسه فقط (أسرع ومن غير تداخل بيانات)
+    if(found._coll && found._id){
+      try{
+        db.collection(found._coll).doc(found._id).onSnapshot(doc=>{
+          if(!doc.exists) return;
+          let w=normWorker(doc.data(), found._coll, doc.id);
+          Object.keys(w).forEach(k=>{if(w[k]) currentWorker[k]=w[k]});
+          renderWorker();
+        });
+      }catch(e){}
+    }
+    // التدريبات والحوادث و PPE - كل collection منفصل عشان مفيش حاجة تتمسح
+    db.collection('train').limit(300).onSnapshot(s=>{allData.trainByColl['train']=s.docs.map(d=>d.data());renderLists()});
+    ['trainings','training','weekly','minutes'].forEach(c=>{
+      try{db.collection(c).limit(200).get().then(s=>{allData.trainByColl[c]=s.docs.map(d=>d.data());renderLists()})}catch(e){}
+    });
+    ['accidents','near-miss','violations','employee-violations'].forEach(c=>{
+      try{db.collection(c).limit(300).onSnapshot(s=>{allData.incByColl[c]=s.docs.map(d=>d.data());renderLists()})}catch(e){}
+    });
+    db.collection('store-stock').limit(300).onSnapshot(s=>{allData.ppe=s.docs.map(d=>d.data());renderLists()});
+  }catch(e){
+    document.getElementById('loading').textContent='خطأ في التحميل: '+e.message;
+  }
+}
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,293 @@
+import { useState, useEffect, type FormEvent } from 'react';
+import { Check, Copy, ExternalLink, Printer, Save } from 'lucide-react';
+import type { QrSettings, Worker } from '../types';
+import { buildQrUrl, validateQrSettings } from '../lib/validation';
+import { BadgeBackCard, BadgeCard } from './BadgeCard';
+
+interface BadgePrintStudioProps {
+  workers: Worker[];
+  qrSettings: QrSettings;
+  focusedWorkerCode?: string | null;
+  onSaveSettings: (baseUrl: string, companyLabel: string) => Promise<void>;
+  onOpenProfile: (code: string) => void;
+}
+
+export function BadgePrintStudio({
+  workers,
+  qrSettings,
+  focusedWorkerCode,
+  onSaveSettings,
+  onOpenProfile,
+}: BadgePrintStudioProps) {
+  const [baseUrl, setBaseUrl] = useState(qrSettings.baseUrl || window.location.origin);
+  const [companyLabel, setCompanyLabel] = useState(qrSettings.companyLabel || 'RMED HSE MANAGEMENT');
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [sideMode, setSideMode] = useState<'front' | 'back' | 'both'>('both');
+  const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    setBaseUrl(qrSettings.baseUrl || window.location.origin);
+    setCompanyLabel(qrSettings.companyLabel || 'RMED HSE MANAGEMENT');
+  }, [qrSettings]);
+
+  useEffect(() => {
+    if (focusedWorkerCode) {
+      setSelectedCodes([focusedWorkerCode]);
+    } else if (selectedCodes.length === 0 && workers.length > 0) {
+      setSelectedCodes(workers.map((w) => w.code));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedWorkerCode, workers.length]);
+
+  const toggleSelect = (code: string) => {
+    setSelectedCodes((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
+
+  const selectAll = () => setSelectedCodes(workers.map((w) => w.code));
+  const clearAll = () => setSelectedCodes([]);
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setStatusMsg(null);
+    const err = validateQrSettings(baseUrl, companyLabel);
+    if (err) {
+      setStatusMsg({ type: 'err', text: err });
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveSettings(baseUrl.trim() || window.location.origin, companyLabel.trim());
+      setStatusMsg({ type: 'ok', text: 'تم حفظ إعدادات رابط الـ QR — كل الكارنيهات ستستخدم هذا الرابط.' });
+    } catch (e2) {
+      setStatusMsg({
+        type: 'err',
+        text: e2 instanceof Error ? e2.message : 'تعذّر حفظ الإعدادات.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopy = async (code: string) => {
+    const url = buildQrUrl(baseUrl, code);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode(null), 1800);
+    } catch {
+      // Fallback ignored inside restricted clipboard contexts
+    }
+  };
+
+  const printableWorkers =
+    selectedCodes.length > 0
+      ? workers.filter((w) => selectedCodes.includes(w.code))
+      : workers;
+
+  return (
+    <div className="space-y-6">
+      {/* QR Link Configuration */}
+      <form
+        onSubmit={handleSaveSettings}
+        className="no-print bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#0f2a4d]">ربط رابط الـ QR الخاص بالكارنيهات</h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              كل كود QR على الكارنيه يفتح ملف العامل المباشر تلقائياً (البيانات العامة + التدريبات + المخالفات + PPE).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            disabled={printableWorkers.length === 0}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            طباعة الكارنيهات المحددة ({printableWorkers.length})
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="md:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              الرابط الأساسي لكود الـ QR (Base URL)
+            </label>
+            <input
+              type="url"
+              dir="ltr"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={window.location.origin}
+              className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+            />
+            <p className="text-[11px] text-slate-500 mt-1" dir="ltr">
+              مثال الرابط الناتج: {buildQrUrl(baseUrl, workers[0]?.code || 'RM-9751')}
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              عنوان الشركة على الكارنيه
+            </label>
+            <input
+              type="text"
+              value={companyLabel}
+              onChange={(e) => setCompanyLabel(e.target.value)}
+              placeholder="RMED HSE MANAGEMENT"
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setBaseUrl(window.location.origin)}
+              className="text-[#0f2a4d] underline underline-offset-2 hover:text-[#0a1f3a] cursor-pointer"
+            >
+              استخدام رابط هذا النظام الحالي
+            </button>
+            <span className="text-slate-300">·</span>
+            <button
+              type="button"
+              onClick={selectAll}
+              className="text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              تحديد الكل ({workers.length})
+            </button>
+            <span className="text-slate-300">·</span>
+            <button
+              type="button"
+              onClick={clearAll}
+              className="text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              إلغاء التحديد
+            </button>
+            <span className="text-slate-300">|</span>
+            <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'front', label: 'الوجه فقط' },
+                  { id: 'back', label: 'الظهر فقط' },
+                  { id: 'both', label: 'الوجه + الظهر' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSideMode(m.id)}
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md cursor-pointer ${
+                    sideMode === m.id ? 'bg-[#0f2a4d] text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] border border-[#d4af37] rounded-lg hover:bg-[#ecdca9] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? 'جاري الحفظ...' : 'حفظ رابط الـ QR'}
+          </button>
+        </div>
+
+        {statusMsg && (
+          <div
+            className={`px-3.5 py-2.5 text-xs font-medium rounded-lg border ${
+              statusMsg.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            {statusMsg.text}
+          </div>
+        )}
+      </form>
+
+      {/* Badge preview grid (and print layout) */}
+      {workers.length === 0 ? (
+        <div className="no-print bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
+          لا يوجد عمال حالياً لإصدار كارنيهات لهم. أضف أول عامل من تبويب «العمال» أو حمّل البيانات التجريبية.
+        </div>
+      ) : (
+        <div className="print-grid grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {workers.map((worker) => {
+            const isSelected = selectedCodes.includes(worker.code);
+            return (
+              <div
+                key={worker.code}
+                className={`flex flex-col items-center gap-2 ${isSelected ? '' : 'no-print opacity-55'}`}
+              >
+                <div className="flex flex-col items-center gap-2 w-full overflow-x-auto">
+                  {(sideMode === 'front' || sideMode === 'both') && (
+                    <BadgeCard
+                      worker={worker}
+                      qrBaseUrl={baseUrl}
+                      companyLabel={companyLabel}
+                    />
+                  )}
+                  {(sideMode === 'back' || sideMode === 'both') && (
+                    <BadgeBackCard companyLabel={companyLabel} />
+                  )}
+                </div>
+
+                <div className="no-print w-full max-w-[440px] flex items-center justify-between gap-2 text-xs px-1">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelect(worker.code)}
+                      className="w-3.5 h-3.5 accent-[#0f2a4d]"
+                    />
+                    تضمين في الطباعة
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(worker.code)}
+                      className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0f2a4d] cursor-pointer"
+                      title="نسخ رابط QR"
+                    >
+                      {copiedCode === worker.code ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                          <span className="text-emerald-700">تم النسخ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>نسخ الرابط</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProfile(worker.code)}
+                      className="inline-flex items-center gap-1 text-[#0f2a4d] font-semibold hover:underline cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>معاينة</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

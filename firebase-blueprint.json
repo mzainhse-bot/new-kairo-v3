@@ -1,0 +1,196 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized HSE administrator record granting dashboard write and PII read permissions.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "Worker": {
+      "title": "Worker",
+      "description": "Private master worker record containing personal, extracted National ID, and medical details (admin-only).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "nationalId": { "type": "string", "maxLength": 30 },
+        "birthDate": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "age": { "type": "integer" },
+        "governorate": { "type": "string", "maxLength": 60 },
+        "gender": { "type": "string", "enum": ["", "ذكر", "أنثى"] },
+        "job": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "company": { "type": "string", "maxLength": 100 },
+        "hireDate": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "health": { "type": "string", "maxLength": 60 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "emergency": { "type": "string", "maxLength": 30 },
+        "kin": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Active", "Resigned", "Excluded"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isRehab": { "type": "boolean" },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "trainingCount": { "type": "integer" },
+        "incidentCount": { "type": "integer" },
+        "ppeCount": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "job", "status", "isRehab", "trainingCount", "incidentCount", "ppeCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PublicCard": {
+      "title": "PublicCard",
+      "description": "Public QR-linked badge summary without sensitive PII (single-document get only).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "job": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "company": { "type": "string", "maxLength": 100 },
+        "hireDate": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["Active", "Resigned", "Excluded"] },
+        "isRehab": { "type": "boolean" },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "trainingCount": { "type": "integer" },
+        "incidentCount": { "type": "integer" },
+        "ppeCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "job", "status", "isRehab", "trainingCount", "incidentCount", "ppeCount", "updatedAt"]
+    },
+    "PublicRecord": {
+      "title": "PublicRecord",
+      "description": "Public-safe training, incident/violation, or PPE record linked under a worker's QR card.",
+      "type": "object",
+      "properties": {
+        "workerCode": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["training", "incident", "ppe"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 120 },
+        "quantity": { "type": "integer" },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workerCode", "kind", "title", "quantity", "date", "createdBy", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Site-wide master log of trainings, incidents, and PPE issuances for the HSE dashboard.",
+      "type": "object",
+      "properties": {
+        "workerCode": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["training", "incident", "ppe"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 120 },
+        "quantity": { "type": "integer" },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workerCode", "workerName", "kind", "title", "quantity", "date", "createdBy", "createdAt"]
+    },
+    "Permit": {
+      "title": "Permit",
+      "description": "Daily Permit to Work (PTW) entry powering active site zones and Daily Count coverage analytics.",
+      "type": "object",
+      "properties": {
+        "permitNo": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "zone": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contractor": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "workerCount": { "type": "integer" },
+        "workType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "supervisor": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["Open", "Closed", "Cancelled"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["permitNo", "zone", "contractor", "workerCount", "workType", "date", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PortalEntry": {
+      "title": "PortalEntry",
+      "description": "Structured entry for inspections, meetings, clinic logs, store stock, contractor violations, and evaluations.",
+      "type": "object",
+      "properties": {
+        "module": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "reference": { "type": "string", "maxLength": 60 },
+        "location": { "type": "string", "maxLength": 120 },
+        "contractor": { "type": "string", "maxLength": 100 },
+        "owner": { "type": "string", "maxLength": 100 },
+        "workerCode": { "type": "string", "maxLength": 32 },
+        "workerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Open", "InProgress", "Closed", "Pass", "Fail"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High"] },
+        "quantity": { "type": "integer" },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["module", "title", "status", "severity", "quantity", "date", "createdBy", "createdAt"]
+    },
+    "QrSettings": {
+      "title": "QrSettings",
+      "description": "Configurable base URL, branding label, and daily total headcount target.",
+      "type": "object",
+      "properties": {
+        "baseUrl": { "type": "string", "maxLength": 256 },
+        "companyLabel": { "type": "string", "maxLength": 80 },
+        "dailyTotalHeadcount": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["baseUrl", "companyLabel", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized HSE administrators."
+    },
+    "/workers/{workerCode}": {
+      "schema": { "$ref": "#/entities/Worker" },
+      "description": "Admin-only master worker documents keyed by normalized worker code."
+    },
+    "/publicCards/{workerCode}": {
+      "schema": { "$ref": "#/entities/PublicCard" },
+      "description": "Public non-PII worker badge cards fetched by exact code on QR scan."
+    },
+    "/publicCards/{workerCode}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/PublicRecord" },
+      "description": "Non-PII training, incident, and PPE records linked to the worker's QR card."
+    },
+    "/records/{recordId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin-only site-wide master log for trainings, incidents, and PPE issuances."
+    },
+    "/permits/{permitId}": {
+      "schema": { "$ref": "#/entities/Permit" },
+      "description": "Daily Permit to Work records powering live work locations and Daily Count coverage."
+    },
+    "/portalEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/PortalEntry" },
+      "description": "Records for RMED HSE inspections, meetings, store stock, clinic, violations, and evaluations."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/QrSettings" },
+      "description": "QR link, badge branding, and daily count settings managed by HSE admins."
+    }
+  }
+}

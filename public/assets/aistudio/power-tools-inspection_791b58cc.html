@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Power Tools V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;min-width:18px;height:18px;padding:0 4px;border-radius:99px;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:24px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.badge{padding:4px 10px;border-radius:99px;font-size:11px;font-weight:800;display:inline-block}.badge.green{background:#2E7D32;color:#fff}.badge.red{background:#D32F2F;color:#fff}.badge.yellow{background:#FFC107;color:#000}.badge.blue{background:#1565C0;color:#fff}.badge.orange{background:#FF9800;color:#000}.badge.grey{background:#9E9E9E;color:#fff}
+.color-dot{width:18px;height:18px;border-radius:50%;display:inline-block;border:2px solid #ddd;vertical-align:middle}
+.type-scroll{display:flex;gap:8px;overflow-x:auto;padding:6px 2px}.type-chip{flex-shrink:0;background:#F8F9FA;border:1px solid #eee;border-radius:12px;padding:10px 12px;display:flex;gap:8px;align-items:center;min-width:150px}.type-chip b{font-size:16px;display:block}.type-chip small{font-size:11px;color:#666;display:block}
+.code-box{background:#FFF3E0;border:2px dashed #FF9800;border-radius:10px;padding:10px;text-align:center;font-weight:900;font-size:18px;color:#D32F2F;letter-spacing:1px}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.thumbs img{width:80px;height:80px;object-fit:cover;border-radius:10px;border:2px solid #FF6B00;cursor:pointer}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px;max-height:420px;overflow:auto}.notif-panel.show{display:block}.notif-item{padding:12px;border-bottom:1px solid #eee;cursor:pointer}.notif-item.unread{background:#FFF8E1}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}table img{width:50px;height:50px;object-fit:cover;border-radius:8px;cursor:pointer}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 <span data-i18n="powerTools">Power Tools</span></a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchPT').value=this.value;renderPT()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><div style="display:flex;justify-content:space-between;align-items:center"><b data-i18n="notifications">الإشعارات</b><button class="btn2" onclick="markAllRead(event)">Mark all read</button></div><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">الأدوات الكهربائية</span> <span style="color:#FF6B00">• Power Tools</span></h1>
+<p style="color:#666;font-size:13px">New Kairo Project • Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue">🔧</span><div><b id="k-total">0</b><small data-i18n="total">إجمالي الأدوات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">✅</span><div><b id="k-good">0</b><small>Good • جيد</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red" id="unsafeIcon">🔴</span><div><b id="k-unsafe">0</b><small>Unsafe • غير آمن</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange">🛠️</span><div><b id="k-maint">0</b><small>Under Maintenance</small></div></div></div>
+</div>
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">🏢</span><div><b id="k-comp">0</b><small>Companies • الشركات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d teal small">📍</span><div><b id="k-loc" style="font-size:16px">-</b><small>Top Location</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d purple small">🔧</span><div><b id="k-type" style="font-size:16px">-</b><small>Top Type</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d small" style="background:linear-gradient(145deg,#E0E0E0,#9E9E9E)">🎨</span><div><b id="k-color" style="font-size:16px">-</b><small>Top Color Code</small></div></div></div>
+</div>
+
+<div class="panel"><h3 style="margin:0 0 8px">🔧 Count by Type</h3><div class="type-scroll" id="typeStats"></div></div>
+<div class="panel"><h3 style="margin:0 0 8px">🏢 Count by Company</h3><div id="compStats"></div></div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="newTool">تسجيل أداة جديدة</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Project ثابت: New Kairo Project • الكود أوتوماتيك وقابل للتعديل • الحالة بتظبط اللون أوتوماتيك</p>
+<div class="grid2"><div><label>🏗️ Project</label><input value="New Kairo Project" readonly style="background:#FFF8E1;color:#FF6B00;font-weight:900"></div><div><label>📍 Location *</label><input id="pt-location" placeholder="Example: Zone A - Building 1" list="locList"><datalist id="locList"></datalist></div><div><label>🏢 Company *</label><input id="pt-company" list="compList" placeholder="Example: RMED ..."><datalist id="compList"></datalist></div><div><label>📅 Date *</label><input type="date" id="pt-date"></div><div><label>🔧 Type *</label><select id="pt-type"><option value="">-- Select Type --</option><option>Bar Cutting - قص حديد</option><option>Angle Grinder - صاروخ</option><option>Circular Saw - صينية</option><option>Jack Hammer - هيلتي / جاك هامر</option><option>Bar Bending - تناية حديد</option><option>Drill Machine - شنيور</option><option>Concrete Mixer - خلاطة</option><option>Arc Welding - ماكينة لحام قوس</option><option>Electric Vibrator - هزاز كهرباء</option><option>Grinder Machine - ماكينة جلخ</option><option>Concrete Helicopter - هليكوبتر خرسانة</option><option>Electric Planer - فارة كهرباء</option><option>Air Compressor - كمبروسر هواء</option><option>Jig Saw - منشار أركت</option><option>Pipe Cutting and Threading - قص وقلوظة مواسير</option><option>Pipe Welding - لحام مواسير</option><option>Gasoline Vibrator - هزاز بنزين</option><option>Gasoline Powered Helicopter - هليكوبتر بنزين</option><option>Plate Compactor - دكاك</option><option>Fuel Air Compressor - كمبروسر بنزين</option><option>Lighting Tower - برج إضاءة</option><option>Roller Compactor - هراس / رولر</option><option>Dewatering Pump - طلمبة نزح</option><option>Electrical Generator - مولد كهرباء</option><option>HDPE Welding Machine - لحام بولي إيثيلين</option><option>Gasoline Road Cutter - قاطع أسفلت بنزين</option><option>Bar Straightening - استعدال حديد</option><option>Portable Generator - مولد متنقل</option><option>Bar Straightening and Cutting - استعدال وتقطيع حديد</option></select></div><div><label>🔢 Serial Number *</label><input id="pt-serial" placeholder="SN-12345"></div><div><label>🏷️ Code (أوتوماتيك - قابل للتعديل)</label><input id="pt-code" placeholder="PT-2026-0001" style="background:#FFF3E0;font-weight:900"></div><div><label>📊 Condition *</label><select id="pt-condition" onchange="onConditionChange()"><option value="Good">✅ Good • جيد</option><option value="Unsafe">🔴 Unsafe • غير آمن</option><option value="Under Maintenance">🛠️ Under Maintenance • تحت الصيانة</option></select></div><div><label>👨‍💼 Inspector *</label><input id="pt-inspector" placeholder="Inspector name"></div><div><label>🎨 Color Code *</label><select id="pt-color"><option value="Green">🟢 Green • أخضر</option><option value="Red">🔴 Red • أحمر</option><option value="Yellow">🟡 Yellow • أصفر</option><option value="Blue">🔵 Blue • أزرق</option><option value="White">⚪ White • أبيض</option></select><small id="colorHint" style="color:#2E7D32;font-size:11px">Good = اختار اللون بنفسك • Unsafe = أحمر أوتوماتيك • Under Maintenance = أصفر أوتوماتيك</small></div><div><label>📝 Notes</label><input id="pt-notes" placeholder="Any notes..."></div><div><label>📸 Equipment Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-equip')"><div class="thumbs" id="prev-equip"></div></div><div><label>📋 Checklist Photo</label><input type="file" accept="image/*" onchange="previewOne(this,'prev-check')"><div class="thumbs" id="prev-check"></div></div></div>
+<button class="btn-red" onclick="addPT()">💾 <span data-i18n="save">Save Power Tool</span></button></div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل الأدوات</h2><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="searchPT" placeholder="Search by code / serial / company / type..." oninput="renderPT()" style="flex:2"><select id="filterCond" onchange="renderPT()" style="flex:1"><option value="">All Conditions</option><option>Good</option><option>Unsafe</option><option>Under Maintenance</option></select><select id="filterType" onchange="renderPT()" style="flex:1"><option value="">All Types</option></select><select id="filterCompany" onchange="renderPT()" style="flex:1"><option value="">All Companies</option></select></div><div id="ptTable"></div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn2" onclick="exportPT()" style="flex:1;padding:12px">📥 Export Excel / CSV</button><button class="btn2" onclick="clearPT()" style="flex:1;padding:12px;background:#D32F2F">🗑️ Clear All</button></div></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',powerTools:'الأدوات الكهربائية',notifications:'الإشعارات',title:'الأدوات الكهربائية',total:'إجمالي الأدوات',newTool:'تسجيل أداة جديدة',save:'حفظ الأداة',records:'سجل الأدوات'},en:{home:'Home',powerTools:'Power Tools',notifications:'Notifications',title:'Power Tools',total:'Total Tools',newTool:'Register New Power Tool',save:'Save Power Tool',records:'Power Tools Record'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getMe(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u}catch(e){}return null}
+(function(){let nm=getMe();if(nm)document.getElementById('pt-inspector').value=nm.name})();
+let tools=[],notifications=[];
+let tempEquip='',tempCheck='';
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normPT(raw){
+  let cond=String(pick(raw,['condition','status','state'])||'Good');
+  if(cond.toLowerCase().includes('unsafe')||cond.includes('غير آمن')) cond='Unsafe';
+  else if(cond.toLowerCase().includes('maint')||cond.includes('صيانة')) cond='Under Maintenance';
+  else cond='Good';
+  return {
+    id: raw.id, _coll: raw._coll||'powerTools',
+    project: pick(raw,['project','projectName'])||'New Kairo Project',
+    location: pick(raw,['location','workLocation','place','site'])||'',
+    company: pick(raw,['company','companyName','contractor'])||'',
+    date: normDate(pick(raw,['date','inspectionDate','createdAt'])),
+    type: pick(raw,['type','toolType','category'])||'',
+    serial: pick(raw,['serial','serialNo','serialNumber','sn'])||'',
+    code: pick(raw,['code','toolCode','ptCode'])||'',
+    condition: cond,
+    colorCode: pick(raw,['colorCode','color','colour'])||'Green',
+    inspector: pick(raw,['inspector','inspectorName','checkedBy'])||'',
+    notes: pick(raw,['notes','note','remarks'])||'',
+    equipImg: pick(raw,['equipImg','equipImage','image','photo'])||'',
+    checkImg: pick(raw,['checkImg','checklistImg','checklistImage'])||'',
+    createdAt: raw.createdAt||''
+  };
+}
+function val(id){return document.getElementById(id).value.trim()}
+function setVal(id,v){document.getElementById(id).value=v||''}
+function onConditionChange(){let c=val('pt-condition');let sel=document.getElementById('pt-color');if(c==='Unsafe'){sel.value='Red';sel.disabled=true}else if(c==='Under Maintenance'){sel.value='Yellow';sel.disabled=true}else{sel.disabled=false}}
+function genCode(){let y=new Date().getFullYear();let n=tools.length+1;let code='PT-'+y+'-'+String(n).padStart(4,'0');document.getElementById('pt-code').value=code;return code}
+function previewOne(input,prevId){let f=input.files[0];if(!f)return;let r=new FileReader();r.onload=e=>{if(prevId==='prev-equip')tempEquip=e.target.result;else tempCheck=e.target.result;document.getElementById(prevId).innerHTML='<img src="'+e.target.result+'" onclick="window.open(\''+e.target.result+'\',\'_blank\')">'};r.readAsDataURL(f)}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['powerTools','power-tools','power_tools','powerToolsInspection'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normPT);
+      let merged=[...tools].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+      let old=tools.length; tools=merged;
+      tools.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+      if(tools.length>old&&old>0)playBeep();
+      document.getElementById('loadStatus').textContent='✅ Live - إجمالي الأدوات: '+tools.length;
+      genCode();renderPT();
+    }, err=>{ console.log('skip',coll,err.message); });
+  });
+  // ===== FIX: شلت orderBy من notifications =====
+  db.collection('notifications').onSnapshot(snap=>{
+    notifications=snap.docs.map(d=>({id:d.id,...d.data()}));
+    notifications.sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+    notifications=notifications.slice(0,30);
+    renderNotif();
+  }, ()=>{});
+ }catch(e){console.log(e)}
+}
+function topOf(arr,key){let m={};arr.forEach(x=>{let k=x[key];if(!k)return;m[k]=(m[k]||0)+1});let keys=Object.keys(m);if(!keys.length)return null;keys.sort((a,b)=>m[b]-m[a]);return{name:keys[0],count:m[keys[0]]}}
+function colorHex(c){return{'Green':'#2ECC71','Red':'#E53935','Yellow':'#FFC107','Blue':'#2196F3','White':'#FFFFFF'}[c]||'#999'}
+function renderPT(){
+ let q=(document.getElementById('searchPT').value||'').toLowerCase();let fc=document.getElementById('filterCond').value;let ft=document.getElementById('filterType').value;let fcomp=document.getElementById('filterCompany').value;let all=tools||[];
+ let total=all.length,good=all.filter(x=>x.condition==='Good').length,unsafe=all.filter(x=>x.condition==='Unsafe').length,maint=all.filter(x=>x.condition==='Under Maintenance').length;
+ animateNum('k-total',total);animateNum('k-good',good);animateNum('k-unsafe',unsafe);animateNum('k-maint',maint);document.getElementById('unsafeIcon').classList.toggle('shake',unsafe>0);
+ let comps=[...new Set(all.map(x=>x.company).filter(Boolean))];document.getElementById('compList').innerHTML=comps.map(c=>`<option value="${escapeHtml(c)}">`).join('');let selC=document.getElementById('filterCompany');let curC=selC.value;selC.innerHTML='<option value="">All Companies</option>'+comps.map(c=>`<option ${c===curC?'selected':''}>${escapeHtml(c)}</option>`).join('');
+ let locs=[...new Set(all.map(x=>x.location).filter(Boolean))];document.getElementById('locList').innerHTML=locs.map(c=>`<option value="${escapeHtml(c)}">`).join('');
+ let types=[...new Set(all.map(x=>x.type).filter(Boolean))];let selT=document.getElementById('filterType');let curT=selT.value;selT.innerHTML='<option value="">All Types</option>'+types.map(t=>`<option ${t===curT?'selected':''}>${escapeHtml(t)}</option>`).join('');
+ document.getElementById('k-comp').textContent=comps.length;let tComp=topOf(all,'company');let tLoc=topOf(all,'location');document.getElementById('k-loc').textContent=tLoc?tLoc.name:'-';let tType=topOf(all,'type');document.getElementById('k-type').textContent=tType?tType.name.split(' - ')[0]:'-';let tColor=topOf(all,'colorCode');document.getElementById('k-color').textContent=tColor?tColor.name:'-';
+ let byType={};all.forEach(x=>{if(!byType[x.type])byType[x.type]=0;byType[x.type]++});let typeArr=Object.entries(byType).sort((a,b)=>b[1]-a[1]);document.getElementById('typeStats').innerHTML=typeArr.length?typeArr.map(([t,c])=>`<div class="type-chip"><span style="font-size:22px">🔧</span><div><small>${escapeHtml(t)}</small><b>${c}</b></div></div>`).join(''):'<p style="color:#999">No tools yet</p>';
+ let byComp={};all.forEach(x=>{let c=x.company||'Not Specified';if(!byComp[c])byComp[c]={total:0,good:0,unsafe:0,maint:0};byComp[c].total++;if(x.condition==='Good')byComp[c].good++;if(x.condition==='Unsafe')byComp[c].unsafe++;if(x.condition==='Under Maintenance')byComp[c].maint++});
+ let compArr=Object.entries(byComp).map(([name,v])=>({name,...v})).sort((a,b)=>b.total-a.total);document.getElementById('compStats').innerHTML=compArr.length?'<table><tr><th>Company</th><th>Total</th><th>✅ Good</th><th>🔴 Unsafe</th><th>🛠️ Under Maintenance</th></tr>'+compArr.map(v=>`<tr><td><b>${escapeHtml(v.name)}</b></td><td>${v.total}</td><td style="color:#2E7D32">${v.good}</td><td style="color:#D32F2F">${v.unsafe}</td><td style="color:#FF9800">${v.maint}</td></tr>`).join('')+'</table>':'<p style="text-align:center;color:#999">No companies yet</p>';
+ let list=all.filter(x=>((x.code||'')+(x.serial||'')+(x.company||'')+(x.type||'')+(x.location||'')+(x.inspector||'')).toLowerCase().includes(q)&&(!fc||x.condition===fc)&&(!ft||x.type===ft)&&(!fcomp||x.company===fcomp));
+ if(!list.length){document.getElementById('ptTable').innerHTML='<p style="text-align:center;color:#888">No power tools yet - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ document.getElementById('ptTable').innerHTML='<table><tr><th>Code</th><th>Type</th><th>Company</th><th>Location</th><th>Serial</th><th>Condition</th><th>Color</th><th>Inspector</th><th>Date</th><th>Photos</th><th>Delete</th></tr>'+list.map(x=>{let idx=tools.indexOf(x);let badge=x.condition==='Good'?'green':x.condition==='Unsafe'?'red':'yellow';return `<tr><td><b>${escapeHtml(x.code)}</b></td><td style="text-align:left">${escapeHtml(x.type)}</td><td><b>${escapeHtml(x.company)}</b></td><td>${escapeHtml(x.location)}</td><td>${escapeHtml(x.serial)}</td><td><span class="badge ${badge}">${escapeHtml(x.condition)}</span></td><td><span class="color-dot" style="background:${colorHex(x.colorCode)}"></span> ${escapeHtml(x.colorCode)}</td><td>${escapeHtml(x.inspector)}</td><td>${escapeHtml(x.date)}</td><td>${x.equipImg?`<img src="${x.equipImg}" onclick="window.open('${x.equipImg}','_blank')">`:''} ${x.checkImg?`<img src="${x.checkImg}" onclick="window.open('${x.checkImg}','_blank')">`:''}</td><td><button class="btn2" style="background:#D32F2F" onclick="delPT(${idx})">🗑️</button></td></tr>`}).join('')+'</table>';
+}
+async function addPT(){
+ if(!val('pt-location'))return alert('Write location');if(!val('pt-company'))return alert('Write company');if(!val('pt-date'))return alert('Select date');if(!val('pt-type'))return alert('Select type');if(!val('pt-serial'))return alert('Write serial');if(!val('pt-code'))return alert('Write code');if(!val('pt-inspector'))return alert('Write inspector');
+ let cond=val('pt-condition');let color=cond==='Unsafe'?'Red':cond==='Under Maintenance'?'Yellow':val('pt-color');
+ let rec={project:'New Kairo Project',location:val('pt-location'),workLocation:val('pt-location'),company:val('pt-company'),companyName:val('pt-company'),date:val('pt-date'),type:val('pt-type'),toolType:val('pt-type'),serial:val('pt-serial'),serialNo:val('pt-serial'),code:val('pt-code'),toolCode:val('pt-code'),condition:cond,status:cond,colorCode:color,color:color,inspector:val('pt-inspector'),notes:val('pt-notes'),equipImg:tempEquip,checkImg:tempCheck,createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('powerTools').add(rec);if(cond==='Unsafe')playBeep();}catch(e){return alert(e.message)}
+ genCode();renderPT();alert('✅ Saved - '+rec.code+' - '+rec.type+' - '+rec.condition+' - '+rec.colorCode);setVal('pt-location','');setVal('pt-serial','');setVal('pt-notes','');setVal('pt-type','');setVal('pt-condition','Good');onConditionChange();document.getElementById('prev-equip').innerHTML='';document.getElementById('prev-check').innerHTML='';tempEquip='';tempCheck='';
+}
+async function delPT(i){if(!confirm('Delete this tool?'))return;let rec=tools[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'powerTools'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}tools.splice(i,1);genCode();renderPT()}
+async function clearPT(){if(!confirm('Delete all power tools from Firebase?'))return;try{for(let coll of ['powerTools','power-tools','power_tools','powerToolsInspection']){let s=await firebase.firestore().collection(coll).get();for(let d of s.docs)await firebase.firestore().collection(coll).doc(d.id).delete()}}catch(e){}tools=[];genCode();renderPT()}
+function exportPT(){if(!tools.length)return alert('No data');let csv='Project,Location,Company,Date,Type,Serial,Code,Condition,Color Code,Inspector,Notes\n'+tools.map(x=>[x.project,x.location,x.company,x.date,'"'+String(x.type||'').replace(/"/g,'""')+'"',x.serial,x.code,x.condition,x.colorCode,x.inspector,'"'+String(x.notes||'').replace(/"/g,'""')+'"'].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='power-tools.csv';a.click()}
+function renderNotif(){let unread=notifications.filter(n=>!n.read).length;document.getElementById('notifCount').textContent=unread||'';document.getElementById('notifCount').style.display=unread?'flex':'none';document.getElementById('notifList').innerHTML=notifications.length?notifications.map(n=>`<div class="notif-item ${n.read?'':'unread'}" onclick="openNotif('${n.id}')"><b>${escapeHtml(n.title||n.msg||'')}</b><br><small>${escapeHtml(n.msg||'')}</small></div>`).join(''):'<div style="padding:14px;text-align:center;color:#888">مفيش إشعارات</div>'}
+async function openNotif(id){try{await firebase.firestore().collection('notifications').doc(id).update({read:true})}catch(e){}let n=notifications.find(x=>x.id===id);if(n)n.read=true;renderNotif()}
+async function markAllRead(e){e.stopPropagation();for(let n of notifications){if(!n.read){try{await firebase.firestore().collection('notifications').doc(n.id).update({read:true})}catch(e){}n.read=true}}renderNotif()}
+document.getElementById('pt-date').value=new Date().toISOString().slice(0,10);onConditionChange();loadLive();
+</script>
+</body>
+</html>

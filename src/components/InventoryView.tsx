@@ -1,0 +1,871 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Download,
+  Package,
+  Printer,
+  QrCode,
+  Search,
+  Stethoscope,
+  Trash2,
+} from 'lucide-react';
+import {
+  INVENTORY_UNITS,
+  STORE_CATEGORIES,
+  type InventoryItem,
+  type PortalEntry,
+  type Worker,
+} from '../types';
+import {
+  deleteInventoryItem,
+  deletePortalEntry,
+  dispenseInventoryItem,
+  saveInventoryInbound,
+} from '../lib/hseService';
+import { getTodayIso } from '../lib/validation';
+
+interface InventoryViewProps {
+  scope: 'store' | 'clinic';
+  items: InventoryItem[];
+  logs: PortalEntry[];
+  workers: Worker[];
+  globalSearch: string;
+  onOpenProfile: (code: string) => void;
+  onRefresh: () => Promise<void>;
+}
+
+const CLINIC_CATEGORIES = ['مسكنات وخافض حرارة', 'مضادات وتطهير', 'ضمادات وشاش', 'ضغط وسكر', 'إسعافات طوارئ', 'أخرى'];
+
+function daysUntil(dateStr?: string): number | null {
+  if (!dateStr) return null;
+  const target = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const today = new Date(`${getTodayIso()}T00:00:00`);
+  return Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function InventoryView({
+  scope,
+  items,
+  logs,
+  workers,
+  globalSearch,
+  onOpenProfile,
+  onRefresh,
+}: InventoryViewProps) {
+  const isClinic = scope === 'clinic';
+  const moduleId = isClinic ? 'clinic' : 'store_stock';
+  const categories = isClinic ? CLINIC_CATEGORIES : STORE_CATEGORIES;
+
+  const [activeTab, setActiveTab] = useState<'stock' | 'inbound' | 'outbound' | 'history'>('stock');
+  const [localSearch, setLocalSearch] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [inForm, setInForm] = useState({
+    existingItemId: '',
+    name: '',
+    category: categories[0],
+    unit: isClinic ? 'علبة' : 'قطعة',
+    qtyAdded: 10,
+    minStock: 10,
+    expiryDate: '',
+    supplier: '',
+    date: getTodayIso(),
+    notes: '',
+  });
+
+  const [outForm, setOutForm] = useState({
+    itemId: '',
+    qty: 1,
+    workerCode: '',
+    workerName: '',
+    contractor: '',
+    location: isClinic ? 'العيادة' : 'المخزن الرئيسي',
+    diagnosis: '',
+    date: getTodayIso(),
+    notes: '',
+  });
+
+  const scopedItems = useMemo(
+    () => items.filter((it) => it.scope === scope),
+    [items, scope],
+  );
+
+  const scopedLogs = useMemo(
+    () => logs.filter((l) => l.module === moduleId),
+    [logs, moduleId],
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = (localSearch || globalSearch).trim().toLowerCase();
+    return scopedItems.filter((it) => {
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        (it.lastSupplier || '').toLowerCase().includes(q)
+      );
+    });
+  }, [scopedItems, localSearch, globalSearch]);
+
+  const filteredLogs = useMemo(() => {
+    const q = (localSearch || globalSearch).trim().toLowerCase();
+    return scopedLogs.filter((l) => {
+      if (!q) return true;
+      return (
+        l.title.toLowerCase().includes(q) ||
+        (l.workerCode || '').toLowerCase().includes(q) ||
+        (l.workerName || '').toLowerCase().includes(q) ||
+        (l.contractor || '').toLowerCase().includes(q)
+      );
+    });
+  }, [scopedLogs, localSearch, globalSearch]);
+
+  const lowStockCount = useMemo(
+    () => scopedItems.filter((it) => it.qty <= (it.minStock || 10)).length,
+    [scopedItems],
+  );
+
+  const expiringSoonCount = useMemo(() => {
+    if (!isClinic) return 0;
+    return scopedItems.filter((it) => {
+      const d = daysUntil(it.expiryDate);
+      return d !== null && d <= 30;
+    }).length;
+  }, [scopedItems, isClinic]);
+
+  const totalUnits = useMemo(
+    () => scopedItems.reduce((sum, it) => sum + (it.qty || 0), 0),
+    [scopedItems],
+  );
+
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 3500);
+  };
+
+  const handleExistingSelect = (itemId: string) => {
+    const found = scopedItems.find((i) => i.id === itemId);
+    setInForm((p) => ({
+      ...p,
+      existingItemId: itemId,
+      name: found ? found.name : '',
+      category: found ? found.category : categories[0],
+      unit: found ? found.unit : p.unit,
+      minStock: found ? found.minStock : 10,
+      expiryDate: found?.expiryDate || '',
+    }));
+  };
+
+  const handleWorkerSelect = (code: string) => {
+    const w = workers.find((x) => x.code === code);
+    setOutForm((p) => ({
+      ...p,
+      workerCode: code,
+      workerName: w ? w.name : '',
+      contractor: w ? w.company || p.contractor : p.contractor,
+    }));
+  };
+
+  const handleInboundSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      await saveInventoryInbound({
+        scope,
+        existingItemId: inForm.existingItemId || undefined,
+        name: inForm.name,
+        category: inForm.category,
+        unit: inForm.unit,
+        qtyAdded: inForm.qtyAdded,
+        minStock: inForm.minStock,
+        expiryDate: inForm.expiryDate,
+        supplier: inForm.supplier,
+        date: inForm.date,
+        notes: inForm.notes,
+      });
+      await onRefresh();
+      flashNotice(`تم تسجيل الوارد وتحديث رصيد "${inForm.name}" بنجاح.`);
+      setInForm((p) => ({ ...p, existingItemId: '', name: '', qtyAdded: 10, supplier: '', notes: '' }));
+      setActiveTab('stock');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تسجيل الوارد.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOutboundSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!outForm.itemId) {
+      setError('يرجى اختيار الصنف المراد صرفه.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await dispenseInventoryItem({
+        scope,
+        itemId: outForm.itemId,
+        qty: outForm.qty,
+        workerCode: outForm.workerCode,
+        workerName: outForm.workerName,
+        contractor: outForm.contractor,
+        location: outForm.location,
+        diagnosis: outForm.diagnosis,
+        date: outForm.date,
+        notes: outForm.notes,
+      });
+      await onRefresh();
+      flashNotice(
+        isClinic
+          ? 'تم صرف الدواء وخصم الرصيد مع إخفاء التشخيص عن الـ QR العام.'
+          : 'تم صرف المهمات وخصم الرصيد وإضافتها تلقائياً إلى ملف العامل (QR).',
+      );
+      setOutForm((p) => ({ ...p, qty: 1, workerCode: '', workerName: '', diagnosis: '', notes: '' }));
+      setActiveTab('stock');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تسجيل الصرف.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = isClinic
+      ? 'Name,Category,Unit,Qty,MinStock,ExpiryDate,LastSupplier,LastInboundDate'
+      : 'Name,Category,Unit,Qty,MinStock,LastSupplier,LastInboundDate';
+    const rows = scopedItems.map((it) => {
+      const cols = isClinic
+        ? [it.name, it.category, it.unit, it.qty, it.minStock, it.expiryDate || '', it.lastSupplier || '', it.lastInboundDate || '']
+        : [it.name, it.category, it.unit, it.qty, it.minStock, it.lastSupplier || '', it.lastInboundDate || ''];
+      return cols.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+    });
+    const csv = `\uFEFF${header}\n${rows.join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rmed-${scope}-stock-${getTodayIso()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#0f223d] flex flex-wrap items-center gap-2">
+            <span>{isClinic ? 'العيادة والأدوية' : 'أرصدة المخازن (PPE)'}</span>
+            <span className="text-[#f97316] text-base font-bold">
+              · {isClinic ? 'Clinic Inventory' : 'Store Stock'}
+            </span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            {isClinic
+              ? 'متابعة أرصدة الأدوية وتواريخ الصلاحية وصرف العلاج مع عزل التشخيص الطبي عن ملف الـ QR العام.'
+              : 'إدارة الوارد والمنصرف لمهمات الوقاية الشخصية بخصم لحظي وربط مباشر بملف العامل (QR).'}
+          </p>
+        </div>
+
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={scopedItems.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            تصدير CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            طباعة
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between">
+          <div>
+            <div className="text-xs font-semibold text-slate-500">إجمالي الأصناف</div>
+            <div className="text-3xl font-extrabold font-mono tabular-nums text-[#0f223d] mt-1">
+              {scopedItems.length}
+            </div>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-[#0f223d]/10 text-[#0f223d] flex items-center justify-center">
+            {isClinic ? <Stethoscope className="w-5 h-5" /> : <Package className="w-5 h-5" />}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="text-xs font-semibold text-slate-500">إجمالي الوحدات المتاحة</div>
+          <div className="text-3xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+            {totalUnits}
+          </div>
+        </div>
+
+        <div className={`rounded-xl p-5 border ${lowStockCount > 0 ? 'bg-amber-50 border-amber-300' : 'bg-white border-slate-200'}`}>
+          <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+            {lowStockCount > 0 && <AlertTriangle className="w-4 h-4 text-amber-700" />}
+            أصناف منخفضة (≤ 10)
+          </div>
+          <div className={`text-3xl font-extrabold font-mono tabular-nums mt-1 ${lowStockCount > 0 ? 'text-amber-800' : 'text-slate-700'}`}>
+            {lowStockCount}
+          </div>
+        </div>
+
+        <div className={`rounded-xl p-5 border ${expiringSoonCount > 0 ? 'bg-red-50 border-red-300' : 'bg-white border-slate-200'}`}>
+          <div className="text-xs font-semibold text-slate-700">
+            {isClinic ? 'تنتهي خلال 30 يوم / منتهية' : 'إجمالي حركات الصرف والوارد'}
+          </div>
+          <div className={`text-3xl font-extrabold font-mono tabular-nums mt-1 ${expiringSoonCount > 0 ? 'text-red-700' : 'text-[#0f223d]'}`}>
+            {isClinic ? expiringSoonCount : scopedLogs.length}
+          </div>
+        </div>
+      </section>
+
+      {notice && (
+        <div className="px-4 py-3 text-sm font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg">
+          {error}
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="no-print flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit">
+        {(
+          [
+            { id: 'stock', label: `الأرصدة الحالية (${scopedItems.length})` },
+            { id: 'inbound', label: 'وارد جديد (+)' },
+            { id: 'outbound', label: isClinic ? 'صرف دواء لمريض (-)' : 'صرف لعامل (-)' },
+            { id: 'history', label: `سجل الحركات (${scopedLogs.length})` },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(t.id);
+              setError(null);
+            }}
+            className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+              activeTab === t.id
+                ? 'bg-white text-[#0f223d] shadow-xs'
+                : 'text-slate-700 hover:text-[#0f223d]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* STOCK TABLE */}
+      {activeTab === 'stock' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
+                placeholder="بحث باسم الصنف أو التصنيف..."
+                className="w-full pr-9 pl-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
+              />
+            </div>
+          </div>
+
+          {filteredItems.length === 0 ? (
+            <div className="p-12 text-center space-y-3">
+              <div className="text-sm font-bold text-[#0f223d]">لا توجد أصناف مسجّلة حالياً</div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('inbound')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] cursor-pointer"
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                إضافة أول وارد
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                  <tr>
+                    <th className="py-3 px-4">الصنف</th>
+                    <th className="py-3 px-4">التصنيف</th>
+                    <th className="py-3 px-4 text-center">الرصيد المتاح</th>
+                    <th className="py-3 px-4">الوحدة</th>
+                    {isClinic && <th className="py-3 px-4">تاريخ الصلاحية</th>}
+                    <th className="py-3 px-4">آخر مورد / توريد</th>
+                    <th className="py-3 px-4 text-left no-print">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredItems.map((it) => {
+                    const isLow = it.qty <= (it.minStock || 10);
+                    const expDays = isClinic ? daysUntil(it.expiryDate) : null;
+                    const expAlert = expDays !== null && expDays <= 30;
+                    return (
+                      <tr key={it.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-bold text-[#0f223d]">{it.name}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{it.category}</td>
+                        <td className="py-3 px-4 text-center">
+                          <span
+                            className={`font-mono font-extrabold tabular-nums px-2.5 py-0.5 rounded-full text-xs ${
+                              it.qty === 0
+                                ? 'bg-red-100 text-red-800'
+                                : isLow
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {it.qty}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">{it.unit}</td>
+                        {isClinic && (
+                          <td className="py-3 px-4 text-xs whitespace-nowrap">
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                expDays !== null && expDays < 0
+                                  ? 'text-red-700'
+                                  : expAlert
+                                    ? 'text-amber-700'
+                                    : 'text-slate-700'
+                              }`}
+                              dir="ltr"
+                            >
+                              {it.expiryDate || '—'}
+                            </span>
+                            {expDays !== null && expDays < 0 && (
+                              <span className="mr-1.5 text-[10px] font-bold text-red-700">منتهي</span>
+                            )}
+                            {expDays !== null && expDays >= 0 && expDays <= 30 && (
+                              <span className="mr-1.5 text-[10px] font-bold text-amber-700">
+                                ({expDays} يوم)
+                              </span>
+                            )}
+                          </td>
+                        )}
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {it.lastSupplier || '—'}
+                          {it.lastInboundDate && (
+                            <span className="block font-mono text-[11px] text-slate-400" dir="ltr">
+                              {it.lastInboundDate}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-left whitespace-nowrap no-print">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOutForm((p) => ({ ...p, itemId: it.id, qty: 1 }));
+                                setActiveTab('outbound');
+                              }}
+                              disabled={it.qty <= 0}
+                              className="px-2.5 py-1 text-[11px] font-bold text-white bg-[#f97316] rounded hover:bg-[#ea580c] disabled:opacity-40 cursor-pointer"
+                            >
+                              صرف
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleExistingSelect(it.id);
+                                setActiveTab('inbound');
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-bold text-[#0f223d] bg-slate-100 rounded hover:bg-slate-200 cursor-pointer"
+                            >
+                              + وارد
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm(`حذف الصنف "${it.name}"؟`)) return;
+                                await deleteInventoryItem(it.id);
+                                await onRefresh();
+                              }}
+                              className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                              title="حذف"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* INBOUND FORM */}
+      {activeTab === 'inbound' && (
+        <form onSubmit={handleInboundSubmit} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-w-2xl">
+          <div className="flex items-center gap-2 text-base font-bold text-[#0f223d]">
+            <ArrowDownToLine className="w-5 h-5 text-emerald-700" />
+            <span>{isClinic ? 'توريد أدوية / مستلزمات جديدة' : 'تسجيل وارد جديد للمخزن'}</span>
+          </div>
+
+          {scopedItems.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                إضافة رصيد لصنف موجود (اختياري)
+              </label>
+              <select
+                value={inForm.existingItemId}
+                onChange={(e) => handleExistingSelect(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">— إنشاء صنف جديد —</option>
+                {scopedItems.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name} (الرصيد الحالي: {i.qty} {i.unit})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">اسم الصنف *</label>
+              <input
+                type="text"
+                required
+                value={inForm.name}
+                onChange={(e) => setInForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder={isClinic ? 'مثال: بنادول إكسترا' : 'مثال: خوذة أمان بيضاء'}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">التصنيف</label>
+              <select
+                value={inForm.category}
+                onChange={(e) => setInForm((p) => ({ ...p, category: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {categories.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">الكمية المضافة *</label>
+              <input
+                type="number"
+                required
+                min={1}
+                max={100000}
+                value={inForm.qtyAdded}
+                onChange={(e) => setInForm((p) => ({ ...p, qtyAdded: Number(e.target.value) }))}
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">الوحدة</label>
+              <select
+                value={inForm.unit}
+                onChange={(e) => setInForm((p) => ({ ...p, unit: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {INVENTORY_UNITS.map((u) => (
+                  <option key={u} value={u}>{u}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">حد التنبيه المنخفض</label>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                value={inForm.minStock}
+                onChange={(e) => setInForm((p) => ({ ...p, minStock: Number(e.target.value) }))}
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">تاريخ التوريد *</label>
+              <input
+                type="date"
+                required
+                value={inForm.date}
+                onChange={(e) => setInForm((p) => ({ ...p, date: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            {isClinic && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">تاريخ انتهاء الصلاحية *</label>
+                <input
+                  type="date"
+                  required
+                  value={inForm.expiryDate}
+                  onChange={(e) => setInForm((p) => ({ ...p, expiryDate: e.target.value }))}
+                  className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">المورد</label>
+              <input
+                type="text"
+                value={inForm.supplier}
+                onChange={(e) => setInForm((p) => ({ ...p, supplier: e.target.value }))}
+                placeholder="اسم المورد أو الشركة"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">ملاحظات</label>
+            <textarea
+              rows={2}
+              value={inForm.notes}
+              onChange={(e) => setInForm((p) => ({ ...p, notes: e.target.value }))}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+          >
+            <ArrowDownToLine className="w-4 h-4" />
+            {saving ? 'جاري التسجيل...' : 'حفظ الوارد وتحديث الرصيد'}
+          </button>
+        </form>
+      )}
+
+      {/* OUTBOUND / DISPENSE FORM */}
+      {activeTab === 'outbound' && (
+        <form onSubmit={handleOutboundSubmit} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-w-2xl">
+          <div className="flex items-center gap-2 text-base font-bold text-[#0f223d]">
+            <ArrowUpFromLine className="w-5 h-5 text-[#f97316]" />
+            <span>{isClinic ? 'صرف دواء لمريض (خصم لحظي)' : 'صرف مهمات لعامل (خصم لحظي + ربط QR)'}</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">اختر الصنف *</label>
+              <select
+                required
+                value={outForm.itemId}
+                onChange={(e) => setOutForm((p) => ({ ...p, itemId: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">— اختر من الأصناف المتاحة —</option>
+                {scopedItems.map((i) => (
+                  <option key={i.id} value={i.id} disabled={i.qty <= 0}>
+                    {i.name} — المتاح: {i.qty} {i.unit}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">الكمية المصروفة *</label>
+              <input
+                type="number"
+                required
+                min={1}
+                max={10000}
+                value={outForm.qty}
+                onChange={(e) => setOutForm((p) => ({ ...p, qty: Number(e.target.value) }))}
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">التاريخ *</label>
+              <input
+                type="date"
+                required
+                value={outForm.date}
+                onChange={(e) => setOutForm((p) => ({ ...p, date: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+              <label className="block text-xs font-bold text-[#0f223d]">
+                العامل المستلم (اختياري — يُضاف تلقائياً إلى كود QR الخاص به)
+              </label>
+              <select
+                value={outForm.workerCode}
+                onChange={(e) => handleWorkerSelect(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">بدون ربط بعامل محدد</option>
+                {workers.map((w) => (
+                  <option key={w.code} value={w.code}>
+                    {w.name} ({w.code}) — {w.company || w.job}
+                  </option>
+                ))}
+              </select>
+              {isClinic && (
+                <p className="text-[11px] text-slate-600">
+                  لحماية الخصوصية الطبية: يظهر على الـ QR العام فقط «زيارة عيادة / متابعة طبية» دون التشخيص أو اسم الدواء.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">الشركة / المقاول</label>
+              <input
+                type="text"
+                value={outForm.contractor}
+                onChange={(e) => setOutForm((p) => ({ ...p, contractor: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">المكان</label>
+              <input
+                type="text"
+                value={outForm.location}
+                onChange={(e) => setOutForm((p) => ({ ...p, location: e.target.value }))}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            {isClinic && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  التشخيص / السبب الطبي (سري للإدارة فقط)
+                </label>
+                <input
+                  type="text"
+                  value={outForm.diagnosis}
+                  onChange={(e) => setOutForm((p) => ({ ...p, diagnosis: e.target.value }))}
+                  placeholder="مثال: صداع / إجهاد حراري"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">ملاحظات</label>
+            <textarea
+              rows={2}
+              value={outForm.notes}
+              onChange={(e) => setOutForm((p) => ({ ...p, notes: e.target.value }))}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving || scopedItems.length === 0}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] disabled:opacity-60 cursor-pointer"
+          >
+            <ArrowUpFromLine className="w-4 h-4" />
+            {saving ? 'جاري الصرف...' : 'تأكيد الصرف وخصم الرصيد'}
+          </button>
+        </form>
+      )}
+
+      {/* HISTORY TABLE */}
+      {activeTab === 'history' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {filteredLogs.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">لا توجد حركات مسجلة بعد.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                  <tr>
+                    <th className="py-3 px-4">الحركة</th>
+                    <th className="py-3 px-4">النوع</th>
+                    <th className="py-3 px-4">العامل / المورد</th>
+                    <th className="py-3 px-4 text-center">الكمية</th>
+                    <th className="py-3 px-4">التاريخ</th>
+                    <th className="py-3 px-4">ملاحظات</th>
+                    <th className="py-3 px-4 text-left no-print">حذف</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredLogs.map((l) => (
+                    <tr key={l.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 font-bold text-slate-900">{l.title}</td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-bold">
+                        <span className={l.txType === 'inbound' ? 'text-emerald-700' : 'text-[#f97316]'}>
+                          {l.txType === 'inbound' ? 'وارد +' : 'صرف -'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        {l.workerCode ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile(l.workerCode!)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-[#f5ecd0] rounded font-bold text-[#0f223d] cursor-pointer"
+                          >
+                            <QrCode className="w-3 h-3 text-[#f97316]" />
+                            {l.workerName || l.workerCode}
+                          </button>
+                        ) : (
+                          l.contractor || '—'
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono font-bold tabular-nums">{l.quantity}</td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap" dir="ltr">{l.date}</td>
+                      <td className="py-3 px-4 text-xs text-slate-500 max-w-xs truncate">{l.notes || '—'}</td>
+                      <td className="py-3 px-4 text-left no-print">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm('حذف سجل الحركة فقط (لا يعكس الرصيد تلقائياً)؟')) return;
+                            await deletePortalEntry(l.id);
+                            await onRefresh();
+                          }}
+                          className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

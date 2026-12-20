@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RMED Home V4 Final</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04);transition:.2s}.kpi:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(0,0,0,.08)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:26px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;font-size:13px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.welcome{background:linear-gradient(135deg,#0F2A4D,#1A3A6A);color:#fff;border-radius:20px;padding:20px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;position:relative;overflow:hidden}.welcome b{font-size:22px;display:block}.welcome small{color:#B8C6D6}.welcome .score{background:linear-gradient(180deg,#FFE082,#FFD54F);color:#000;border-radius:12px;padding:12px 18px;text-align:center;font-weight:900}.welcome .score b{font-size:28px}
+.medal{width:36px;height:36px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:18px;font-weight:900}.medal.gold{background:#FFD54F;color:#000}.medal.silver{background:#C0C0C0;color:#000}.medal.bronze{background:#CD7F32;color:#fff}
+.quick-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}.quick-card{background:#fff;border:1px solid #eee;border-radius:16px;padding:14px;text-align:center;text-decoration:none;color:#111;transition:.2s}.quick-card:hover{transform:translateY(-3px);box-shadow:0 8px 20px rgba(0,0,0,.1)}.quick-card b{display:block;margin-top:8px;font-size:13px}.quick-card small{color:#888;font-size:11px}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.quick-grid{grid-template-columns:repeat(2,1fr)}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permits</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="filterActivity(this.value)"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">الرئيسية</span> <span style="color:#FF6B00">• Home</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="welcome"><div><b id="welcomeName">👋 Welcome To RMED</b><small id="welcomeSub">Safety Is Not An Option, It's A Value</small></div><div class="score"><b id="myScore">0</b><br><small data-i18n="points">Achievement Points</small></div></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue">👥</span><div><b id="k-workers">0</b><small data-i18n="workers">إجمالي الموظفين</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d teal">📘</span><div><b id="k-ind">0</b><small>Inductions</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">🎓</span><div><b id="k-train">0</b><small>Trainings</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange">📅</span><div><b id="k-weekly">0</b><small>Weekly Meetings</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">📋</span><div><b id="k-obs">0</b><small>Safety Observations</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red" id="violIcon">⚠️</span><div><b id="k-viol">0</b><small>Contractor Violations</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red">🚨</span><div><b id="k-empviol">0</b><small>Employee Violations</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">📋</span><div><b id="k-permits">0</b><small>Permits</small></div></div></div>
+</div>
+
+<div class="quick-grid">
+<a class="quick-card" href="daily-count.html"><span class="icon3d small blue" style="margin:auto">🔢</span><b>Daily Count</b><small>العدد اليومي</small></a>
+<a class="quick-card" href="accidents.html"><span class="icon3d small red" style="margin:auto">🚑</span><b>Accidents</b><small>الحوادث</small></a>
+<a class="quick-card" href="permits.html"><span class="icon3d small green" style="margin:auto">📄</span><b>Permits</b><small>التصاريح</small></a>
+<a class="quick-card" href="employee-evaluation.html"><span class="icon3d small gold" style="margin:auto">🏆</span><b>Employee Of Month</b><small>موظف الشهر</small></a>
+</div>
+
+<div class="panel"><h3 style="margin:0;display:flex;gap:10px;align-items:center"><span class="icon3d small blue">📋</span> <span data-i18n="myActivity">آخر أنشطتي</span> <span style="font-size:12px;color:#2E7D32;font-weight:800">● Live</span></h3><div id="myActivity" style="margin-top:12px"></div></div>
+<div class="panel"><h3 style="margin:0;display:flex;gap:10px;align-items:center"><span class="icon3d small gold">🏆</span> <span data-i18n="ranking">ترتيب الموظفين - أول 5</span></h3><div id="topTable" style="margin-top:12px"></div></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',notifications:'الإشعارات',title:'الرئيسية',points:'نقاط الإنجاز',workers:'إجمالي الموظفين',myActivity:'آخر أنشطتي',ranking:'ترتيب الموظفين - أول 5'},en:{home:'Home',notifications:'Notifications',title:'Home',points:'Achievement Points',workers:'Total Employees',myActivity:'My Latest Activities',ranking:'Employee Ranking - Top 5'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);if(!el)return;let cur=parseInt(el.textContent)||0,step=Math.max(1,Math.round(Math.abs(val-cur)/20))||1;if(cur===val)return;let dir=val>cur?1:-1;let t=setInterval(()=>{cur+=dir*step;if((dir>0&&cur>=val)||(dir<0&&cur<=val)){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function filterActivity(q){q=(q||'').toLowerCase();document.querySelectorAll('#myActivity tr').forEach(tr=>{if(tr.querySelector('th'))return;tr.style.display=tr.textContent.toLowerCase().includes(q)?'':'none'})}
+function getMe(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u}catch(e){}return null}
+(function(){let nm=getMe();if(nm){document.getElementById('sideName').textContent=nm.name;document.getElementById('sideRole').textContent=nm.role||nm.job||'HSE Manager';if(nm.img||nm.photo)document.getElementById('sideImg').src=nm.img||nm.photo;document.getElementById('welcomeName').textContent='👋 Welcome, '+nm.name;document.getElementById('welcomeSub').textContent='Your role: '+(nm.role||'')}})();
+// ===== FIX: توحيد reporter + التاريخ + دمج الكوليكشنز البديلة =====
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normReporter(x){
+  let r=pick(x,['reporter','reporterName','createdBy','createdByName','trainer','trainerName','author','uploadedBy','inspector','inspectorName','supervisor','safety','safetyOfficer','by']);
+  return String(r||'').trim();
+}
+function isMine(x){
+  let me=getMe(); if(!me||!me.name) return true; // لو مفيش login، اعرض الكل
+  let meName=String(me.name).trim().toLowerCase(), meEmail=String(me.email||'').toLowerCase();
+  let rep=normReporter(x).toLowerCase();
+  let email=String(pick(x,['email','userEmail','reporterEmail'])||'').toLowerCase();
+  if(meEmail && email && email===meEmail) return true;
+  if(rep && (rep===meName || rep.includes(meName) || meName.includes(rep))) return true;
+  // لو السجل مفيهوش reporter خالص، اعتبره نشاط عام - هيظهر في الترتيب العام مش في أنشطتي
+  return false;
+}
+let DB={workers:[],induction:[],train:[],weeklyLect:[],violations:[],empViolations:[],observations:[],permits:[],accidents:[],nearMiss:[],ncr:[],firstAid:[]};
+let caches={};
+function rebuildDB(){
+  DB={workers:[],induction:[],train:[],weeklyLect:[],violations:[],empViolations:[],observations:[],permits:[],accidents:[],nearMiss:[],ncr:[],firstAid:[]};
+  Object.entries(caches).forEach(([coll,arr])=>{
+    arr.forEach(it=>{
+      let key=null;
+      if(coll==='workers'||coll==='users'||coll==='employees') key='workers';
+      else if(coll==='induction') key='induction';
+      else if(coll==='train'||coll==='trainings') key='train';
+      else if(coll==='weekly'||coll==='weeklyMeetings') key='weeklyLect';
+      else if(coll==='violations') key='violations';
+      else if(coll.includes('employeeViol')) key='empViolations';
+      else if(coll.includes('observation')||coll==='observations') key='observations';
+      else if(coll==='permits') key='permits';
+      else if(coll==='accidents') key='accidents';
+      else if(coll.includes('nearMiss')) key='nearMiss';
+      else if(coll==='ncr') key='ncr';
+      else if(coll.includes('firstAid')||coll.includes('first-aid')) key='firstAid';
+      if(key && !DB[key].find(x=>x.id===it.id)) DB[key].push(it);
+    });
+  });
+}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  let cols=['workers','users','employees','induction','train','trainings','weekly','weeklyMeetings','violations','employeeViolations','employee-violations','observations','safetyObservations','safety-observations','permits','accidents','nearMiss','near-miss','ncr','firstAid','first-aid'];
+  cols.forEach(coll=>{
+   db.collection(coll).onSnapshot(snap=>{
+     caches[coll]=snap.docs.map(d=>({id:coll+':'+d.id,...d.data()}));
+     let oldTotal=Object.values(DB).reduce((s,a)=>s+a.length,0);
+     rebuildDB();
+     let newTotal=Object.values(DB).reduce((s,a)=>s+a.length,0);
+     if(newTotal>oldTotal&&oldTotal>0){ /* new data */ }
+     updateLoadStatus();
+     renderHome();
+   }, err=>{ console.log('skip',coll,err.message); });
+  });
+ }catch(e){console.log(e)}
+}
+function updateLoadStatus(){
+  let total=Object.values(DB).reduce((s,a)=>s+a.length,0);
+  document.getElementById('loadStatus').textContent='✅ Live - إجمالي السجلات: '+total+' | Workers: '+DB.workers.length+' | Observations: '+DB.observations.length+' | Permits: '+DB.permits.length;
+}
+function renderHome(){
+ animateNum('k-workers',DB.workers.length);animateNum('k-ind',DB.induction.length);animateNum('k-train',DB.train.length);animateNum('k-weekly',DB.weeklyLect.length);animateNum('k-obs',DB.observations.length);animateNum('k-viol',DB.violations.length);animateNum('k-empviol',DB.empViolations.length);animateNum('k-permits',DB.permits.length);
+ document.getElementById('violIcon').classList.toggle('shake',DB.violations.length>0);
+ // Score بتاع اللي داخل بس
+ let me=getMe();
+ let myInd=DB.induction.filter(isMine).length, myTrain=DB.train.filter(isMine).length, myWeekly=DB.weeklyLect.filter(isMine).length, myObs=DB.observations.filter(isMine).length, myViol=DB.violations.filter(isMine).length;
+ let score=myInd*5+myTrain*5+myWeekly*10+myObs*3+myViol*2;
+ animateNum('myScore',score);
+ let acts=[];
+ (DB.induction||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'📘 Induction - '+(pick(x,['name','employeeName'])||'')})});
+ (DB.train||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'🎓 Training - '+(pick(x,['title','topic'])||'')})});
+ (DB.weeklyLect||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'📅 Weekly - '+(pick(x,['title','company'])||'')})});
+ (DB.observations||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'📋 Observation - '+String(pick(x,['desc','description'])||'').slice(0,40)})});
+ (DB.violations||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'⚠️ Violation - '+(pick(x,['company','companyName'])||'')})});
+ (DB.accidents||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'🚑 Accident - '+(pick(x,['company','companyName'])||'')})});
+ (DB.permits||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt','startDate'])),t:'📋 Permit - '+(pick(x,['company','companyName'])||'')})});
+ (DB.firstAid||[]).forEach(x=>{ if(isMine(x)) acts.push({d:normDate(pick(x,['date','createdAt'])),t:'🩹 First Aid - '+(pick(x,['name','injured'])||'')})});
+ acts.sort((a,b)=>String(b.d||'').localeCompare(String(a.d||'')));
+ document.getElementById('myActivity').innerHTML=acts.length?'<table><tr><th>Date</th><th>Activity</th></tr>'+acts.slice(0,10).map(a=>`<tr><td>${escapeHtml(a.d||'')}</td><td style="text-align:left">${escapeHtml(a.t)}</td></tr>`).join('')+'</table>':'<p style="text-align:center;color:#888">No activity yet - لو عندك تقارير قديمة ومتظهرش، اتأكد إن اسمك في حقل reporter مطابق لاسمك في Login</p>';
+ let scores={};function addScore(x,p){let n=normReporter(x); if(!n) return; scores[n]=(scores[n]||0)+p}
+ (DB.induction||[]).forEach(x=>addScore(x,5));
+ (DB.train||[]).forEach(x=>addScore(x,5));
+ (DB.weeklyLect||[]).forEach(x=>addScore(x,10));
+ (DB.observations||[]).forEach(x=>addScore(x,3));
+ (DB.violations||[]).forEach(x=>addScore(x,2));
+ (DB.accidents||[]).forEach(x=>addScore(x,2));
+ let top=Object.entries(scores).sort((a,b)=>b[1]-a[1]).slice(0,5);
+ document.getElementById('topTable').innerHTML=top.length?'<table><tr><th>#</th><th>Name</th><th>Points</th></tr>'+top.map((e,i)=>{let cls=i===0?'gold':i===1?'silver':i===2?'bronze':'';let txt=i===0?'🥇':i===1?'🥈':i===2?'🥉':(i+1);return `<tr><td>${cls?'<span class="medal '+cls+'">'+txt+'</span>':txt}</td><td><b>${escapeHtml(e[0])}</b></td><td><b>${e[1]}</b></td></tr>`}).join('')+'</table>':'<p style="text-align:center;color:#888">No ranking yet</p>';
+ let notifs=[];
+ DB.accidents.slice(0,3).forEach(x=>notifs.push(`🚑 حادث جديد: ${pick(x,['company','companyName'])||''} - ${normDate(pick(x,['date','createdAt']))}`));
+ DB.firstAid.filter(x=>x.action==='Sent To Hospital'||String(pick(x,['action'])||'').includes('Hospital')).slice(0,2).forEach(x=>notifs.push(`🏥 حالة مستشفى: ${pick(x,['name','injured'])}`));
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+loadLive();
+</script>
+</body>
+</html>

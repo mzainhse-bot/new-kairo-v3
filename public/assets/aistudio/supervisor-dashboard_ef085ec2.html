@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Supervisor Dashboard V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;cursor:pointer}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.filters label{font-size:12px;font-weight:800;color:#666;display:block;margin-bottom:4px}.filters input,.filters select{padding:10px 12px;border:1.5px solid #ddd;border-radius:12px;font-size:14px;min-width:150px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:24px;display:block}.kpi small{color:#666;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}th{background:#0F2A4D;color:#fff;padding:10px}td{padding:10px;border-bottom:1px solid #eee;text-align:center}td.r{text-align:right}
+.emp-row{cursor:pointer}.emp-row:hover{background:#FFF8E1}
+canvas{width:100%;background:#F8F9FA;border:1px solid #eee;border-radius:12px}
+.debug{background:#FFF8E1;border:1px solid #FFCC80;border-radius:12px;padding:12px;font-size:13px;line-height:1.9}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 <span data-i18n="supervisor">Supervisor Dashboard</span></a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('empSelect').value='';renderAll(false)"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">لوحة المشرف</span> <span style="color:#FF6B00">• Supervisor</span></h1>
+<p style="color:#666;font-size:13px">Supervisor & Manager Only • Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p style="color:#666;font-size:13px">مرحباً: <span id="who">جاري التحميل...</span></p>
+
+<div class="panel"><b>🔍 حالة الاتصال بـ Firebase:</b><div id="debugBox" class="debug" style="margin-top:10px">جاري الاتصال بـ Firebase...</div></div>
+<div class="panel"><h3 style="margin:0 0 12px">📅 اختار الفترة</h3><div class="filters"><div><label>من يوم</label><input type="date" id="fromDate"></div><div><label>إلى يوم</label><input type="date" id="toDate"></div><div><label>الموظف</label><select id="empSelect"><option value="">كل الموظفين</option></select></div><button class="btn-orange" onclick="renderAll(false)">🔍 عرض</button><button class="btn-ghost" onclick="setToday()">اليوم بس</button><button class="btn-ghost" onclick="setMonth()">الشهر ده</button><button class="btn-ghost" onclick="loadLive()">🔄 تحديث من Firebase</button></div></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue">📋</span><div><b id="k-acts">0</b><small>إجمالي النشاطات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d green">👥</span><div><b id="k-emps">0</b><small>موظف نشط</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">⭐</span><div><b id="k-points">0</b><small>إجمالي النقاط</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange">🏆</span><div><b id="k-top" style="font-size:16px">-</b><small>أعلى موظف</small></div></div></div>
+</div>
+
+<div class="panel"><h3 style="margin:0">📈 تطور أداء كل موظف - الخط الطالع = بيتحسن</h3><canvas id="myChart" height="220" style="margin-top:12px"></canvas><div id="chartLegend" style="font-size:12px;margin-top:8px"></div></div>
+<div class="panel"><h3 style="margin:0">👥 نشاط الموظفين - اضغط على موظف للتفاصيل</h3><div id="empTable"><p style="text-align:center;color:#999">جاري جلب الداتا من Firebase...</p></div></div>
+<div class="panel" id="detailCard" style="display:none"><h3 style="margin:0" id="detailTitle"></h3><div id="detailBody"></div></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',supervisor:'لوحة المشرف',notifications:'الإشعارات',title:'لوحة المشرف'},en:{home:'Home',supervisor:'Supervisor Dashboard',notifications:'Notifications',title:'Supervisor Dashboard'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getMe(){try{return JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}')}catch(e){return{}}}
+var me=getMe();document.getElementById('who').innerHTML='مرحباً: <b>'+escapeHtml(me.name||'')+'</b> - '+escapeHtml(me.role||me.job||'');
+// ===== FIX: parseDate بقى بيفهم DD-MM-YYYY و DD/MM/YYYY صح =====
+function parseDate(raw){
+  if(!raw) return '';
+  if(typeof raw==='number') return new Date(raw).toISOString().slice(0,10);
+  var s=String(raw).trim(); if(!s) return '';
+  if(s.indexOf('T')!==-1) return s.slice(0,10);
+  if(s.indexOf('/')!==-1 || s.indexOf('-')!==-1){
+    var sep=s.indexOf('/')!==-1?'/':'-';
+    var p=s.split(sep);
+    if(p.length===3){
+      // لو أول جزء 4 أرقام = YYYY-MM-DD
+      if(p[0].length===4) return p[0]+'-'+p[1].padStart(2,'0')+'-'+p[2].slice(0,2).padStart(2,'0');
+      // غير كده = DD-MM-YYYY (الصيغة المصرية القديمة)
+      var d=parseInt(p[0],10), m=parseInt(p[1],10), y=parseInt(p[2],10);
+      if(y<100) y+=2000;
+      if(m<1||m>12||d<1||d>31) return '';
+      return y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+    }
+  }
+  var t=new Date(s); if(!isNaN(t)) return t.toISOString().slice(0,10); return '';
+}
+function getDate(x){var v=x.date||x.createdAt||x.created_at||x.day||x.timestamp||x.inspectionDate;if(v&&typeof v==='object'&&v.toDate)return v.toDate().toISOString().slice(0,10);if(v&&typeof v==='object'&&v.seconds)return new Date(v.seconds*1000).toISOString().slice(0,10);return parseDate(v)}
+function getName(x){
+  var n=x.reporter||x.reporterName||x.by||x.trainer||x.createdBy||x.user||x.employee||x.empName||x.name||x.author||x.uploadedBy||x.officer||x.supervisor||x.inspector||x.inspectorName;
+  if(n&&typeof n==='object')n=n.name;
+  if(!n)n=me.name||'غير معروف';
+  return String(n).trim();
+}
+function getDetail(x,fb){return String(x.desc||x.description||x.observation||x.title||x.name||x.company||x.subject||fb||'').slice(0,70)}
+var allActs=[];
+var COLS=[
+  {col:'inductions',type:'📘 أولية',pts:5},{col:'induction',type:'📘 أولية',pts:5},
+  {col:'trainings',type:'🎓 تدريب',pts:5},{col:'train',type:'🎓 تدريب',pts:5},{col:'training',type:'🎓 تدريب',pts:5},
+  {col:'weekly',type:'📅 أسبوعية',pts:10},{col:'weeklyMeetings',type:'📅 أسبوعية',pts:10},{col:'weeklyLectures',type:'📅 أسبوعية',pts:10},{col:'weeklyMeeting',type:'📅 أسبوعية',pts:10},
+  // ===== FIX: observations بدل safetyObservations =====
+  {col:'observations',type:'📋 ملاحظة',pts:3},{col:'safetyObservations',type:'📋 ملاحظة',pts:3},{col:'safety-observations',type:'📋 ملاحظة',pts:3},
+  {col:'violations',type:'⚠️ مخالفة مقاول',pts:2},{col:'contractorViolations',type:'⚠️ مخالفة مقاول',pts:2},
+  {col:'employeeViolations',type:'🚨 مخالفة موظف',pts:2},{col:'employee-violations',type:'🚨 مخالفة موظف',pts:2},
+  {col:'permits',type:'📋 تصريح',pts:2},{col:'permitToWork',type:'📋 تصريح',pts:2},
+  {col:'accidents',type:'🚑 حادث',pts:2},
+  {col:'nearMiss',type:'⚡ Near Miss',pts:3},{col:'near-miss',type:'⚡ Near Miss',pts:3},{col:'near_miss',type:'⚡ Near Miss',pts:3},
+  {col:'ncr',type:'📄 NCR',pts:2},
+  {col:'scaffolds',type:'🏗️ سقالة',pts:2},{col:'scaffoldInspections',type:'🏗️ سقالة',pts:2},
+  {col:'firstAid',type:'🩹 إسعاف',pts:2},{col:'first-aid',type:'🩹 إسعاف',pts:2},
+  {col:'powerTools',type:'🔧 Power Tool',pts:2},{col:'safetyHarness',type:'🦺 Harness',pts:2},{col:'storeInspection',type:'🏬 Store',pts:2},{col:'vehicles',type:'🚐 Vehicle',pts:2}
+];
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  document.getElementById('debugBox').innerHTML='جاري الاتصال...';
+  let logs=[];
+  COLS.forEach(c=>{
+   db.collection(c.col).onSnapshot(snap=>{
+    logs.push(c.col+': '+snap.size);
+    snap.docChanges().forEach(ch=>{if(ch.type==='added'&&allActs.length>0)playBeep()});
+    let arr=snap.docs.map(d=>{let x=d.data()||{};return {d:getDate(x),raw:(x.date||x.createdAt||''),name:getName(x),type:c.type,pts:c.pts,detail:getDetail(x,c.type),col:c.col,id:c.col+':'+d.id}});
+    allActs=allActs.filter(a=>a.col!==c.col);allActs.push(...arr);
+    document.getElementById('debugBox').innerHTML='✅ متصل بـ Firebase - إجمالي: <b>'+allActs.length+'</b> نشاط<br>'+logs.join(' | ');
+    let names=[...new Set(allActs.map(a=>a.name))].sort();let sel=document.getElementById('empSelect');let cur=sel.value;sel.innerHTML='<option value="">كل الموظفين</option>'+names.map(n=>`<option ${n===cur?'selected':''}>${escapeHtml(n)}</option>`).join('');
+    if(!document.getElementById('fromDate').value) setMonth(); else renderAll(false);
+   },err=>{logs.push(c.col+': '+err.message.slice(0,40));});
+  });
+ }catch(e){document.getElementById('debugBox').innerHTML='❌ '+e.message}
+}
+var today=new Date().toISOString().slice(0,10);
+function setToday(){document.getElementById('fromDate').value=today;document.getElementById('toDate').value=today;renderAll(false)}
+function setMonth(){var d=new Date();var f=d.getFullYear()+'-'+(d.getMonth()+1<10?'0':'')+(d.getMonth()+1)+'-01';document.getElementById('fromDate').value=f;document.getElementById('toDate').value=today;renderAll(false)}
+function getFiltered(ignoreDate){var f=document.getElementById('fromDate').value,t=document.getElementById('toDate').value,emp=document.getElementById('empSelect').value;var out=[];for(var i=0;i<allActs.length;i++){var a=allActs[i];if(!ignoreDate){if(f&&a.d&&a.d<f)continue;if(t&&a.d&&a.d>t)continue}if(emp&&a.name!==emp)continue;out.push(a)}return out}
+function renderAll(ignoreDate){
+ var list=getFiltered(ignoreDate);var by={};for(var i=0;i<list.length;i++){var a=list[i];if(!by[a.name])by[a.name]={pts:0,count:0,last:a.d};by[a.name].pts+=a.pts;by[a.name].count++;if(a.d>by[a.name].last)by[a.name].last=a.d}
+ var arr=[];for(var k in by)arr.push({name:k,pts:by[k].pts,count:by[k].count,last:by[k].last});arr.sort(function(a,b){return b.pts-a.pts});
+ var tot=0;for(var i=0;i<list.length;i++)tot+=list[i].pts;
+ animateNum('k-acts',list.length);animateNum('k-emps',arr.length);animateNum('k-points',tot);document.getElementById('k-top').innerHTML=arr[0]?escapeHtml(arr[0].name)+' ('+arr[0].pts+')':'-';
+ var html='<table><tr><th>#</th><th>الموظف</th><th>عدد النشاطات</th><th>النقاط</th><th>آخر نشاط</th></tr>';for(var i=0;i<arr.length;i++){html+='<tr class="emp-row" onclick="openDetail(\''+escapeHtml(arr[i].name).replace(/'/g,'')+'\')"><td>'+(i+1)+'</td><td><b>'+escapeHtml(arr[i].name)+'</b></td><td>'+arr[i].count+'</td><td><b>'+arr[i].pts+'</b></td><td>'+(arr[i].last||'-')+'</td></tr>'}html+='</table>';
+ document.getElementById('empTable').innerHTML=arr.length?html:'<p style="text-align:center;color:#999">مفيش نشاط في الفترة دي - جرب توسع الفترة أو دوس تحديث من Firebase - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';
+ drawChart(list,arr);
+ let notifs=list.slice(0,3).map(a=>`👨‍💼 ${a.name} - ${a.type} - ${a.detail} - ${a.d}`);
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+function drawChart(list,arr){
+ var canvas=document.getElementById('myChart');var ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);var top=arr.slice(0,4);if(!top.length){ctx.fillStyle='#999';ctx.font='16px Arial';ctx.fillText('مفيش داتا للرسم',20,50);return}
+ var days=[];for(var i=0;i<list.length;i++){if(list[i].d&&days.indexOf(list[i].d)===-1)days.push(list[i].d)}days.sort();days=days.slice(-14);if(!days.length)days=[today];
+ var colors=['#FFD54F','#E53935','#2ECC71','#FF9800'];var maxPts=10;for(var i=0;i<top.length;i++){var cum=0;for(var j=0;j<days.length;j++){var dp=0;for(var k=0;k<list.length;k++){if(list[k].name===top[i].name&&list[k].d===days[j])dp+=list[k].pts}cum+=dp;if(cum>maxPts)maxPts=cum}}
+ var W=canvas.width,H=canvas.height;ctx.strokeStyle='#333';ctx.beginPath();ctx.moveTo(40,10);ctx.lineTo(40,H-30);ctx.lineTo(W-10,H-30);ctx.stroke();
+ for(var i=0;i<top.length;i++){var cum=0;var pts=[];for(var j=0;j<days.length;j++){var dp=0;for(var k=0;k<list.length;k++){if(list[k].name===top[i].name&&list[k].d===days[j])dp+=list[k].pts}cum+=dp;var x=50+(j*(W-70)/Math.max(1,days.length-1));var y=(H-30)-(cum/maxPts)*(H-60);pts.push({x:x,y:y})}ctx.strokeStyle=colors[i%colors.length];ctx.lineWidth=3;ctx.beginPath();for(var j=0;j<pts.length;j++){if(j===0)ctx.moveTo(pts[j].x,pts[j].y);else ctx.lineTo(pts[j].x,pts[j].y)}ctx.stroke();ctx.fillStyle=colors[i%colors.length];for(var j=0;j<pts.length;j++){ctx.beginPath();ctx.arc(pts[j].x,pts[j].y,4,0,7);ctx.fill()}}
+ var leg='';for(var i=0;i<top.length;i++){leg+='<span style="color:'+colors[i%colors.length]+'">● '+escapeHtml(top[i].name)+' - '+top[i].pts+' نقطة</span> &nbsp; '}leg+='<br><small style="color:#999">الأيام: '+days.join(' , ')+'</small>';document.getElementById('chartLegend').innerHTML=leg;
+}
+function openDetail(name){
+ var list=getFiltered(false).filter(function(a){return a.name===name});if(!list.length)list=allActs.filter(function(a){return a.name===name});list.sort(function(a,b){return String(b.d).localeCompare(String(a.d))});var tot=0;for(var i=0;i<list.length;i++)tot+=list[i].pts;
+ document.getElementById('detailCard').style.display='block';document.getElementById('detailTitle').innerHTML='📋 تفاصيل '+escapeHtml(name)+' - '+list.length+' نشاط - '+tot+' نقطة';
+ var html='<table><tr><th>اليوم</th><th>النوع</th><th>التفاصيل</th><th>النقاط</th></tr>';for(var i=0;i<list.length;i++){html+='<tr><td>'+(list[i].d||'-')+'</td><td>'+list[i].type+'</td><td class="r">'+escapeHtml(list[i].detail)+'</td><td><b>'+list[i].pts+'</b></td></tr>'}html+='</table>';document.getElementById('detailBody').innerHTML=html;document.getElementById('detailCard').scrollIntoView({behavior:'smooth'});
+}
+setTimeout(loadLive,500);
+</script>
+</body>
+</html>

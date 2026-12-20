@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trainings V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;min-width:18px;height:18px;padding:0 4px;border-radius:99px;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:24px;display:block}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.two-col{display:grid;grid-template-columns:1fr 1.05fr;gap:14px;margin-bottom:14px;align-items:start}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}
+.hours-box{display:flex;gap:8px}.hours-box button{flex:1;padding:12px;border:2px solid #ddd;background:#fff;border-radius:10px;font-weight:800;cursor:pointer;font-size:14px}.hours-box button.active{background:#D32F2F;color:#fff;border-color:#FF8A80}
+.badge{padding:4px 10px;border-radius:99px;font-size:11px;font-weight:800;background:#2E7D32;color:#fff;display:inline-block}.badge.blue{background:#1565C0;color:#fff}
+.train-card{background:#F8F9FA;border:1px solid #eee;border-radius:12px;padding:12px;margin-bottom:10px;display:flex;gap:10px;align-items:flex-start}.train-card .t-info{flex:1;min-width:0}.train-card .t-info b{font-size:13px;display:block}.train-card .t-info small{font-size:11px;color:#666;display:block;line-height:1.5}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 <span data-i18n="training">Training</span></a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ Contractor Violations</a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchT').value=this.value;renderTrain()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">التدريبات</span> <span style="color:#FF6B00">• Trainings</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">🎓</span><div><b id="k-train">0</b><small data-i18n="total">عدد التدريبات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">👥</span><div><b id="k-att">0</b><small>Total Attendance</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">⏰</span><div><b id="k-hours">0</b><small>Total Training Hours</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold small">📅</span><div><b id="k-month">0</b><small>This Month</small></div></div></div>
+</div>
+
+<div class="two-col">
+<div class="panel"><h2 style="margin:0" data-i18n="newTrain">تسجيل تدريب جديد</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Write name and code & job will load automatically, or write code and name & job will load automatically</p>
+<div class="grid2"><div><label>📅 Date *</label><input type="date" id="t-date"></div><div><label>📚 Training Title *</label><input id="t-title" placeholder="Work at Height - Fire - Scaffolds"></div><div><label>⏰ Time *</label><input type="time" id="t-time"></div><div><label>🆔 Code</label><input id="t-code" placeholder="TR-10245" oninput="autoFromCode()"></div><div><label>👤 Trainee Name *</label><input id="t-name" list="workersList" placeholder="Ahmed Hassan" oninput="autoFromName()"><datalist id="workersList"></datalist></div><div><label>👷 Job - Auto Load</label><input id="t-job" placeholder="Will load automatically" readonly style="background:#FFF8E1"></div><div><label>📍 Training Place *</label><input id="t-place" placeholder="Site - Training Hall"></div><div><label>🏢 Company Name</label><input id="t-company" value="RMED"></div><div><label>🧑‍🏫 Trainer Name *</label><input id="t-trainer" placeholder="Trainer name"></div><div><label>⏱️ Hours Count *</label><div class="hours-box" id="hoursBox"><button type="button" onclick="setHours(1,this)">1 Hour</button><button type="button" onclick="setHours(2,this)">2 Hours</button><button type="button" onclick="setHours(3,this)">3 Hours</button></div></div></div>
+<button class="btn-red" onclick="addTraining()">💾 <span data-i18n="save">Save Training</span></button></div>
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل التدريبات</h2><input id="searchT" placeholder="Search Trainings..." oninput="renderTrain()" style="margin:12px 0"><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;font-size:11px"><span style="background:#F1F3F5;padding:6px 10px;border-radius:99px">Training Title</span><span style="background:#F1F3F5;padding:6px 10px;border-radius:99px">Trainer</span><span style="background:#F1F3F5;padding:6px 10px;border-radius:99px">Attendance</span><span style="background:#F1F3F5;padding:6px 10px;border-radius:99px">Date & Time</span><span style="background:#E8F5E9;padding:6px 10px;border-radius:99px">Status</span></div><div id="trainTable"><p style="text-align:center">⏳ Loading from Firebase...</p></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn2" onclick="exportTrain()" style="flex:1;padding:12px">📥 Export Excel / CSV</button><button class="btn2" onclick="clearTrain()" style="flex:1;padding:12px;background:#D32F2F">🗑️ Clear All</button></div></div>
+</div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',training:'التدريب',notifications:'الإشعارات',title:'التدريبات',total:'عدد التدريبات',newTrain:'تسجيل تدريب جديد',save:'حفظ التدريب',records:'سجل التدريبات'},en:{home:'Home',training:'Training',notifications:'Notifications',title:'Trainings',total:'Trainings Count',newTrain:'Register New Training',save:'Save Training',records:'Trainings Record'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+function getReporter(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u.name}catch(e){}return localStorage.getItem('safetyUser')||''}
+let me=null;try{me=JSON.parse(localStorage.getItem('currentUser')||'null')}catch(e){me=null}
+let DB={workers:[],train:[]};
+function val(id){return document.getElementById(id).value.trim()}
+function setVal(id,v){document.getElementById(id).value=v||''}
+let selHours=0;function setHours(h,btn){selHours=h;document.querySelectorAll('#hoursBox button').forEach(b=>b.classList.remove('active'));btn.classList.add('active')}
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normTrain(raw){
+  return {
+    id: raw.id, _coll: raw._coll||'train',
+    date: normDate(pick(raw,['date','trainingDate','createdAt'])),
+    time: pick(raw,['time'])||'',
+    title: pick(raw,['title','trainingTitle','topic','subject'])||'',
+    place: pick(raw,['place','location','trainingPlace'])||'',
+    name: pick(raw,['name','trainee','traineeName','workerName','employeeName'])||'',
+    code: pick(raw,['code','workerCode','empCode','employeeCode'])||'',
+    job: pick(raw,['job','profession','occupation','trade'])||'',
+    company: pick(raw,['company','companyName','contractor'])||'RMED',
+    hours: Number(pick(raw,['hours','duration','totalHours'])||0)||0,
+    trainer: pick(raw,['trainer','trainerName','reporter','reporterName'])||'',
+    createdAt: raw.createdAt||''
+  };
+}
+function loadLive(){
+ try{
+  let db=firebase.firestore();
+  ['workers','users','employees','inductions','induction'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:d.id,...d.data()}));
+      // دمج العمال من كل الكوليكشنز
+      arr.forEach(w=>{
+        let n=w.name||w.workerName||w.employeeName||'';
+        if(!n) return;
+        let ex=DB.workers.find(x=>x.name===n);
+        if(!ex) DB.workers.push({id:w.id,name:n,code:w.code||w.empCode||w.employeeCode||'',job:w.job||w.profession||'',company:w.company||'RMED'});
+      });
+      refreshWorkersList();renderTrain();
+    }, ()=>{});
+  });
+  ['train','trainings','training'].forEach(coll=>{
+    db.collection(coll).onSnapshot(snap=>{
+      let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normTrain);
+      let merged=[...DB.train].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+      let old=DB.train.length; DB.train=merged;
+      DB.train.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+      if(DB.train.length>old&&old>0)playBeep();
+      document.getElementById('loadStatus').textContent='✅ Live - عدد التدريبات: '+DB.train.length;
+      renderTrain();
+    }, err=>{ console.log('skip',coll,err.message); });
+  });
+ }catch(e){console.log(e)}
+}
+function refreshWorkersList(){let dl=document.getElementById('workersList');dl.innerHTML=DB.workers.map(w=>`<option value="${escapeHtml(w.name)}">`).join('')}
+function autoFromName(){let name=val('t-name');let w=DB.workers.find(x=>x.name===name||(x.name||'').toLowerCase()===name.toLowerCase());if(w){setVal('t-code',w.code);setVal('t-job',w.job||'');setVal('t-company',w.company||'RMED')}}
+function autoFromCode(){let code=val('t-code');let w=DB.workers.find(x=>String(x.code)===String(code));if(w){setVal('t-name',w.name);setVal('t-job',w.job||'');setVal('t-company',w.company||'RMED')}}
+async function addTraining(){
+ if(!val('t-date'))return alert('Select date');if(!val('t-time'))return alert('Select time');if(!val('t-title'))return alert('Write training title');if(!val('t-name'))return alert('Write trainee name');if(!selHours)return alert('Select hours 1 or 2 or 3');
+ let trainer=val('t-trainer')||(me?me.name:'')||getReporter();if(!trainer)return alert('Write trainer name');
+ let rec={date:val('t-date'),trainingDate:val('t-date'),time:val('t-time'),title:val('t-title'),trainingTitle:val('t-title'),place:val('t-place'),location:val('t-place'),name:val('t-name'),trainee:val('t-name'),traineeName:val('t-name'),code:val('t-code'),workerCode:val('t-code'),job:val('t-job'),company:val('t-company')||'RMED',hours:selHours,duration:selHours,trainer:trainer,trainerName:trainer,reporter:trainer,reporterName:trainer,createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('train').add(rec);playBeep()}catch(e){return alert('Save problem: '+e.message)}
+ renderTrain();alert('✅ Saved training - '+rec.name+' - '+rec.hours+' Hours');['t-title','t-place','t-name','t-code','t-job'].forEach(id=>setVal(id,''));setVal('t-company','RMED');selHours=0;document.querySelectorAll('#hoursBox button').forEach(b=>b.classList.remove('active'));
+}
+function renderTrain(){
+ let q=(document.getElementById('searchT').value||'').toLowerCase();
+ let list=DB.train.filter(x=>((x.name||'')+(x.code||'')+(x.title||'')+(x.trainer||'')+(x.job||'')).toLowerCase().includes(q));
+ let totalTrain=DB.train.length,totalAtt=DB.train.length,totalHours=DB.train.reduce((s,x)=>s+(parseInt(x.hours)||0),0);
+ let now=new Date();let thisMonth=DB.train.filter(x=>{let d=new Date(x.date||'');return !isNaN(d)&&d.getFullYear()===now.getFullYear()&&d.getMonth()===now.getMonth()}).length;
+ animateNum('k-train',totalTrain);animateNum('k-att',totalAtt);document.getElementById('k-hours').textContent=totalHours+'h';animateNum('k-month',thisMonth);
+ if(!list.length){document.getElementById('trainTable').innerHTML='<p style="text-align:center;color:#888">No trainings yet - Register first training above - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ let groups={};list.forEach(x=>{let k=x.title+'|'+x.date+'|'+x.trainer;if(!groups[k])groups[k]={title:x.title,date:x.date,time:x.time,trainer:x.trainer,place:x.place,count:0,hours:0,items:[]};groups[k].count++;groups[k].hours+=(parseInt(x.hours)||0);groups[k].items.push(x)});
+ let gArr=Object.values(groups);let icons={'Work at Height':'🪜','Confined Space Entry':'🚪','Hazard Identification':'⚠️','Fire':'🔥','Scaffolds':'🏗️'};
+ document.getElementById('trainTable').innerHTML=gArr.map(g=>{let ic=icons[g.title]||'🎓';return `<div class="train-card"><span class="icon3d gold small">${ic}</span><div class="t-info"><b>${escapeHtml(g.title)}</b><small>Trainer: ${escapeHtml(g.trainer)} • ${g.count} attendees</small><small>${escapeHtml(g.date)} • ${escapeHtml(g.time)} • ${escapeHtml(g.place)} • ${g.hours}h</small></div><div style="text-align:right"><span class="badge">Completed • مكتمل</span><br><button class="btn2" style="margin-top:6px;background:#D32F2F" onclick="delTrainGroup('${escapeHtml(g.title).replace(/'/g,'')}','${escapeHtml(g.date)}')">🗑️</button></div></div>`}).join('')+'<div style="margin-top:10px"><table><tr><th>Date</th><th>Title</th><th>Trainee</th><th>Code</th><th>Hours</th><th>Trainer</th><th>Delete</th></tr>'+list.map(x=>{let realIdx=DB.train.indexOf(x);return `<tr><td>${escapeHtml(x.date)}</td><td>${escapeHtml(x.title)}</td><td>${escapeHtml(x.name)}</td><td>${escapeHtml(x.code||'-')}</td><td>${x.hours}h</td><td>${escapeHtml(x.trainer)}</td><td><button class="btn2" style="background:#D32F2F" onclick="delTrain(${realIdx})">🗑️</button></td></tr>`}).join('')+'</table></div>';
+ let notifs=list.slice(0,3).map(x=>`🎓 تدريب: ${x.title} - ${x.name} - ${x.date} - ${x.hours}h`);
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+async function delTrain(i){if(!confirm('Delete this training?'))return;let rec=DB.train[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'train'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}DB.train.splice(i,1);renderTrain()}
+async function delTrainGroup(title,date){if(!confirm('Delete all trainings for '+title+' on '+date+'?'))return;let toDel=DB.train.filter(x=>x.title===title&&x.date===date);for(let rec of toDel){try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'train'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}}DB.train=DB.train.filter(x=>!(x.title===title&&x.date===date));renderTrain()}
+async function clearTrain(){if(!confirm('Delete all trainings from Firebase?'))return;try{for(let coll of ['train','trainings','training']){let snap=await firebase.firestore().collection(coll).get();for(let d of snap.docs)await firebase.firestore().collection(coll).doc(d.id).delete()}}catch(e){}DB.train=[];renderTrain()}
+function exportTrain(){if(!DB.train.length)return alert('No data');let csv='Date,Time,Training Title,Trainee,Code,Job,Place,Hours,Company,Trainer\n'+DB.train.map(x=>[x.date,x.time,x.title,x.name,x.code,x.job,x.place,x.hours,x.company,x.trainer].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='trainings.csv';a.click()}
+document.getElementById('t-date').value=new Date().toISOString().slice(0,10);document.getElementById('t-time').value=new Date().toTimeString().slice(0,5);if(me&&me.name)document.getElementById('t-trainer').value=me.name;else{let r=getReporter();if(r)document.getElementById('t-trainer').value=r}
+loadLive();
+</script>
+</body>
+</html>

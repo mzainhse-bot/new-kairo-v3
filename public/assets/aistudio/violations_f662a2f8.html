@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Contractor Violations V4 Final - RMED</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',Tahoma,Arial}
+body{margin:0;background:#F6F7F9;color:#111;overflow-x:hidden}
+.hazard{height:10px;background:repeating-linear-gradient(45deg,#FFD700 0 18px,#111 18px 36px)}
+.icon3d{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0;cursor:pointer;transition:.15s;box-shadow:0 6px 0 rgba(0,0,0,.2),0 10px 18px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.15);background:linear-gradient(145deg,#fff,#e8e8e8)}
+.icon3d:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.2)}
+.icon3d.small{width:48px;height:48px;border-radius:14px;font-size:24px}.icon3d.mini{width:38px;height:38px;border-radius:11px;font-size:20px;box-shadow:0 4px 0 rgba(0,0,0,.2)}
+.icon3d.blue{background:linear-gradient(145deg,#64B5F6,#1565C0);color:#fff}.icon3d.green{background:linear-gradient(145deg,#81C784,#2E7D32);color:#fff}.icon3d.red{background:linear-gradient(145deg,#E57373,#B71C1C);color:#fff}.icon3d.orange{background:linear-gradient(145deg,#FFB74D,#EF6C00);color:#fff}.icon3d.purple{background:linear-gradient(145deg,#BA68C8,#6A1B9A);color:#fff}.icon3d.gold{background:linear-gradient(145deg,#FFD54F,#FF8F00)}.icon3d.teal{background:linear-gradient(145deg,#4DB6AC,#00695C);color:#fff}
+.icon3d.shake{animation:shake .5s infinite}@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg) scale(1.05)}75%{transform:rotate(8deg) scale(1.05)}}
+.sidebar{position:fixed;top:10px;right:0;width:280px;height:calc(100vh - 10px);background:#0F2A4D;color:#fff;padding:16px 14px;z-index:100;overflow-y:auto;display:flex;flex-direction:column}
+html[dir="ltr"] .sidebar{right:auto;left:0}
+.logo-box{text-align:center;padding:6px 0 14px;border-bottom:1px solid rgba(255,255,255,.12)}.logo-box b{font-size:32px;letter-spacing:3px}.logo-box small{color:#FFB380;font-size:10px}.logo-box em{color:#8AA0B8;font-size:9px;font-style:normal}
+.nav-group{margin:12px 0 4px}.nav-head{font-size:11px;font-weight:900;color:#FFB380;padding:0 10px;margin-bottom:6px}
+.sidebar a{display:flex;gap:12px;color:#CBD5E1;text-decoration:none;padding:11px 12px;border-radius:12px;font-size:13px;font-weight:600}.sidebar a:hover{background:rgba(255,255,255,.08);color:#fff}.sidebar a.active{background:#FF6B00;color:#fff;font-weight:900}
+.user-card{margin-top:auto;background:rgba(255,255,255,.08);border-radius:14px;padding:10px;display:flex;gap:10px;align-items:center}.user-card img{width:44px;height:44px;border-radius:50%;border:2px solid #FF6B00}
+.logout{margin-top:10px;background:rgba(211,47,47,.25);border:1px solid #FF5252;color:#FFCDD2;text-align:center;padding:11px;border-radius:12px;font-weight:800;text-decoration:none;display:block}
+.main{margin-right:280px}html[dir="ltr"] .main{margin-right:0;margin-left:280px}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid #eee;position:sticky;top:0;z-index:90}
+.menu-btn{background:#FF6B00;border:none;width:38px;height:38px;border-radius:10px;font-size:18px;color:#fff;cursor:pointer}
+.search{flex:1;max-width:380px;display:flex;gap:8px;background:#F1F3F5;border-radius:99px;padding:9px 14px}.search input{border:none;outline:none;background:transparent;width:100%}
+.icon-btn{width:38px;height:38px;border-radius:10px;background:#F1F3F5;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;cursor:pointer}
+.badge-n{position:absolute;top:-6px;left:-6px;background:#E53935;color:#fff;font-size:10px;min-width:18px;height:18px;padding:0 4px;border-radius:99px;display:flex;align-items:center;justify-content:center;font-weight:900}
+.pill{border:1px solid #ddd;background:#fff;padding:8px 16px;border-radius:99px;font-weight:700;cursor:pointer}.pill.active{background:#111;color:#fff}
+.btn-orange{background:#FF6B00;color:#fff;border:none;padding:12px 18px;border-radius:12px;font-weight:900;cursor:pointer}.btn-red{background:linear-gradient(135deg,#FF5252,#B71C1C);color:#fff;border:none;padding:14px;border-radius:13px;font-weight:900;width:100%;cursor:pointer;margin-top:14px}.btn-ghost{background:#fff;border:1px solid #ddd;padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:700}.btn2{background:#1A2F52;color:#fff;border:1px solid #ddd;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #eee;border-radius:18px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,.04)}.kpi-top{display:flex;gap:12px;align-items:center}.kpi b{font-size:18px;display:block;line-height:1.2}.kpi small{color:#666;font-size:12px}
+.panel{background:#fff;border:1px solid #eee;border-radius:18px;padding:18px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;font-weight:800;margin:10px 0 5px}input,select,textarea{width:100%;padding:11px;border:1.5px solid #ddd;border-radius:12px;outline:none}input:focus{border-color:#FF6B00}textarea{min-height:70px;resize:vertical}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}table th{background:#0F2A4D;color:#fff;padding:9px}table td{padding:9px;border-bottom:1px solid #eee;text-align:center}
+.role-bar{background:#FFF8E1;border:1.5px solid #FF6B00;border-radius:14px;padding:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.img-preview{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.img-preview img{width:80px;height:80px;object-fit:cover;border-radius:10px;border:2px solid #FF6B00}
+.print-head{display:none}.notif-panel{position:fixed;top:70px;left:20px;width:360px;max-width:90vw;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:200;display:none;padding:14px}.notif-panel.show{display:block}
+@media print{body{background:#fff}.sidebar,.topbar,.no-print{display:none!important}.main{margin:0}.print-head{display:block;text-align:center;border-bottom:2px solid #0F2A4D;padding-bottom:10px;margin-bottom:12px}}
+@media(max-width:900px){.sidebar{display:none}.main{margin:0}.kpi-row{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.search{display:none}}
+</style>
+</head>
+<body>
+<div class="hazard"></div>
+
+<!-- ===== SIDEBAR - جوه الصفحة ===== -->
+<aside class="sidebar" id="sidebar">
+  <div class="logo-box"><b>RMED</b><br><small>HSE MANAGEMENT SYSTEM</small><br><em>Safety Today ... A Better Tomorrow</em></div>
+  <div class="nav-group"><div class="nav-head">📊 MAIN</div><a href="index.html">🏠 <span data-i18n="home">Home</span></a><a href="dashboard.html">📊 Dashboard</a><a href="supervisor-dashboard.html">👨‍💼 Supervisor Dashboard</a><a href="stats.html">📈 Reports</a></div>
+  <div class="nav-group"><div class="nav-head">👷 WORKERS & TRAINING</div><a href="users.html">👥 Users / Employees</a><a href="daily-count.html">🔢 Daily Count</a><a href="induction.html">📋 Induction</a><a href="train.html">🎓 Training</a><a href="weekly.html">📅 Weekly Meeting</a><a href="minutes.html">📝 Minutes of Meeting</a><a href="employee-file.html">📁 Employee Files</a><a href="employee-evaluation.html">🏆 Employee Evaluation</a></div>
+  <div class="nav-group"><div class="nav-head">🛡️ SAFETY & INSPECTIONS</div><a href="accidents.html">🚑 Accidents</a><a href="near-miss.html">⚡ Near Miss</a><a href="ncr.html">📄 NCR</a><a href="safety-observations.html">👁️ Safety Observations</a><a href="permits.html">📄 Permit to Work</a><a href="scaffolds.html">🪜 Scaffolds</a><a href="first-aid.html">🩹 First Aid</a><a href="power-tools-inspection.html">🔧 Power Tools</a><a href="heavy-equipment.html">🚜 Heavy Equipment</a><a href="lifting-equipment.html">🏗️ Lifting Equipment</a><a href="lifting-accessories.html">🪝 Lifting Accessories</a><a href="safety-harness.html">🦺 Safety Harness</a><a href="vehicles.html">🚐 Vehicles</a><a href="electric-panels.html">⚡ Electric Panels</a><a href="fire-extinguishers.html">🧯 Fire Extinguishers</a><a href="store-inspection.html">🏬 Store Inspection</a></div>
+  <div class="nav-group" id="storeClinicGroup"><div class="nav-head">🏬 STORE & CLINIC</div><a href="store-stock.html">🏬 Store Stock • أرصدة المخازن</a><a href="clinic.html">💊 Clinic • العيادة والأدوية</a></div>
+  <div class="nav-group"><div class="nav-head">⚠️ VIOLATIONS</div><a href="violations.html">⚠️ <span data-i18n="violations">Contractor Violations</span></a><a href="employee-violations.html">🚨 Employee Violations</a></div>
+  <div class="nav-group"><div class="nav-head">⚙️ SETTINGS & EVAL</div><a href="contractor-eval.html">🏗️ Contractor Eval</a><a href="login.html">🔑 Login</a><a href="register.html">📝 Register</a></div>
+  <div class="user-card"><img id="sideImg" src="https://cdn-icons-png.flaticon.com/512/3135/3135715.png"><div><b id="sideName">Mohamed Zain</b><small id="sideRole">HSE Manager • ● Online</small></div></div>
+  <a href="#" class="logout" onclick="logoutShared();return false;">↩ Logout</a>
+</aside>
+<script>
+(function(){
+  let current = location.pathname.split('/').pop() || 'index.html';
+  document.querySelectorAll('#sidebar a').forEach(a => { if(a.getAttribute('href') === current) a.classList.add('active'); });
+  let me = null; try{ me = JSON.parse(localStorage.getItem('currentUser') || localStorage.getItem('safetyUser') || '{}'); }catch(e){}
+  let map = {'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+  let role = map[String(me?.role || '').trim().toLowerCase()] || map[String(me?.role || '').trim()] || 'Visitor';
+  if(!(role === 'Manager' || role === 'Supervisor')){ let g = document.getElementById('storeClinicGroup'); if(g) g.style.display = 'none'; }
+  if(me?.name){ let n = document.getElementById('sideName'); if(n) n.textContent = me.name; let r = document.getElementById('sideRole'); if(r) r.textContent = role + ' • ● Online'; let img = document.getElementById('sideImg'); if(img && (me.img || me.photo)) img.src = me.img || me.photo; }
+})();
+function logoutShared(){ localStorage.removeItem('currentUser'); localStorage.removeItem('safetyUser'); location.href = 'login.html'; }
+</script>
+<!-- ===== END SIDEBAR ===== -->
+
+<div class="main">
+<div class="topbar">
+<button class="menu-btn" onclick="document.getElementById('sidebar').style.display=document.getElementById('sidebar').style.display==='none'?'flex':'none'">☰</button>
+<div class="search">🔍 <input id="topSearch" placeholder="Search..." oninput="document.getElementById('searchV').value=this.value;renderViolations()"></div>
+<div style="margin-inline-start:auto;display:flex;gap:8px;align-items:center">
+<button class="icon-btn" id="soundBtn" onclick="toggleSound()">🔊</button>
+<button class="icon-btn" onclick="toggleNotif()">🔔<span class="badge-n" id="notifCount" style="display:none">0</span></button>
+<button class="pill" id="btnAr" onclick="setLang('ar')">عربي</button>
+<button class="pill" id="btnEn" onclick="setLang('en')">EN</button>
+</div>
+</div>
+<div id="notifPanel" class="notif-panel"><b data-i18n="notifications">الإشعارات</b><div id="notifList" style="margin-top:10px"></div></div>
+
+<div style="padding:16px 20px">
+<div class="print-head"><h1 style="margin:0">⚠️ Contractor Violations Report - RMED</h1><p id="printPeriod" style="color:#555;margin:4px 0"></p><p id="printDate" style="color:#555;margin:0"></p></div>
+<h1 style="margin:0;font-size:26px"><span data-i18n="title">مخالفات المقاولين</span> <span style="color:#FF6B00">• Violations</span></h1>
+<p style="color:#666;font-size:13px">Live • V4 Final • الداتا القديمة بتتقرا عادي</p>
+<p id="loadStatus" style="font-size:12px;color:#888;margin:0">⏳ Loading...</p>
+<div class="role-bar no-print"><span style="font-weight:800;color:#FF6B00">🔐 You are logged in as:</span><span id="roleMsg" style="font-size:13px;font-weight:800;color:#D32F2F">Loading...</span></div>
+
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d red" id="countIcon">⚠️</span><div><b id="k-count">0</b><small data-i18n="total">عدد المخالفات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d gold">💰</span><div><b id="k-total">0 EGP</b><small>إجمالي المبالغ المخصومة</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d orange small">🏢</span><div><b id="k-max-comp" style="font-size:14px">-</b><small>أعلى شركة في الخصومات</small></div></div></div>
+</div>
+<div class="kpi-row">
+<div class="kpi"><div class="kpi-top"><span class="icon3d green small">✅</span><div><b id="k-min-comp" style="font-size:14px">-</b><small>أقل شركة في الخصومات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d red small">📅</span><div><b id="k-max-month" style="font-size:14px">-</b><small>أعلى شهر في الخصومات</small></div></div></div>
+<div class="kpi"><div class="kpi-top"><span class="icon3d blue small">📅</span><div><b id="k-min-month" style="font-size:14px">-</b><small>أقل شهر في الخصومات</small></div></div></div>
+</div>
+
+<div class="panel" id="addCard"><h2 style="margin:0" data-i18n="newViolation">تسجيل مخالفة جديدة</h2><p style="color:#666;font-size:13px;margin:4px 0 0">Supervisor and Manager only • المشرف والمدير فقط</p>
+<div class="grid2"><div><label>📅 Date *</label><input type="date" id="v-date"></div><div><label>⏰ Time *</label><input type="time" id="v-time"></div><div><label>🏢 Company Name *</label><input id="v-company" list="compList" placeholder="Subcontractor company name"><datalist id="compList"></datalist></div><div><label>💰 Total Deduction - EGP *</label><input type="number" id="v-deduct" placeholder="0"></div><div style="grid-column:1/-1"><label>📝 Violation Description *</label><textarea id="v-desc" placeholder="Write violation description in detail..."></textarea></div><div style="grid-column:1/-1"><label>🔧 Other Action - Optional</label><textarea id="v-action" placeholder="Stop Work - Warning - Worker Exclusion..."></textarea></div><div style="grid-column:1/-1"><label>📧 Notification Emails - Separate by comma</label><input id="v-emails" placeholder="manager@rmed.com, safety@rmed.com"></div><div style="grid-column:1/-1"><label>📸 Violation Photos</label><input type="file" accept="image/*" multiple onchange="previewPhotos(this)"><div class="img-preview" id="photoPreview"></div></div></div>
+<button class="btn-red" onclick="addViolation()">💾 <span data-i18n="save">Save Violation</span></button></div>
+
+<div class="panel no-print"><h3 style="margin:0 0 10px">📥 Export • تصدير PDF / Excel - اختر الفترة</h3><div class="grid2"><div><label>From Date</label><input type="date" id="exp-from"></div><div><label>To Date</label><input type="date" id="exp-to"></div><div><label>Specific Company - Optional</label><select id="exp-company"><option value="">All Companies</option></select></div><div style="display:flex;gap:8px;align-items:end"><button class="btn2" onclick="exportPDF()" style="flex:1;padding:12px;background:#D32F2F">📄 Export PDF</button><button class="btn2" onclick="exportExcel()" style="flex:1;padding:12px;background:#FF6B00">📥 Export Excel</button></div></div></div>
+
+<div class="panel"><h2 style="margin:0" data-i18n="records">سجل المخالفات</h2><input id="searchV" placeholder="Search by company or description..." oninput="renderViolations()" class="no-print" style="margin-top:12px"><div id="violationsTable"></div></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const I18N={ar:{home:'الرئيسية',violations:'مخالفات المقاولين',notifications:'الإشعارات',title:'مخالفات المقاولين',total:'عدد المخالفات',newViolation:'تسجيل مخالفة جديدة',save:'حفظ المخالفة',records:'سجل المخالفات'},en:{home:'Home',violations:'Contractor Violations',notifications:'Notifications',title:'Contractor Violations',total:'Total Violations',newViolation:'Register New Violation',save:'Save Violation',records:'Violations Record'}};
+function setLang(l){localStorage.setItem('lang',l);document.documentElement.lang=l;document.documentElement.dir=l==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(el=>{let k=el.dataset.i18n;if(I18N[l][k])el.textContent=I18N[l][k]});document.getElementById('btnAr').classList.toggle('active',l==='ar');document.getElementById('btnEn').classList.toggle('active',l==='en')}
+setLang(localStorage.getItem('lang')||'ar');
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+let soundOn=localStorage.getItem('rmed_sound')!=='off';
+function toggleSound(){soundOn=!soundOn;localStorage.setItem('rmed_sound',soundOn?'on':'off');document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇'}
+document.getElementById('soundBtn').textContent=soundOn?'🔊':'🔇';
+function playBeep(){if(!soundOn) return; try{let ctx=new (window.AudioContext||window.webkitAudioContext)();let o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=0.12;o.start();o.stop(ctx.currentTime+0.15)}catch(e){}}
+function toggleNotif(){document.getElementById('notifPanel').classList.toggle('show')}
+function animateNum(id,val){let el=document.getElementById(id);let cur=0,step=Math.max(1,Math.round(val/20));let t=setInterval(()=>{cur+=step;if(cur>=val){cur=val;clearInterval(t)}el.textContent=cur},20)}
+const ROLE_MAP={'manager':'Manager','admin':'Manager','supervisor':'Supervisor','employee':'Employee','visitor':'Visitor','مدير':'Manager','مشرف':'Supervisor','موظف':'Employee','زائر':'Visitor'};
+function getMe(){try{let u=JSON.parse(localStorage.getItem('currentUser')||localStorage.getItem('safetyUser')||'{}');if(typeof u==='object'&&u.name)return u}catch(e){}return null}
+let violations=[];let MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+function val(id){return document.getElementById(id).value.trim()}
+let _me=getMe();let currentRole=ROLE_MAP[String(_me?(_me.role||''):'' ).trim().toLowerCase()]||ROLE_MAP[String(_me?(_me.role||''):'' ).trim()]||'Visitor';
+function canEdit(){return currentRole==='Supervisor'||currentRole==='Manager'}
+function applyRole(){document.getElementById('roleMsg').innerText=_me?('✅ You are '+(currentRole)+' - '+(_me.name)+' - '+(canEdit()?'You can add violations':'Read Only')):'👁️ Not logged in - Read Only';document.getElementById('roleMsg').style.color=canEdit()?'#2E7D32':'#D32F2F';document.getElementById('addCard').style.opacity=canEdit()?'1':'0.5';document.getElementById('addCard').style.pointerEvents=canEdit()?'auto':'none'}
+let tempPhotos=[];function previewPhotos(inp){tempPhotos=[];let preview=document.getElementById('photoPreview');preview.innerHTML='';[...inp.files].forEach(f=>{let r=new FileReader();r.onload=e=>{tempPhotos.push(e.target.result);let img=document.createElement('img');img.src=e.target.result;preview.appendChild(img)};r.readAsDataURL(f)})}
+function pick(o,keys){ for(let k of keys){ if(o[k]!==undefined && o[k]!==null && o[k]!=='') return o[k]; } return ''; }
+function normDate(v){
+  if(!v) return '';
+  if(v.toDate){ try{ return v.toDate().toISOString().slice(0,10); }catch(e){} }
+  let s=String(v).trim(); if(s.length>10) s=s.slice(0,10); s=s.replace(/\//g,'-');
+  let p=s.split('-'); if(p.length===3 && p[0].length===2) s=p[2]+'-'+p[1]+'-'+p[0];
+  return s;
+}
+function normV(raw){
+  return {
+    id: raw.id, _coll: raw._coll||'violations',
+    date: normDate(pick(raw,['date','violationDate','createdAt'])),
+    time: pick(raw,['time'])||'',
+    company: pick(raw,['company','companyName','contractor'])||'',
+    desc: pick(raw,['desc','description','violation','details'])||'',
+    deduct: Number(pick(raw,['deduct','amount','fine','value','deduction'])||0)||0,
+    action: pick(raw,['action','otherAction'])||'',
+    emails: pick(raw,['emails','email'])||'',
+    photos: raw.photos||raw.images||[],
+    by: pick(raw,['by','reporter','reporterName'])||'',
+    createdAt: raw.createdAt||''
+  };
+}
+function loadLive(){
+  try{
+    let db=firebase.firestore();
+    ['violations','contractorViolations','contractor-violations','contractor_violations'].forEach(coll=>{
+      db.collection(coll).onSnapshot(snap=>{
+        let arr=snap.docs.map(d=>({id:coll+':'+d.id,_coll:coll,...d.data()})).map(normV);
+        let merged=[...violations].filter(x=>x._coll!==coll); merged=[...merged,...arr];
+        let old=violations.length; violations=merged;
+        violations.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+        if(violations.length>old&&old>0)playBeep();
+        document.getElementById('loadStatus').textContent='✅ Live - عدد المخالفات: '+violations.length;
+        renderViolations();
+      }, err=>{ console.log('skip',coll,err.message); });
+    });
+  }catch(e){console.log(e)}
+}
+async function addViolation(){
+ if(!canEdit())return alert('❌ Adding is for Supervisor and Manager only');if(!val('v-date'))return alert('Select date');if(!val('v-time'))return alert('Select time');if(!val('v-company'))return alert('Write company name');if(!val('v-desc'))return alert('Write violation description');if(!val('v-deduct'))return alert('Write total deduction');
+ let _m=getMe();let rec={date:val('v-date'),time:val('v-time'),company:val('v-company'),companyName:val('v-company'),desc:val('v-desc'),description:val('v-desc'),deduct:parseFloat(val('v-deduct'))||0,amount:parseFloat(val('v-deduct'))||0,fine:parseFloat(val('v-deduct'))||0,action:val('v-action'),emails:val('v-emails'),photos:[...tempPhotos],images:[...tempPhotos],by:currentRole,reporter:_m?_m.name:'',reporterName:_m?_m.name:'',createdAt:new Date().toISOString()};
+ try{await firebase.firestore().collection('violations').add(rec);playBeep()}catch(e){return alert('Save problem: '+e.message)}
+ renderViolations();alert('✅ Saved - '+rec.company+' - '+rec.deduct+' EGP');sendEmail(rec);['v-company','v-desc','v-deduct','v-action'].forEach(id=>document.getElementById(id).value='');document.getElementById('photoPreview').innerHTML='';tempPhotos=[];
+}
+function sendEmail(rec){let emails=rec.emails||'';if(!emails)return;let subject='⚠️ Safety Violation - '+rec.company+' - '+rec.date;let body='Safety Violation Issued\n\nDate: '+rec.date+'\nTime: '+rec.time+'\nCompany: '+rec.company+'\nDescription: '+rec.desc+'\nTotal Deduction: '+rec.deduct+' EGP\nOther Action: '+(rec.action||'-');window.location.href='mailto:'+encodeURIComponent(emails)+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body)}
+function getFiltered(){let from=document.getElementById('exp-from').value;let to=document.getElementById('exp-to').value;let comp=document.getElementById('exp-company').value;return violations.filter(x=>{let okFrom=!from||x.date>=from;let okTo=!to||x.date<=to;let okComp=!comp||x.company===comp;return okFrom&&okTo&&okComp})}
+function renderViolations(){
+ let q=(document.getElementById('searchV').value||'').toLowerCase();let list=violations.filter(x=>((x.company||'')+(x.desc||'')).toLowerCase().includes(q));
+ let total=violations.reduce((s,x)=>s+(x.deduct||0),0);
+ animateNum('k-count',violations.length);document.getElementById('k-total').textContent=total.toLocaleString()+' EGP';document.getElementById('countIcon').classList.toggle('shake',violations.length>0);
+ let byComp={};violations.forEach(x=>{let c=x.company||'Not Specified';if(!byComp[c])byComp[c]=0;byComp[c]+=(x.deduct||0)});let comps=Object.keys(byComp);
+ if(comps.length){let maxC=[...comps].sort((a,b)=>byComp[b]-byComp[a])[0];let minC=[...comps].sort((a,b)=>byComp[a]-byComp[b])[0];document.getElementById('k-max-comp').innerText=maxC+' ('+byComp[maxC].toLocaleString()+' EGP)';document.getElementById('k-min-comp').innerText=minC+' ('+byComp[minC].toLocaleString()+' EGP)'}else{document.getElementById('k-max-comp').innerText='-';document.getElementById('k-min-comp').innerText='-'}
+ let byMonth={};violations.forEach(x=>{let m=String(x.date||'').slice(0,7);if(!m)return;if(!byMonth[m])byMonth[m]=0;byMonth[m]+=(x.deduct||0)});let months=Object.keys(byMonth);
+ if(months.length){let maxM=[...months].sort((a,b)=>byMonth[b]-byMonth[a])[0];let minM=[...months].sort((a,b)=>byMonth[a]-byMonth[b])[0];let fmt=m=>{let p=m.split('-');return MONTHS[parseInt(p[1])-1]+' '+p[0]};document.getElementById('k-max-month').innerText=fmt(maxM)+' ('+byMonth[maxM].toLocaleString()+' EGP)';document.getElementById('k-min-month').innerText=fmt(minM)+' ('+byMonth[minM].toLocaleString()+' EGP)'}else{document.getElementById('k-max-month').innerText='-';document.getElementById('k-min-month').innerText='-'}
+ document.getElementById('compList').innerHTML=comps.map(c=>`<option value="${escapeHtml(c)}">`).join('');document.getElementById('exp-company').innerHTML='<option value="">All Companies</option>'+comps.map(c=>`<option>${escapeHtml(c)}</option>`).join('');
+ if(!list.length){document.getElementById('violationsTable').innerHTML='<p style="text-align:center;color:#888">No violations yet - لو عندك داتا قديمة هتظهر هنا أوتوماتيك</p>';return}
+ let can=canEdit();
+ document.getElementById('violationsTable').innerHTML='<table><tr><th>Date</th><th>Company</th><th>Description</th><th>Deduction</th><th>Other Action</th><th>Photos</th><th>Actions</th></tr>'+list.map(x=>{let idx=violations.indexOf(x);let imgs=(x.photos||[]).slice(0,3).map(p=>`<img src="${p}" style="width:50px;height:50px;object-fit:cover;border-radius:8px;cursor:pointer" onclick="window.open('${p}')">`).join(' ')+(x.photos&&x.photos.length>3?' +'+(x.photos.length-3):'');return `<tr><td>${escapeHtml(x.date)}<br>${escapeHtml(x.time)}</td><td><b>${escapeHtml(x.company)}</b></td><td style="text-align:left;max-width:220px">${escapeHtml(x.desc)}</td><td><b style="color:#D32F2F">${((x.deduct||0).toLocaleString())} EGP</b></td><td>${escapeHtml(x.action||'-')}</td><td>${imgs||'-'}</td><td><button class="btn2" onclick="exportOne(${idx})">📄 PDF</button> <button class="btn2" onclick="resendEmail(${idx})">📧 Mail</button>${can?` <button class="btn2" style="background:#D32F2F" onclick="delViolation(${idx})">🗑️</button>`:''}</td></tr>`}).join('')+'</table>';
+ let notifs=list.slice(0,3).map(x=>`⚠️ مخالفة: ${x.company} - ${x.desc} - ${x.deduct} EGP - ${x.date}`);
+ document.getElementById('notifCount').textContent=notifs.length;document.getElementById('notifCount').style.display=notifs.length?'flex':'none';
+ document.getElementById('notifList').innerHTML=notifs.map(n=>`<div style="padding:10px;border-bottom:1px solid #eee">${escapeHtml(n)}</div>`).join('')||'لا توجد إشعارات';
+}
+function exportOne(idx){let x=violations[idx];let w=window.open('','_blank');w.document.write('<html><head><title>Violation - '+escapeHtml(x.company)+'</title><style>body{font-family:Arial;padding:20px}table{width:100%;border-collapse:collapse}td{border:1px solid #ccc;padding:10px}img{width:180px;height:130px;object-fit:cover;margin:5px;border-radius:8px}</style></head><body><h2 style="text-align:center;color:#D32F2F">⚠️ Safety Violation Report - RMED</h2><table><tr><td><b>Date</b></td><td>'+escapeHtml(x.date)+'</td></tr><tr><td><b>Time</b></td><td>'+escapeHtml(x.time)+'</td></tr><tr><td><b>Company</b></td><td>'+escapeHtml(x.company)+'</td></tr><tr><td><b>Description</b></td><td>'+escapeHtml(x.desc)+'</td></tr><tr><td><b>Total Deduction</b></td><td>'+(x.deduct||0)+' EGP</td></tr><tr><td><b>Other Action</b></td><td>'+escapeHtml(x.action||'-')+'</td></tr></table><h3>Photos</h3>'+((x.photos||[]).map(p=>'<img src="'+p+'">').join(''))+'<p style="text-align:center;margin-top:20px">Safety Officer: .................... &nbsp; Manager: ....................</p><script>window.print()<\/script></body></html>')}
+function resendEmail(idx){sendEmail(violations[idx])}
+async function delViolation(i){if(!canEdit())return alert('Read Only');if(!confirm('Delete this violation?'))return;let rec=violations[i];try{let realId=String(rec.id).includes(':')?String(rec.id).split(':').slice(1).join(':'):rec.id; let coll=rec._coll||'violations'; await firebase.firestore().collection(coll).doc(realId).delete()}catch(e){}violations.splice(i,1);renderViolations()}
+function exportPDF(){let list=getFiltered();if(!list.length)return alert('No violations in this period');let total=list.reduce((s,x)=>s+(x.deduct||0),0);document.getElementById('printPeriod').innerText='From: '+(document.getElementById('exp-from').value||'All')+' To: '+(document.getElementById('exp-to').value||'All')+' | Company: '+(document.getElementById('exp-company').value||'All')+' | Count: '+list.length+' | Total: '+total.toLocaleString()+' EGP';document.getElementById('printDate').innerText='Export Date: '+new Date().toLocaleDateString('en-US');document.title='Violations Report - RMED';window.print()}
+function exportExcel(){let list=getFiltered();if(!list.length)return alert('No violations in this period');let csv='Date,Time,Company,Description,Total Deduction,Other Action,By\n'+list.map(x=>[x.date,x.time,x.company,'"'+String(x.desc||'').replace(/"/g,'""')+'"',(x.deduct||0),'"'+String(x.action||'').replace(/"/g,'""')+'"',x.by].join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='violations.csv';a.click()}
+document.getElementById('v-date').value=new Date().toISOString().slice(0,10);document.getElementById('v-time').value=new Date().toTimeString().slice(0,5);applyRole();loadLive();
+</script>
+</body>
+</html>
