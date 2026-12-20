@@ -1628,3 +1628,162 @@ export async function fetchLegacyAnalyticsCounts(
   saveCachedLegacyAnalyticsSnapshot(finalSnapshot);
   return finalSnapshot;
 }
+
+// =============================================================================
+// Migration Source Reader (Strictly READ-ONLY from rmed-c2cbd/(default))
+// Strips ALL password/secret/token keys recursively BEFORE returning documents
+// so plaintext credentials never leave legacyFirebase.ts.
+// =============================================================================
+
+const MIGRATION_FORBIDDEN_KEY_PATTERN = /^(pass|password|pwd|passWord|userPass|secret|token|apiKey|privateKey)$|password|passwd|secret/i;
+
+function isMigrationPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function stripSecretsDeepValue(
+  value: unknown,
+  counter: { stripped: number },
+  depth: number,
+): unknown {
+  if (depth >= 8) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSecretsDeepValue(item, counter, depth + 1));
+  }
+  if (isMigrationPlainObject(value)) {
+    return stripSecretsDeepObject(value, counter, depth + 1);
+  }
+  return value;
+}
+
+function stripSecretsDeepObject(
+  raw: Record<string, unknown>,
+  counter: { stripped: number },
+  depth: number,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_CREDENTIAL_KEYS.has(k) || MIGRATION_FORBIDDEN_KEY_PATTERN.test(k)) {
+      if (v !== undefined && v !== null && String(v) !== '') {
+        counter.stripped += 1;
+      }
+      continue;
+    }
+    out[k] = stripSecretsDeepValue(v, counter, depth);
+  }
+  return out;
+}
+
+/**
+ * Removes ALL forbidden credential/password/secret keys recursively (omits the keys
+ * completely — never writes even placeholder password keys to V3 Firestore!).
+ */
+export function stripForbiddenSecretsForMigration(
+  raw: Record<string, unknown>,
+): { cleaned: Record<string, unknown>; strippedCount: number } {
+  const counter = { stripped: 0 };
+  const cleaned = stripSecretsDeepObject(raw, counter, 0);
+  return { cleaned, strippedCount: counter.stripped };
+}
+
+export interface LegacyMigrationChunkDoc {
+  docId: string;
+  cleanedData: Record<string, unknown>;
+  strippedSecretCount: number;
+}
+
+export interface LegacyMigrationChunkResult {
+  collection: string;
+  status: CollectionLoadStatus;
+  docs: LegacyMigrationChunkDoc[];
+  hasMore: boolean;
+  lastCursor: QueryDocumentSnapshot | null;
+  errorMessage?: string;
+}
+
+/**
+ * Cursor-paginated strictly read-only chunk reader for copying historical collections
+ * from rmed-c2cbd/(default) to the new V3 database. Stops immediately on RESOURCE_EXHAUSTED.
+ */
+export async function readLegacyCollectionChunkForMigration(
+  collectionName: string,
+  pageSize = 50,
+  cursor?: QueryDocumentSnapshot | null,
+): Promise<LegacyMigrationChunkResult> {
+  if (isQuotaCircuitOpen()) {
+    return {
+      collection: collectionName,
+      status: 'QUOTA_EXCEEDED',
+      docs: [],
+      hasMore: false,
+      lastCursor: null,
+      errorMessage: 'تم إيقاف القراءة من rmed-c2cbd فوراً لحماية الحصة (RESOURCE_EXHAUSTED).',
+    };
+  }
+  const db = await getLegacyReadOnlyDb();
+  if (!db) {
+    return {
+      collection: collectionName,
+      status: 'CONNECTION_ERROR',
+      docs: [],
+      hasMore: false,
+      lastCursor: null,
+      errorMessage: 'تعذّر تهيئة اتصال القراءة بالمشروع القديم rmed-c2cbd.',
+    };
+  }
+
+  const safeSize = Math.max(1, Math.min(100, pageSize));
+  try {
+    const constraints = cursor
+      ? [orderBy(documentId()), startAfter(cursor), limit(safeSize + 1)]
+      : [orderBy(documentId()), limit(safeSize + 1)];
+    const snap = await getDocs(query(collection(db, collectionName), ...constraints));
+    recordNetworkQuery(Math.max(1, snap.docs.length));
+
+    if (snap.docs.length === 0) {
+      return {
+        collection: collectionName,
+        status: 'EMPTY_COLLECTION',
+        docs: [],
+        hasMore: false,
+        lastCursor: null,
+      };
+    }
+
+    const hasMore = snap.docs.length > safeSize;
+    const sliced = snap.docs.slice(0, safeSize);
+    const docs: LegacyMigrationChunkDoc[] = sliced.map((d) => {
+      const raw = d.data() as Record<string, unknown>;
+      const { cleaned, strippedCount } = stripForbiddenSecretsForMigration(raw);
+      return {
+        docId: d.id,
+        cleanedData: cleaned,
+        strippedSecretCount: strippedCount,
+      };
+    });
+
+    return {
+      collection: collectionName,
+      status: 'LOADED',
+      docs,
+      hasMore,
+      lastCursor: sliced.length ? sliced[sliced.length - 1] : null,
+    };
+  } catch (err) {
+    if (isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    }
+    const classified = classifyFirestoreError(err);
+    return {
+      collection: collectionName,
+      status: classified.status,
+      docs: [],
+      hasMore: false,
+      lastCursor: null,
+      errorMessage: classified.message,
+    };
+  }
+}
+

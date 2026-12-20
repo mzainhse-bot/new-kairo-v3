@@ -80,6 +80,7 @@ import { OverviewReportsView } from './OverviewReportsView';
 import { LegacyConnectionBanner } from './LegacyConnectionBanner';
 import { LegacyExplorerView } from './LegacyExplorerView';
 import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
+import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -155,6 +156,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'contractor_eval', label: 'تقييم المقاولين', icon: ClipboardCheck },
       { id: 'legacy_analytics', label: 'الإحصائيات التاريخية (COUNT)', icon: BarChart3 },
       { id: 'legacy_explorer', label: 'مستكشف البيانات التاريخية', icon: Database },
+      { id: 'legacy_migration', label: 'ترحيل البيانات إلى V3 (Path A)', icon: FileSpreadsheet },
       { id: 'import', label: 'استيراد وتنظيف الداتا', icon: FileSpreadsheet },
     ],
   },
@@ -380,6 +382,10 @@ export function AdminDashboard({
           onNavigate={navigate}
         />
       );
+    }
+
+    if (activeView === 'legacy_migration') {
+      return <LegacyMigrationToolView />;
     }
 
     if (activeView === 'daily_count' || activeView === 'permits') {

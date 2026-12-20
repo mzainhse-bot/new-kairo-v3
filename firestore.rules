@@ -501,5 +501,61 @@ service cloud.firestore {
         ]);
       allow delete: if isAdmin() && isValidId(settingId);
     }
+
+    // ---- Migrated Historical Archive (from rmed-c2cbd -> V3, ADMIN-only) ----
+    // Preserves exact original collection names & Document IDs without colliding
+    // with live V3 validated collections. Strictly blocks plaintext passwords server-side.
+    function isValidLegacyCol(col) {
+      return col in [
+        'workers', 'employeeFileExtras', 'induction', 'train',
+        'employeeViolations', 'violations', 'permits', 'ncr',
+        'observations', 'nearMiss', 'storeTransactions', 'clinicTransactions',
+        'powerTools', 'electricPanels', 'fireExtinguishers',
+        'liftingEquipment', 'heavyEquipment', 'vehicles', 'scaffolds',
+        'users'
+      ];
+    }
+
+    function isValidLegacyDocId(docId) {
+      return docId is string && docId.size() >= 1 && docId.size() <= 128 &&
+        docId.matches('^[a-zA-Z0-9_:\\-\\.]+$');
+    }
+
+    function hasNoForbiddenSecrets(data) {
+      return !data.keys().hasAny([
+        'pass', 'password', 'pwd', 'passWord', 'userPass',
+        'secret', 'token', 'apiKey', 'privateKey'
+      ]);
+    }
+
+    function isValidMigratedUserDoc(data) {
+      return hasNoForbiddenSecrets(data) &&
+        data.keys().hasAll([
+          '_legacyDocId', 'email', 'displayName', 'mappedTargetRole',
+          'effectiveRoleUntilApproved', '_sourceProject', '_migratedBy', '_migratedAt'
+        ]) &&
+        data.keys().hasOnly([
+          '_legacyDocId', 'email', 'displayName', 'company', 'status',
+          'legacyRole', 'mappedTargetRole', 'effectiveRoleUntilApproved',
+          'strippedPasswordFieldCount', 'onboardingStatus',
+          '_sourceProject', '_sourceDatabase', '_migratedBy', '_migratedAt'
+        ]) &&
+        data.effectiveRoleUntilApproved == 'VISITOR' &&
+        data.email is string && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() <= 160;
+    }
+
+    match /migratedLegacy/{col}/docs/{docId} {
+      allow get: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId);
+      allow list: if isAdmin() && isValidLegacyCol(col);
+      allow create, update: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
+        hasNoForbiddenSecrets(incoming()) &&
+        incoming()._sourceProject == 'rmed-c2cbd' &&
+        incoming()._sourceDatabase == '(default)' &&
+        incoming()._migratedBy == request.auth.uid &&
+        incoming()._migratedAt == request.time &&
+        (col != 'users' || isValidMigratedUserDoc(incoming()));
+      allow delete: if false;
+    }
   }
 }

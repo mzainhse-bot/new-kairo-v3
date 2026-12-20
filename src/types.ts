@@ -48,6 +48,7 @@ export type NavViewId =
   | 'import'
   | 'legacy_explorer'
   | 'legacy_analytics'
+  | 'legacy_migration'
   | 'permits'
   | PortalModuleId;
 
