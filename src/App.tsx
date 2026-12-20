@@ -1,12 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { LogIn, LogOut, QrCode, Search } from 'lucide-react';
-import { auth, googleProvider, testConnection } from './lib/firebase';
-import { checkIsAdmin } from './lib/hseService';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { KeyRound, LogIn, QrCode, Search } from 'lucide-react';
+import { auth, testConnection } from './lib/firebase';
+import { resolveUserRole } from './lib/hseService';
+import type { AppUserRole } from './lib/authErrors';
 import type { QrSettings } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QrProfileView } from './components/QrProfileView';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AuthLoginModal } from './components/AuthLoginModal';
+import { VisitorPendingScreen } from './components/VisitorPendingScreen';
 import { RmedLogo } from './components/RmedLogo';
 
 function readInitialCode(): string {
@@ -17,8 +20,9 @@ function readInitialCode(): string {
 function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<AppUserRole>('VISITOR');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'reset'>('signin');
 
   const [activeCode, setActiveCode] = useState<string>(() => readInitialCode());
   const [lookupInput, setLookupInput] = useState('');
@@ -27,6 +31,21 @@ function AppContent() {
     companyLabel: 'RMED HSE MANAGEMENT',
   });
 
+  const isAdmin = userRole === 'ADMIN';
+
+  const refreshCurrentUserRole = useCallback(async (targetUser: User | null) => {
+    if (!targetUser) {
+      setUserRole('VISITOR');
+      return;
+    }
+    const role = await resolveUserRole(
+      targetUser.uid,
+      targetUser.email,
+      targetUser.emailVerified,
+    );
+    setUserRole(role);
+  }, []);
+
   useEffect(() => {
     void testConnection();
   }, []);
@@ -34,20 +53,11 @@ function AppContent() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
-      if (currentUser) {
-        const adminOk = await checkIsAdmin(
-          currentUser.uid,
-          currentUser.email,
-          currentUser.emailVerified,
-        );
-        setIsAdmin(adminOk);
-      } else {
-        setIsAdmin(false);
-      }
+      await refreshCurrentUserRole(currentUser);
       setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
+  }, [refreshCurrentUserRole]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -74,13 +84,9 @@ function AppContent() {
     setActiveCode('');
   };
 
-  const handleGoogleSignIn = async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تعذّر تسجيل الدخول بحساب Google.');
-    }
+  const openAuthModal = (mode: 'signin' | 'reset') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
   };
 
   const handleLookupSubmit = (e: FormEvent) => {
@@ -121,6 +127,21 @@ function AppContent() {
     );
   }
 
+  // Signed-in non-admin (defaults to VISITOR — pending admin approval in /userRoles/{uid})
+  if (user && !isAdmin) {
+    return (
+      <VisitorPendingScreen
+        user={user}
+        role={userRole}
+        onSignOut={async () => {
+          await signOut(auth);
+        }}
+        onRefreshRole={() => refreshCurrentUserRole(user)}
+        onLookupCode={navigateToCode}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f4f6f9] flex flex-col">
       <div className="hazard-stripe" />
@@ -139,25 +160,14 @@ function AppContent() {
             </a>
           </nav>
 
-          {user ? (
-            <button
-              type="button"
-              onClick={() => void signOut(auth)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f2a4d] border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              تسجيل الخروج
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignIn()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              دخول المشرفين
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => openAuthModal('signin')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            تسجيل الدخول
+          </button>
         </div>
       </header>
 
@@ -177,20 +187,27 @@ function AppContent() {
               </p>
             </div>
 
-            {user && !isAdmin && (
-              <div className="px-4 py-3 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
-                تم تسجيل الدخول بحساب ({user.email}) لكنه غير مدرج كحساب مشرف بعد. يمكنك البحث عن أي كارنيه عبر كود العامل أدناه.
-              </div>
-            )}
-
-            {authError && (
-              <div className="px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg">
-                {authError}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => openAuthModal('signin')}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-[#0f2a4d] hover:bg-[#0a1f3a] rounded-lg cursor-pointer"
+              >
+                <LogIn className="w-4 h-4 text-[#f5c842]" />
+                دخول المشرفين والإدارة
+              </button>
+              <button
+                type="button"
+                onClick={() => openAuthModal('reset')}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-[#0f2a4d] bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4 text-[#f97316]" />
+                نسيت كلمة المرور / إعادة تعيين كلمة المرور
+              </button>
+            </div>
 
             {/* Instant public QR code lookup */}
-            <div id="qr-lookup" className="space-y-3 pt-2 border-t border-slate-100">
+            <div id="qr-lookup" className="space-y-3 pt-4 border-t border-slate-100">
               <label htmlFor="qr-search" className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                 <QrCode className="w-4 h-4 text-[#0f2a4d]" />
                 افتح ملف أي عامل عبر كود الكارنيه
@@ -216,7 +233,7 @@ function AppContent() {
             </div>
           </div>
 
-          <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 min-h-[280px] bg-[#0f2a4d]">
+          <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 min-h-[280px] bg-[#0f223d]">
             <img
               src="/src/assets/images/rmed_hse_hero_1797683406337.jpg"
               alt="فريق مهندسي السلامة والصحة المهنية في موقع العمل"
@@ -260,6 +277,14 @@ function AppContent() {
       <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
         RMED • HSE Management System
       </footer>
+
+      {authModalOpen && (
+        <AuthLoginModal
+          open
+          initialMode={authModalMode}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -42,19 +42,16 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
-  const errInfo: FirestoreErrorInfo = {
+  const errInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
+      isAuthenticated: Boolean(auth.currentUser),
       userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      providerIds:
+        auth.currentUser?.providerData?.map((provider) => provider.providerId) || [],
     },
     operationType,
     path,
@@ -63,7 +60,11 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionChecked = false;
+
 export async function testConnection(): Promise<void> {
+  if (connectionChecked) return;
+  connectionChecked = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {

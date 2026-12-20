@@ -41,9 +41,11 @@ import {
   deleteRecordAtomic,
   deleteWorkerAtomic,
   loadAdminDashboard,
+  loadDashboardSummaryCounts,
   saveQrSettings,
   saveWorkerAtomic,
   seedSampleWorkers,
+  type DashboardSummaryCounts,
   type SaveWorkerResult,
 } from '../lib/hseService';
 import type { RecordFormInput, WorkerFormInput } from '../lib/validation';
@@ -75,6 +77,9 @@ import { InventoryView } from './InventoryView';
 import { ContractorEvalView } from './ContractorEvalView';
 import { EmployeeFileView } from './EmployeeFileView';
 import { OverviewReportsView } from './OverviewReportsView';
+import { LegacyConnectionBanner } from './LegacyConnectionBanner';
+import { LegacyExplorerView } from './LegacyExplorerView';
+import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -148,6 +153,8 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'contractor_violation', label: 'مخالفات المقاولين', icon: AlertTriangle },
       { id: 'employee_violation', label: 'مخالفات العاملين (NCW)', icon: ShieldAlert },
       { id: 'contractor_eval', label: 'تقييم المقاولين', icon: ClipboardCheck },
+      { id: 'legacy_analytics', label: 'الإحصائيات التاريخية (COUNT)', icon: BarChart3 },
+      { id: 'legacy_explorer', label: 'مستكشف البيانات التاريخية', icon: Database },
       { id: 'import', label: 'استيراد وتنظيف الداتا', icon: FileSpreadsheet },
     ],
   },
@@ -173,6 +180,7 @@ export function AdminDashboard({
   const [portalEntries, setPortalEntries] = useState<PortalEntry[]>([]);
   const [dailyCounts, setDailyCounts] = useState<DailyCountRecord[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [summaryCounts, setSummaryCounts] = useState<DashboardSummaryCounts | null>(null);
   const [qrSettings, setQrSettings] = useState<QrSettings>({
     baseUrl: window.location.origin,
     companyLabel: 'RMED HSE MANAGEMENT',
@@ -201,11 +209,11 @@ export function AdminDashboard({
   }>({ open: false, kind: 'training', workerCode: '' });
   const [focusedBadgeCode, setFocusedBadgeCode] = useState<string | null>(null);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await loadAdminDashboard();
+      const data = await loadAdminDashboard({ forceRefresh });
       setWorkers(data.workers);
       setRecords(data.records);
       setPermits(data.permits);
@@ -214,6 +222,13 @@ export function AdminDashboard({
       setInventoryItems(data.inventoryItems);
       setQrSettings(data.qrSettings);
       onQrSettingsChanged(data.qrSettings);
+      try {
+        const counts = await loadDashboardSummaryCounts(forceRefresh);
+        setSummaryCounts(counts);
+      } catch {
+        // Honest fallback: never fabricate totals if aggregation fails or is blocked by quota
+        setSummaryCounts(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات البوابة.');
     } finally {
@@ -354,6 +369,19 @@ export function AdminDashboard({
       );
     }
 
+    if (activeView === 'legacy_explorer') {
+      return <LegacyExplorerView />;
+    }
+
+    if (activeView === 'legacy_analytics') {
+      return (
+        <HistoricalAnalyticsView
+          v3SummaryCounts={summaryCounts}
+          onNavigate={navigate}
+        />
+      );
+    }
+
     if (activeView === 'daily_count' || activeView === 'permits') {
       return (
         <DailyCountView
@@ -378,6 +406,7 @@ export function AdminDashboard({
           portalEntries={portalEntries}
           dailyCounts={dailyCounts}
           dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
+          summaryCounts={summaryCounts}
           onNavigate={navigate}
         />
       );
@@ -390,6 +419,8 @@ export function AdminDashboard({
           records={records}
           portalEntries={portalEntries}
           onOpenProfile={onOpenProfile}
+          canViewMedical={true}
+          canViewPii={true}
           onPrintBadge={(code) => {
             setFocusedBadgeCode(code);
             setActiveView('badges');
@@ -898,7 +929,7 @@ export function AdminDashboard({
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => void refreshAll()}
+              onClick={() => void refreshAll(true)}
               className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
               title="تحديث البيانات"
             >
@@ -911,6 +942,7 @@ export function AdminDashboard({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+          <LegacyConnectionBanner />
           {actionBanner && (
             <div
               className={`no-print px-4 py-3.5 text-sm rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${

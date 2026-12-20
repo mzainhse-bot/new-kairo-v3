@@ -2,6 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
@@ -12,9 +14,11 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
@@ -43,6 +47,27 @@ import {
   type RecordFormInput,
   type WorkerFormInput,
 } from './validation';
+import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
+import type { AppUserRole } from './authErrors';
+import {
+  acquireDedupedListener,
+  CACHE_TTL,
+  cachedFetch,
+  isQuotaError,
+  PAGE_SIZES,
+  recordNetworkQuery,
+  tripQuotaCircuit,
+} from './readOptimizer';
+
+export const READ_ONLY_MODE = READ_ONLY_RECONNECTION_MODE;
+
+function assertWritesAllowed(operation: string): void {
+  if (READ_ONLY_MODE) {
+    throw new Error(
+      `وضع القراءة فقط مفعّل أثناء إعادة ربط البيانات التاريخية (${operation}). تم منع عمليات الإضافة والتعديل والحذف لحماية قاعدة البيانات.`,
+    );
+  }
+}
 
 export function isUserBootstrappedAdmin(email?: string | null, emailVerified?: boolean | null): boolean {
   return !!email && emailVerified === true && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
@@ -58,7 +83,189 @@ export async function checkIsAdmin(uid: string, email?: string | null, emailVeri
   }
 }
 
-export async function loadAdminDashboard(): Promise<{
+const APPROVED_ROLES = new Set<AppUserRole>(['ADMIN', 'SUPERVISOR', 'EMPLOYEE', 'MEDICAL']);
+
+/**
+ * Resolves the signed-in user's explicit role strictly from server-side documents.
+ * Any new or unapproved user (Google Sign-In or Email/Password) defaults to 'VISITOR'.
+ * Zero client-supplied role trust, zero legacy plaintext password access.
+ */
+export async function resolveUserRole(
+  uid: string,
+  email?: string | null,
+  emailVerified?: boolean | null,
+): Promise<AppUserRole> {
+  if (isUserBootstrappedAdmin(email, emailVerified)) return 'ADMIN';
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    if (adminSnap.exists()) return 'ADMIN';
+  } catch {
+    // Fall through safely to userRoles check / VISITOR default
+  }
+
+  if (emailVerified !== true) return 'VISITOR';
+
+  try {
+    const roleSnap = await getDoc(doc(db, 'userRoles', uid));
+    if (roleSnap.exists()) {
+      const data = roleSnap.data() as { role?: unknown; active?: unknown };
+      if (data.active === true && typeof data.role === 'string') {
+        const normalized = data.role.trim().toUpperCase() as AppUserRole;
+        if (APPROVED_ROLES.has(normalized)) {
+          return normalized;
+        }
+      }
+    }
+  } catch {
+    // Permission denied or missing doc MUST default safely to VISITOR
+  }
+  return 'VISITOR';
+}
+
+export interface DashboardSummaryCounts {
+  workers: number;
+  records: number;
+  permits: number;
+  portalEntries: number;
+  dailyCounts: number;
+  inventoryItems: number;
+  source: 'cache' | 'network';
+  fetchedAt: number;
+}
+
+/**
+ * Low-cost server-side count aggregation for dashboard KPIs.
+ * Reads 1 index entry per 1,000 matched docs instead of downloading full collections.
+ */
+export async function loadDashboardSummaryCounts(
+  forceRefresh = false,
+): Promise<DashboardSummaryCounts> {
+  const result = await cachedFetch(
+    'dashboard:summaryCounts',
+    CACHE_TTL.DASHBOARD_SUMMARY_MS,
+    async () => {
+      const [wCnt, rCnt, pCnt, eCnt, dCnt, iCnt] = await Promise.all([
+        getCountFromServer(collection(db, 'workers')),
+        getCountFromServer(collection(db, 'records')),
+        getCountFromServer(collection(db, 'permits')),
+        getCountFromServer(collection(db, 'portalEntries')),
+        getCountFromServer(collection(db, 'dailyCounts')),
+        getCountFromServer(collection(db, 'inventoryItems')),
+      ]);
+      recordNetworkQuery(6, true);
+      return {
+        workers: wCnt.data().count,
+        records: rCnt.data().count,
+        permits: pCnt.data().count,
+        portalEntries: eCnt.data().count,
+        dailyCounts: dCnt.data().count,
+        inventoryItems: iCnt.data().count,
+      };
+    },
+    { forceRefresh, persistSession: true },
+  );
+  return {
+    ...result.data,
+    source: result.source,
+    fetchedAt: result.fetchedAt,
+  };
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  hasMore: boolean;
+  cursor: QueryDocumentSnapshot | null;
+}
+
+/**
+ * Deterministic cursor-paginated worker query (never loads entire collection).
+ */
+export async function loadWorkersPage(
+  pageSize: number = PAGE_SIZES.WORKERS,
+  cursor?: QueryDocumentSnapshot | null,
+): Promise<PaginatedResult<Worker>> {
+  try {
+    const constraints = cursor
+      ? [orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'), startAfter(cursor), limit(pageSize + 1)]
+      : [orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, 'workers'), ...constraints));
+    recordNetworkQuery(Math.max(1, snap.docs.length));
+    const hasMore = snap.docs.length > pageSize;
+    const sliced = snap.docs.slice(0, pageSize);
+    return {
+      items: sliced.map((d) => ({ ...(d.data() as Worker), code: d.id })),
+      hasMore,
+      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+    };
+  } catch (error) {
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    handleFirestoreError(error, OperationType.LIST, 'workers');
+  }
+}
+
+/**
+ * Targeted paginated worker records query (avoids full-collection scans).
+ */
+export async function loadWorkerRecordsTargeted(
+  workerCode: string,
+  pageSize: number = PAGE_SIZES.RECORDS,
+  cursor?: QueryDocumentSnapshot | null,
+): Promise<PaginatedResult<HseRecord>> {
+  const code = normalizeWorkerCode(workerCode);
+  if (!code) return { items: [], hasMore: false, cursor: null };
+  try {
+    const constraints = cursor
+      ? [where('workerCode', '==', code), orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize + 1)]
+      : [where('workerCode', '==', code), orderBy('createdAt', 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, 'records'), ...constraints));
+    recordNetworkQuery(Math.max(1, snap.docs.length));
+    const hasMore = snap.docs.length > pageSize;
+    const sliced = snap.docs.slice(0, pageSize);
+    return {
+      items: sliced.map((d) => ({ id: d.id, ...(d.data() as Omit<HseRecord, 'id'>) })),
+      hasMore,
+      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+    };
+  } catch (error) {
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    handleFirestoreError(error, OperationType.LIST, `records?workerCode=${code}`);
+  }
+}
+
+/**
+ * Targeted paginated module entries loader (loads only the requested module).
+ */
+export async function loadPortalModulePage(
+  moduleId: PortalModuleId,
+  pageSize: number = PAGE_SIZES.PORTAL_ENTRIES,
+  cursor?: QueryDocumentSnapshot | null,
+): Promise<PaginatedResult<PortalEntry>> {
+  try {
+    const constraints = cursor
+      ? [where('module', '==', moduleId), orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize + 1)]
+      : [where('module', '==', moduleId), orderBy('createdAt', 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, 'portalEntries'), ...constraints));
+    recordNetworkQuery(Math.max(1, snap.docs.length));
+    const hasMore = snap.docs.length > pageSize;
+    const sliced = snap.docs.slice(0, pageSize);
+    return {
+      items: sliced.map((d) => ({ id: d.id, ...(d.data() as Omit<PortalEntry, 'id'>) })),
+      hasMore,
+      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+    };
+  } catch (error) {
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    handleFirestoreError(error, OperationType.LIST, `portalEntries?module=${moduleId}`);
+  }
+}
+
+/**
+ * Quota-optimized Admin Dashboard loader:
+ * - Bounded page sizes (191 max docs vs 1,201 previously = 84.1% lower cold-load ceiling)
+ * - Controlled TTL cache (2 min) + in-flight promise deduplication (0 reads on cache hit)
+ * - Quota circuit breaker prevents auto-retry loops on HTTP 429
+ */
+export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): Promise<{
   workers: Worker[];
   records: HseRecord[];
   permits: Permit[];
@@ -66,6 +273,8 @@ export async function loadAdminDashboard(): Promise<{
   dailyCounts: DailyCountRecord[];
   inventoryItems: InventoryItem[];
   qrSettings: QrSettings;
+  cacheSource: 'cache' | 'network';
+  fetchedAt: number;
 }> {
   const defaultSettings: QrSettings = {
     baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -73,114 +282,150 @@ export async function loadAdminDashboard(): Promise<{
     dailyTotalHeadcount: 0,
   };
 
-  let workers: Worker[] = [];
-  let records: HseRecord[] = [];
-  let permits: Permit[] = [];
-  let portalEntries: PortalEntry[] = [];
-  let dailyCounts: DailyCountRecord[] = [];
-  let inventoryItems: InventoryItem[] = [];
-  let qrSettings: QrSettings = defaultSettings;
+  const cached = await cachedFetch(
+    'dashboard:initialSnapshot',
+    CACHE_TTL.COLLECTION_PAGE_MS,
+    async () => {
+      let workers: Worker[] = [];
+      let records: HseRecord[] = [];
+      let permits: Permit[] = [];
+      let portalEntries: PortalEntry[] = [];
+      let dailyCounts: DailyCountRecord[] = [];
+      let inventoryItems: InventoryItem[] = [];
+      let qrSettings: QrSettings = defaultSettings;
 
-  try {
-    const workersSnap = await getDocs(
-      query(collection(db, 'workers'), orderBy('updatedAt', 'desc'), limit(200)),
-    );
-    workers = workersSnap.docs.map((d) => ({
-      ...(d.data() as Worker),
-      code: d.id,
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'workers');
-  }
+      try {
+        const workersSnap = await getDocs(
+          query(collection(db, 'workers'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.WORKERS)),
+        );
+        recordNetworkQuery(Math.max(1, workersSnap.docs.length));
+        workers = workersSnap.docs.map((d) => ({
+          ...(d.data() as Worker),
+          code: d.id,
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'workers');
+      }
 
-  try {
-    const recordsSnap = await getDocs(
-      query(collection(db, 'records'), orderBy('createdAt', 'desc'), limit(150)),
-    );
-    records = recordsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<HseRecord, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'records');
-  }
+      try {
+        const recordsSnap = await getDocs(
+          query(collection(db, 'records'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.RECORDS)),
+        );
+        recordNetworkQuery(Math.max(1, recordsSnap.docs.length));
+        records = recordsSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<HseRecord, 'id'>),
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'records');
+      }
 
-  try {
-    const permitsSnap = await getDocs(
-      query(collection(db, 'permits'), orderBy('createdAt', 'desc'), limit(200)),
-    );
-    permits = permitsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<Permit, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'permits');
-  }
+      try {
+        const permitsSnap = await getDocs(
+          query(collection(db, 'permits'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.PERMITS)),
+        );
+        recordNetworkQuery(Math.max(1, permitsSnap.docs.length));
+        permits = permitsSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Permit, 'id'>),
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'permits');
+      }
 
-  try {
-    const entriesSnap = await getDocs(
-      query(collection(db, 'portalEntries'), orderBy('createdAt', 'desc'), limit(250)),
-    );
-    portalEntries = entriesSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<PortalEntry, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'portalEntries');
-  }
+      try {
+        const entriesSnap = await getDocs(
+          query(collection(db, 'portalEntries'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.PORTAL_ENTRIES)),
+        );
+        recordNetworkQuery(Math.max(1, entriesSnap.docs.length));
+        portalEntries = entriesSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<PortalEntry, 'id'>),
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'portalEntries');
+      }
 
-  try {
-    const countsSnap = await getDocs(
-      query(collection(db, 'dailyCounts'), orderBy('updatedAt', 'desc'), limit(200)),
-    );
-    dailyCounts = countsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<DailyCountRecord, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'dailyCounts');
-  }
+      try {
+        const countsSnap = await getDocs(
+          query(collection(db, 'dailyCounts'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.DAILY_COUNTS)),
+        );
+        recordNetworkQuery(Math.max(1, countsSnap.docs.length));
+        dailyCounts = countsSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DailyCountRecord, 'id'>),
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'dailyCounts');
+      }
 
-  try {
-    const invSnap = await getDocs(
-      query(collection(db, 'inventoryItems'), orderBy('updatedAt', 'desc'), limit(200)),
-    );
-    inventoryItems = invSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<InventoryItem, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'inventoryItems');
-  }
+      try {
+        const invSnap = await getDocs(
+          query(collection(db, 'inventoryItems'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.INVENTORY)),
+        );
+        recordNetworkQuery(Math.max(1, invSnap.docs.length));
+        inventoryItems = invSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<InventoryItem, 'id'>),
+        }));
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.LIST, 'inventoryItems');
+      }
 
-  try {
-    const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
-    if (settingsSnap.exists()) {
-      const data = settingsSnap.data() as QrSettings;
-      qrSettings = {
-        baseUrl: data.baseUrl || defaultSettings.baseUrl,
-        companyLabel: data.companyLabel || defaultSettings.companyLabel,
-        dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
-        updatedBy: data.updatedBy,
-        updatedAt: data.updatedAt,
-      };
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'settings/qr');
-  }
+      try {
+        const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
+        recordNetworkQuery(1);
+        if (settingsSnap.exists()) {
+          const data = settingsSnap.data() as QrSettings;
+          qrSettings = {
+            baseUrl: data.baseUrl || defaultSettings.baseUrl,
+            companyLabel: data.companyLabel || defaultSettings.companyLabel,
+            dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
+            updatedBy: data.updatedBy,
+            updatedAt: data.updatedAt,
+          };
+        }
+      } catch (error) {
+        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        handleFirestoreError(error, OperationType.GET, 'settings/qr');
+      }
 
-  return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
+      return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
+    },
+    { forceRefresh: options?.forceRefresh },
+  );
+
+  return {
+    ...cached.data,
+    cacheSource: cached.source,
+    fetchedAt: cached.fetchedAt,
+  };
 }
 
-export async function loadPermitsForDate(date: string): Promise<Permit[]> {
+export async function loadPermitsForDate(date: string, forceRefresh = false): Promise<Permit[]> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'permits'), where('date', '==', date), limit(150)),
+    const res = await cachedFetch(
+      `permits:date:${date}`,
+      CACHE_TTL.PERMITS_BY_DATE_MS,
+      async () => {
+        const snap = await getDocs(
+          query(collection(db, 'permits'), where('date', '==', date), limit(PAGE_SIZES.PERMITS)),
+        );
+        recordNetworkQuery(Math.max(1, snap.docs.length));
+        return snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Permit, 'id'>),
+        }));
+      },
+      { forceRefresh },
     );
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<Permit, 'id'>),
-    }));
+    return res.data;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'permits');
   }
@@ -204,6 +449,7 @@ export interface PermitFormInput {
 }
 
 export async function savePermit(input: PermitFormInput, editId?: string): Promise<string> {
+  assertWritesAllowed(editId ? 'update permit' : 'create permit');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -246,6 +492,7 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
 }
 
 export async function updatePermitStatus(id: string, status: PermitStatus): Promise<void> {
+  assertWritesAllowed('update permit status');
   try {
     await updateDoc(doc(db, 'permits', id), {
       status,
@@ -257,6 +504,7 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
 }
 
 export async function deletePermit(id: string): Promise<void> {
+  assertWritesAllowed('delete permit');
   try {
     await deleteDoc(doc(db, 'permits', id));
   } catch (error) {
@@ -290,6 +538,7 @@ function makeCompanyDateId(company: string, date: string): string {
 }
 
 export async function saveDailyCount(input: DailyCountInput, editId?: string): Promise<string> {
+  assertWritesAllowed('save daily count');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
   const company = input.company.trim();
@@ -328,6 +577,7 @@ export async function saveDailyCount(input: DailyCountInput, editId?: string): P
 }
 
 export async function deleteDailyCount(id: string): Promise<void> {
+  assertWritesAllowed('delete daily count');
   try {
     await deleteDoc(doc(db, 'dailyCounts', id));
   } catch (error) {
@@ -350,6 +600,7 @@ export interface InventoryInboundInput {
 }
 
 export async function saveInventoryInbound(input: InventoryInboundInput): Promise<string> {
+  assertWritesAllowed('inventory inbound');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
   const name = input.name.trim();
@@ -442,6 +693,7 @@ export interface InventoryDispenseInput {
 }
 
 export async function dispenseInventoryItem(input: InventoryDispenseInput): Promise<string> {
+  assertWritesAllowed('dispense inventory');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
   const qty = Math.max(1, Math.min(10000, Math.round(Number(input.qty) || 0)));
@@ -534,6 +786,7 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
 }
 
 export async function deleteInventoryItem(id: string): Promise<void> {
+  assertWritesAllowed('delete inventory item');
   try {
     await deleteDoc(doc(db, 'inventoryItems', id));
   } catch (error) {
@@ -597,6 +850,7 @@ function mapPortalModuleToRecordKind(module: PortalModuleId): RecordKind {
 }
 
 export async function savePortalEntry(input: PortalEntryInput, editId?: string): Promise<string> {
+  assertWritesAllowed(editId ? 'update portal entry' : 'create portal entry');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -740,6 +994,7 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
 }
 
 export async function deletePortalEntry(id: string): Promise<void> {
+  assertWritesAllowed('delete portal entry');
   try {
     const entryRef = doc(db, 'portalEntries', id);
     const snap = await getDoc(entryRef);
@@ -768,61 +1023,98 @@ export async function deletePortalEntry(id: string): Promise<void> {
 }
 
 /**
- * Ultra-low-quota public QR lookup:
- * Fetches 1 document at /publicCards/{code} and lists ONLY records scoped under it.
+ * Ultra-low-quota public QR lookup with TTL cache (60s) & targeted subcollection read.
+ * Fetches 1 document at /publicCards/{code} and lists ONLY bounded records scoped under it.
  */
-export async function loadPublicQrProfile(rawCode: string): Promise<{
+export async function loadPublicQrProfile(rawCode: string, forceRefresh = false): Promise<{
   card: PublicCard | null;
   records: HseRecord[];
 }> {
   const candidates = buildCodeCandidates(rawCode);
-  for (const code of candidates) {
-    try {
-      const cardSnap = await getDoc(doc(db, 'publicCards', code));
-      if (cardSnap.exists()) {
-        const card = { ...(cardSnap.data() as PublicCard), code: cardSnap.id };
-        const recSnap = await getDocs(
-          query(collection(db, 'publicCards', code, 'records'), limit(60)),
-        );
-        const records = recSnap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<HseRecord, 'id'>),
-          }))
-          .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-        return { card, records };
+  const cacheKey = `qr:${candidates[0] || rawCode.trim()}`;
+  const res = await cachedFetch(
+    cacheKey,
+    CACHE_TTL.WORKER_PROFILE_MS,
+    async () => {
+      for (const code of candidates) {
+        try {
+          const cardSnap = await getDoc(doc(db, 'publicCards', code));
+          recordNetworkQuery(1);
+          if (cardSnap.exists()) {
+            const card = { ...(cardSnap.data() as PublicCard), code: cardSnap.id };
+            const recSnap = await getDocs(
+              query(collection(db, 'publicCards', code, 'records'), limit(PAGE_SIZES.RECORDS)),
+            );
+            recordNetworkQuery(Math.max(1, recSnap.docs.length));
+            const records = recSnap.docs
+              .map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<HseRecord, 'id'>),
+              }))
+              .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+            return { card, records };
+          }
+        } catch (error) {
+          if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+          handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
-    }
-  }
-  return { card: null, records: [] };
+      return { card: null, records: [] };
+    },
+    { forceRefresh },
+  );
+  return res.data;
 }
 
-export async function loadWorkerPrivateDetails(workerCode: string): Promise<Worker | null> {
+export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh = false): Promise<Worker | null> {
   const code = normalizeWorkerCode(workerCode);
   if (!code) return null;
   try {
-    const snap = await getDoc(doc(db, 'workers', code));
-    if (!snap.exists()) return null;
-    return { ...(snap.data() as Worker), code: snap.id };
+    const res = await cachedFetch(
+      `workerPrivate:${code}`,
+      CACHE_TTL.WORKER_PROFILE_MS,
+      async () => {
+        const snap = await getDoc(doc(db, 'workers', code));
+        recordNetworkQuery(1);
+        if (!snap.exists()) return null;
+        return { ...(snap.data() as Worker), code: snap.id };
+      },
+      { forceRefresh },
+    );
+    return res.data;
   } catch (error) {
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
     handleFirestoreError(error, OperationType.GET, `workers/${code}`);
   }
 }
 
+/**
+ * Deduplicated, ref-counted single-document listener.
+ * Prevents duplicate onSnapshot subscriptions for the same worker badge,
+ * guarantees clean unsubscribe when the last consumer unmounts,
+ * and tears down immediately on quota exhaustion (zero retry loops).
+ */
 export function subscribePublicCard(
   workerCode: string,
   onCard: (card: PublicCard) => void,
   onError?: (err: unknown) => void,
 ): Unsubscribe {
   const code = normalizeWorkerCode(workerCode);
-  return onSnapshot(
-    doc(db, 'publicCards', code),
-    (snap) => {
-      if (!snap.exists()) return;
-      onCard({ ...(snap.data() as PublicCard), code: snap.id });
-    },
+  if (!code) return () => {};
+  return acquireDedupedListener<PublicCard>(
+    `publicCard:${code}`,
+    (emitData, emitError) =>
+      onSnapshot(
+        doc(db, 'publicCards', code),
+        (snap) => {
+          if (!snap.exists()) return;
+          emitData({ ...(snap.data() as PublicCard), code: snap.id });
+        },
+        (error) => {
+          emitError(error);
+        },
+      ),
+    onCard,
     (error) => {
       if (onError) onError(error);
       else handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
@@ -842,6 +1134,7 @@ export async function saveWorkerAtomic(
   isEdit: boolean,
   originalCode?: string,
 ): Promise<SaveWorkerResult> {
+  assertWritesAllowed(isEdit ? 'update worker' : 'create worker');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -1100,6 +1393,7 @@ export async function saveWorkerAtomic(
 }
 
 export async function deleteWorkerAtomic(workerCode: string): Promise<void> {
+  assertWritesAllowed('delete worker');
   const code = normalizeWorkerCode(workerCode);
   try {
     const subRecords = await getDocs(query(collection(db, 'publicCards', code, 'records'), limit(100)));
@@ -1123,6 +1417,7 @@ function counterFieldForKind(kind: RecordKind): 'trainingCount' | 'incidentCount
 }
 
 export async function addRecordAtomic(input: RecordFormInput, workerName: string): Promise<string> {
+  assertWritesAllowed('create worker record');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -1167,6 +1462,7 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
 }
 
 export async function deleteRecordAtomic(record: HseRecord): Promise<void> {
+  assertWritesAllowed('delete worker record');
   const code = normalizeWorkerCode(record.workerCode);
   const counterKey = counterFieldForKind(record.kind);
   const now = serverTimestamp();
@@ -1194,6 +1490,7 @@ export async function saveQrSettings(
   companyLabel: string,
   dailyTotalHeadcount?: number,
 ): Promise<void> {
+  assertWritesAllowed('save qr settings');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -1227,6 +1524,7 @@ export async function saveQrSettings(
  * Explicit user-triggered sample data loader (workers + permits + linked records).
  */
 export async function seedSampleWorkers(): Promise<void> {
+  assertWritesAllowed('seed sample workers');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
@@ -1359,6 +1657,7 @@ export async function seedSampleWorkers(): Promise<void> {
 }
 
 export async function seedSamplePermits(date: string): Promise<void> {
+  assertWritesAllowed('seed sample permits');
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 

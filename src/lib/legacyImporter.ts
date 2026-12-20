@@ -2,6 +2,7 @@ import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import type { RecordKind, WorkerStatus } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { CODE_PATTERN, DATE_PATTERN, normalizeWorkerCode, safeHttpUrl } from './validation';
+import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 
 export type ImportMode = 'auto' | 'workers' | 'training' | 'incident' | 'ppe';
 
@@ -484,6 +485,11 @@ export async function commitLegacyImport(
   report: CleanupReport,
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ workersWritten: number; recordsWritten: number }> {
+  if (READ_ONLY_RECONNECTION_MODE) {
+    throw new Error(
+      'وضع القراءة فقط مفعّل أثناء إعادة ربط البيانات التاريخية. تم تعطيل عمليات الاستيراد والكتابة على قاعدة البيانات.',
+    );
+  }
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 

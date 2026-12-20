@@ -11,6 +11,7 @@ import {
   type Worker,
 } from '../types';
 import { getTodayIso } from '../lib/validation';
+import type { DashboardSummaryCounts } from '../lib/hseService';
 
 interface OverviewReportsViewProps {
   mode: 'home' | 'dashboard' | 'supervisors' | 'reports';
@@ -20,6 +21,7 @@ interface OverviewReportsViewProps {
   portalEntries: PortalEntry[];
   dailyCounts?: DailyCountRecord[];
   dailyTotalHeadcount: number;
+  summaryCounts?: DashboardSummaryCounts | null;
   onNavigate: (view: NavViewId) => void;
 }
 
@@ -46,6 +48,7 @@ export function OverviewReportsView({
   portalEntries,
   dailyCounts = [],
   dailyTotalHeadcount,
+  summaryCounts = null,
   onNavigate,
 }: OverviewReportsViewProps) {
   const today = getTodayIso();
@@ -193,6 +196,18 @@ export function OverviewReportsView({
           <p className="text-xs text-slate-500 mt-1">
             Safety Today ... A Better Tomorrow · ملخص لحظي وإحصائيات الساعات الآمنة ونسب الإغلاق.
           </p>
+          <div className="no-print mt-2 inline-flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+              المصدر: النظام الجديد (RMED V3) فقط
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('legacy_analytics')}
+              className="px-2 py-0.5 rounded bg-[#0f223d]/5 hover:bg-[#0f223d]/10 text-[#0f223d] border border-[#0f223d]/20 font-bold cursor-pointer"
+            >
+              عرض الإحصائيات التاريخية (rmed-c2cbd · Read Only) ←
+            </button>
+          </div>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
@@ -228,6 +243,21 @@ export function OverviewReportsView({
             <Printer className="w-4 h-4" />
             طباعة PDF
           </button>
+        </div>
+      </div>
+
+      {/* Honest Statistics Scope Notice — Never disguise partial page slices as historical totals */}
+      <div className="no-print bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-xs text-blue-950 space-y-1.5">
+        <div className="font-bold">
+          {summaryCounts
+            ? 'الإجماليات التاريخية معتمدة على عدّادات الخادم المجمّعة (getCountFromServer).'
+            : 'تنبيه دقة الإحصائيات: الأرقام المعروضة أدناه تخص الشريحة المحمّلة حالياً فقط وليست إجماليات تاريخية كاملة.'}
+        </div>
+        <div className="flex flex-wrap gap-3 font-mono text-[11px] text-blue-900" dir="ltr">
+          <span>Workers total: {summaryCounts ? summaryCounts.workers : `N/A (sample: ${workers.length})`}</span>
+          <span>Records total: {summaryCounts ? summaryCounts.records : `N/A (sample: ${records.length})`}</span>
+          <span>Permits total: {summaryCounts ? summaryCounts.permits : `N/A (sample: ${permits.length})`}</span>
+          <span>PortalEntries total: {summaryCounts ? summaryCounts.portalEntries : `N/A (sample: ${portalEntries.length})`}</span>
         </div>
       </div>
 

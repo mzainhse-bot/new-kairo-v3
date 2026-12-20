@@ -1,0 +1,325 @@
+rules_version = '2';
+
+// =============================================================================
+// PROPOSED RULES ONLY — DO NOT DEPLOY DIRECTLY TO PRODUCTION (rmed-c2cbd)
+// Phase 9.3A: Security & Authentication Audit (Read-Only Transition Window)
+//
+// Goals:
+//   1. Block ALL unauthenticated reads and writes across every collection.
+//   2. Protect `users` (contains legacy plaintext passwords) — ADMIN or owner ONLY.
+//   3. Protect `workers` and Medical/First-Aid collections — authorized roles ONLY.
+//   4. Enforce strict READ-ONLY mode from client apps (deny ALL writes during transition).
+//   5. Never trust unverified emails or client-supplied role claims.
+//
+// Prerequisite BEFORE deploying to rmed-c2cbd:
+//   - Populate `/admins/{uid}` and `/userRoles/{uid}` in Firebase Auth for authorized staff.
+//   - Verify in Firebase Rules Emulator / Rules Playground first.
+//   - Confirm cutover plan so legacy V2 users are not locked out unexpectedly.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(docId) {
+      return docId is string && docId.size() > 0 && docId.size() <= 128 &&
+        docId.matches('^[a-zA-Z0-9_:\\-]+$');
+    }
+
+    // Primary bootstrapped HSE Admin identity (verified Google/Auth email)
+    // Replace or extend via `/admins/{uid}` documents in Firebase Console.
+    function isAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email == 'mzain.hse@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Explicit role lookup keyed by Firebase Auth UID (never trusts client input).
+    // Expected doc shape: /userRoles/{uid} => { role: 'ADMIN'|'SUPERVISOR'|'EMPLOYEE'|'MEDICAL', active: true }
+    function getRoleDoc() {
+      return get(/databases/$(database)/documents/userRoles/$(request.auth.uid));
+    }
+
+    function hasActiveRole() {
+      return isAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        getRoleDoc().data.active == true &&
+        getRoleDoc().data.role in ['ADMIN', 'SUPERVISOR', 'EMPLOYEE', 'MEDICAL']
+      );
+    }
+
+    function isSupervisorOrAdmin() {
+      return isAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        getRoleDoc().data.active == true &&
+        getRoleDoc().data.role in ['ADMIN', 'SUPERVISOR']
+      );
+    }
+
+    function isMedicalAuthorized() {
+      return isAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        getRoleDoc().data.active == true &&
+        getRoleDoc().data.role in ['ADMIN', 'MEDICAL']
+      );
+    }
+
+    function isLegacyUserOwner(docId) {
+      return isEmailVerified() && (
+        docId == request.auth.uid ||
+        (
+          resource.data.keys().hasAny(['email']) &&
+          resource.data.email is string &&
+          resource.data.email.lower() == request.auth.token.email.lower()
+        )
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Role Registry Collections (Read-Only for clients; manage via Console/Admin SDK)
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /userRoles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Legacy `users` / `accounts` (CONTAINS PLAINTEXT PASSWORDS)
+    //    - Unauthenticated: DENIED
+    //    - List entire collection: ADMIN ONLY
+    //    - Get single doc: ADMIN or exact verified owner ONLY
+    //    - Writes: DENIED during read-only transition
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isLegacyUserOwner(userId));
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /accounts/{accountId} {
+      allow get: if isValidId(accountId) && (isAdmin() || isLegacyUserOwner(accountId));
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Worker PII & Employment Records
+    //    - Unauthenticated / VISITOR: DENIED
+    //    - Authorized Supervisors & Admins ONLY
+    //    - Writes: DENIED during read-only transition
+    // -------------------------------------------------------------------------
+    match /workers/{workerId} {
+      allow get: if isValidId(workerId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+
+    match /employees/{empId} {
+      allow get: if isValidId(empId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+
+    match /employeeFileExtras/{extraId} {
+      allow get: if isValidId(extraId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Medical / First-Aid / Clinic Records (STRICT ISOLATION)
+    //    - Unauthenticated / VISITOR / EMPLOYEE / non-medical SUPERVISOR: DENIED
+    //    - ADMIN or explicit MEDICAL role ONLY
+    //    - Writes: DENIED during read-only transition
+    // -------------------------------------------------------------------------
+    match /firstAid/{docId} {
+      allow get: if isValidId(docId) && isMedicalAuthorized();
+      allow list: if isMedicalAuthorized();
+      allow write: if false;
+    }
+
+    match /first-aid/{docId} {
+      allow get: if isValidId(docId) && isMedicalAuthorized();
+      allow list: if isMedicalAuthorized();
+      allow write: if false;
+    }
+
+    match /first_aid/{docId} {
+      allow get: if isValidId(docId) && isMedicalAuthorized();
+      allow list: if isMedicalAuthorized();
+      allow write: if false;
+    }
+
+    match /clinicItems/{docId} {
+      allow get: if isValidId(docId) && isMedicalAuthorized();
+      allow list: if isMedicalAuthorized();
+      allow write: if false;
+    }
+
+    match /clinicTransactions/{docId} {
+      allow get: if isValidId(docId) && isMedicalAuthorized();
+      allow list: if isMedicalAuthorized();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Operational HSE Collections (Read-Only for Verified Active Roles)
+    //    - Unauthenticated & unapproved VISITOR accounts: DENIED
+    //    - Verified ADMIN / SUPERVISOR / EMPLOYEE / MEDICAL: READ ONLY
+    //    - Writes: DENIED during read-only transition
+    // -------------------------------------------------------------------------
+    match /permits/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /induction/{docId} {
+      allow get: if isValidId(docId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+    match /train/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /dailyCount/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /dailyWorkers/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /ncr/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /observations/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /nearMiss/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /violations/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /employeeViolations/{docId} {
+      allow get: if isValidId(docId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+    match /contractorEval/{docId} {
+      allow get: if isValidId(docId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+    match /weeklyMeetings/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /weekly/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /minutes/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /storeItems/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /storeTransactions/{docId} {
+      allow get: if isValidId(docId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+    match /powerTools/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /electricPanels/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /fireExtinguishers/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /heavyEquipment/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /liftingEquipment/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /liftingAccessories/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /vehicles/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /scaffolds/{docId} {
+      allow get: if isValidId(docId) && hasActiveRole();
+      allow list: if hasActiveRole();
+      allow write: if false;
+    }
+    match /notifications/{docId} {
+      allow get: if isValidId(docId) && isSupervisorOrAdmin();
+      allow list: if isSupervisorOrAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Deny — Every unlisted collection or subcollection is blocked.
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

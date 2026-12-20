@@ -46,6 +46,8 @@ export type NavViewId =
   | 'ppe'
   | 'badges'
   | 'import'
+  | 'legacy_explorer'
+  | 'legacy_analytics'
   | 'permits'
   | PortalModuleId;
 

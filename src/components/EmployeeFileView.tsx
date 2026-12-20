@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, ExternalLink, Printer, QrCode, Search } from 'lucide-react';
+import { Database, Download, ExternalLink, FileText, Printer, QrCode, Search } from 'lucide-react';
 import {
   PORTAL_MODULES,
   STATUS_LABELS,
@@ -8,6 +8,7 @@ import {
   type Worker,
 } from '../types';
 import { WorkerPhoto } from './WorkerPhoto';
+import { WorkerHistorical360Tab } from './WorkerHistorical360Tab';
 
 interface EmployeeFileViewProps {
   workers: Worker[];
@@ -15,6 +16,10 @@ interface EmployeeFileViewProps {
   portalEntries: PortalEntry[];
   onOpenProfile: (code: string) => void;
   onPrintBadge: (code: string) => void;
+  /** Authorized roles only (e.g., verified Admin / Medical). Defaults to false. */
+  canViewMedical?: boolean;
+  /** Authorized roles only (e.g., verified Admin). Defaults to false. */
+  canViewPii?: boolean;
 }
 
 interface TimelineItem {
@@ -32,9 +37,12 @@ export function EmployeeFileView({
   portalEntries,
   onOpenProfile,
   onPrintBadge,
+  canViewMedical = false,
+  canViewPii = false,
 }: EmployeeFileViewProps) {
   const [query, setQuery] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<'v3' | 'legacy360'>('v3');
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -53,9 +61,17 @@ export function EmployeeFileView({
     [workers, selectedCode, matches],
   );
 
-  const timeline = useMemo<TimelineItem[]>(() => {
-    if (!worker) return [];
+  const { timeline, ambiguousEntries } = useMemo<{
+    timeline: TimelineItem[];
+    ambiguousEntries: PortalEntry[];
+  }>(() => {
+    if (!worker) return { timeline: [], ambiguousEntries: [] };
     const items: TimelineItem[] = [];
+    const ambiguous: PortalEntry[] = [];
+    const norm = (s?: string) => String(s || '').trim().toLowerCase();
+    const wCode = norm(worker.code);
+    const wName = norm(worker.name);
+
     if (worker.hireDate) {
       items.push({
         id: 'hire',
@@ -67,7 +83,7 @@ export function EmployeeFileView({
       });
     }
     records
-      .filter((r) => r.workerCode === worker.code)
+      .filter((r) => norm(r.workerCode) === wCode)
       .forEach((r) => {
         items.push({
           id: `rec-${r.id}`,
@@ -84,9 +100,10 @@ export function EmployeeFileView({
         });
       });
 
-    portalEntries
-      .filter((e) => e.workerCode === worker.code || (worker.name && e.workerName === worker.name))
-      .forEach((e) => {
+    portalEntries.forEach((e) => {
+      const eCode = norm(e.workerCode);
+      const eName = norm(e.workerName);
+      if (wCode && eCode && eCode === wCode) {
         const mod = PORTAL_MODULES[e.module];
         items.push({
           id: `ent-${e.id}`,
@@ -101,9 +118,16 @@ export function EmployeeFileView({
           title: e.title,
           detail: [e.location, e.notes].filter(Boolean).join(' · '),
         });
-      });
+      } else if (!eCode && wName && eName && wName.length > 3 && eName === wName) {
+        // Never auto-merge name-only matches into the verified timeline
+        ambiguous.push(e);
+      }
+    });
 
-    return items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return {
+      timeline: items.sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+      ambiguousEntries: ambiguous,
+    };
   }, [worker, records, portalEntries]);
 
   const handleExportCsv = () => {
@@ -244,33 +268,97 @@ export function EmployeeFileView({
             </div>
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <h3 className="text-base font-bold text-[#0f223d]">
-              الخط الزمني الكامل ({timeline.length} حدث)
-            </h3>
-            {timeline.length === 0 ? (
-              <div className="text-sm text-slate-500">لا توجد سجلات مرتبطة بهذا العامل بعد.</div>
-            ) : (
-              <div className="space-y-3">
-                {timeline.map((t) => (
-                  <div key={t.id} className="p-3.5 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${t.color}`}>
-                          {t.category}
-                        </span>
-                        <span className="font-bold text-sm text-slate-900">{t.title}</span>
+          {/* Phase 9.3B Tab Switcher: V3 Local Timeline vs Legacy Worker 360 (Read-Only) */}
+          <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('v3')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                activeTab === 'v3'
+                  ? 'bg-[#0f223d] text-white border-[#0f223d]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-[#f97316]'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              الخط الزمني في V3 ({timeline.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('legacy360')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                activeTab === 'legacy360'
+                  ? 'bg-[#0f223d] text-white border-[#0f223d]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-[#f97316]'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 text-[#f5c842]" />
+              السجل التاريخي 360° (rmed-c2cbd · Read Only)
+            </button>
+          </div>
+
+          {activeTab === 'legacy360' ? (
+            <WorkerHistorical360Tab
+              worker={worker}
+              canViewMedical={canViewMedical}
+              canViewPii={canViewPii}
+            />
+          ) : (
+            <>
+              <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                <h3 className="text-base font-bold text-[#0f223d]">
+                  الخط الزمني الموثّق بالكود ({timeline.length} حدث)
+                </h3>
+                {timeline.length === 0 ? (
+                  <div className="text-sm text-slate-500">لا توجد سجلات موثّقة بكود العامل بعد.</div>
+                ) : (
+                  <div className="space-y-3">
+                    {timeline.map((t) => (
+                      <div key={t.id} className="p-3.5 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${t.color}`}>
+                              {t.category}
+                            </span>
+                            <span className="font-bold text-sm text-slate-900">{t.title}</span>
+                          </div>
+                          {t.detail && <div className="text-xs text-slate-600">{t.detail}</div>}
+                        </div>
+                        <div className="font-mono text-xs text-slate-500 shrink-0" dir="ltr">
+                          {t.date || '—'}
+                        </div>
                       </div>
-                      {t.detail && <div className="text-xs text-slate-600">{t.detail}</div>}
-                    </div>
-                    <div className="font-mono text-xs text-slate-500 shrink-0" dir="ltr">
-                      {t.date || '—'}
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
+                )}
+              </section>
+
+              {ambiguousEntries.length > 0 && (
+                <section className="bg-amber-50 border border-amber-300 rounded-xl p-5 space-y-3">
+                  <div className="text-sm font-bold text-amber-950">
+                    سجلات غامضة تحتاج مراجعة المدير ({ambiguousEntries.length}) — تطابق اسم فقط بدون كود
+                  </div>
+                  <p className="text-xs text-amber-900">
+                    لم يتم دمج هذه السجلات تلقائياً في ملف العامل لأنها تفتقر إلى كود عامل مطابق؛ يرجى مراجعتها يدوياً من المدير.
+                  </p>
+                  <div className="space-y-2">
+                    {ambiguousEntries.map((e) => (
+                      <div key={e.id} className="bg-white border border-amber-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div>
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-900 font-bold rounded ml-2">
+                            AMBIGUOUS_NAME_ONLY
+                          </span>
+                          <span className="font-bold text-slate-900">{e.title}</span>
+                        </div>
+                        <div className="font-mono text-slate-500" dir="ltr">
+                          {e.date || '—'} · id:{e.id}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>
