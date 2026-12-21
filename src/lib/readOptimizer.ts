@@ -6,12 +6,17 @@
  * - Lightweight read telemetry counters for controlled before/after testing
  */
 
+const THIRTY_MIN_MS = 30 * 60 * 1000;
+
 export const CACHE_TTL = {
-  DASHBOARD_SUMMARY_MS: 5 * 60 * 1000, // 5 min for aggregated counts
-  COLLECTION_PAGE_MS: 2 * 60 * 1000, // 2 min for paginated list pages
-  WORKER_PROFILE_MS: 60 * 1000, // 1 min for individual QR/worker profile
-  SETTINGS_MS: 10 * 60 * 1000, // 10 min for static QR settings
-  PERMITS_BY_DATE_MS: 2 * 60 * 1000, // 2 min for date-scoped permits
+  DASHBOARD_SUMMARY_MS: THIRTY_MIN_MS, // 30 min for aggregated counts
+  COLLECTION_PAGE_MS: THIRTY_MIN_MS, // 30 min for dashboard/collection snapshots
+  WORKER_PROFILE_MS: 5 * 60 * 1000, // 5 min for individual QR/worker profile
+  SETTINGS_MS: THIRTY_MIN_MS, // 30 min for static QR settings
+  PERMITS_BY_DATE_MS: THIRTY_MIN_MS, // 30 min for date-scoped permits
+  USERS_ROLES_MS: THIRTY_MIN_MS, // 30 min for Users & Roles list
+  LEADERBOARD_MS: THIRTY_MIN_MS, // 30 min for Users Leaderboard
+  ACTIVITY_TODAY_MS: THIRTY_MIN_MS, // 30 min for Supervisors Today Activity Log
 } as const;
 
 export const PAGE_SIZES = {
@@ -72,23 +77,30 @@ let quotaTripped = false;
 let quotaReason: string | null = null;
 let quotaTrippedAt: number | null = null;
 
-const STORAGE_PREFIX = 'rmed_ro_cache_v1:';
+const STORAGE_PREFIX = 'rmed_ro_cache_v2:';
 const QUOTA_FLAG_KEY = 'rmed_ro_quota_tripped_v1';
+const QUOTA_BREAKER_TTL_MS = 30 * 60 * 1000;
 
-// Restore session-level quota breaker flag so page refreshes inside the same tab
-// do not immediately re-hit a quota-exhausted database.
+// Restore quota breaker flag (sessionStorage or localStorage, auto-expiring after 30 min)
+// so page refreshes do not immediately re-hammer a quota-exhausted database.
 try {
-  if (typeof sessionStorage !== 'undefined') {
-    const raw = sessionStorage.getItem(QUOTA_FLAG_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { reason?: string; at?: number };
+  const raw =
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(QUOTA_FLAG_KEY) : null) ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem(QUOTA_FLAG_KEY) : null);
+  if (raw) {
+    const parsed = JSON.parse(raw) as { reason?: string; at?: number };
+    const at = typeof parsed.at === 'number' ? parsed.at : 0;
+    if (at && Date.now() - at < QUOTA_BREAKER_TTL_MS) {
       quotaTripped = true;
       quotaReason = parsed.reason || 'Quota exceeded (HTTP 429)';
-      quotaTrippedAt = parsed.at || Date.now();
+      quotaTrippedAt = at;
+    } else {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(QUOTA_FLAG_KEY);
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(QUOTA_FLAG_KEY);
     }
   }
 } catch {
-  // Ignore sessionStorage restrictions
+  // Ignore storage restrictions
 }
 
 export function isQuotaError(error: unknown): boolean {
@@ -118,9 +130,13 @@ export function tripQuotaCircuit(reason: string): void {
   quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
+  const payload = JSON.stringify({ reason: quotaReason, at: quotaTrippedAt });
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(QUOTA_FLAG_KEY, JSON.stringify({ reason: quotaReason, at: quotaTrippedAt }));
+      sessionStorage.setItem(QUOTA_FLAG_KEY, payload);
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(QUOTA_FLAG_KEY, payload);
     }
   } catch {
     // Ignore storage error
@@ -134,6 +150,9 @@ export function resetQuotaCircuitManually(): void {
   try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(QUOTA_FLAG_KEY);
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(QUOTA_FLAG_KEY);
     }
   } catch {
     // Ignore storage error
@@ -174,15 +193,15 @@ export function resetReadMetrics(): void {
   metrics.quotaBlockedCalls = 0;
 }
 
-function readFromSession<T>(key: string): CacheEntry<T> | null {
+function readFromStorage<T>(storage: Storage | undefined, key: string): CacheEntry<T> | null {
   try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(STORAGE_PREFIX + key);
+    if (!storage) return null;
+    const raw = storage.getItem(STORAGE_PREFIX + key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CacheEntry<T>;
     if (!parsed || typeof parsed.expiresAt !== 'number') return null;
     if (Date.now() > parsed.expiresAt) {
-      sessionStorage.removeItem(STORAGE_PREFIX + key);
+      storage.removeItem(STORAGE_PREFIX + key);
       return null;
     }
     return parsed;
@@ -191,58 +210,53 @@ function readFromSession<T>(key: string): CacheEntry<T> | null {
   }
 }
 
-function writeToSession<T>(key: string, entry: CacheEntry<T>): void {
+function writeToStorage<T>(storage: Storage | undefined, key: string, entry: CacheEntry<T>): void {
   try {
-    if (typeof sessionStorage === 'undefined') return;
-    sessionStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(entry));
+    if (!storage) return;
+    storage.setItem(STORAGE_PREFIX + key, JSON.stringify(entry));
   } catch {
     // Ignore quota/storage errors on large payloads
   }
 }
 
-export function invalidateCache(keyPrefix?: string): void {
-  if (!keyPrefix) {
-    memoryCache.clear();
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        for (let i = sessionStorage.length - 1; i >= 0; i--) {
-          const k = sessionStorage.key(i);
-          if (k && k.startsWith(STORAGE_PREFIX)) sessionStorage.removeItem(k);
-        }
-      }
-    } catch {
-      // Ignore
-    }
-    return;
-  }
-
-  for (const k of memoryCache.keys()) {
-    if (k.startsWith(keyPrefix)) memoryCache.delete(k);
-  }
+function clearStorageByPrefix(storage: Storage | undefined, keyPrefix?: string): void {
   try {
-    if (typeof sessionStorage !== 'undefined') {
-      for (let i = sessionStorage.length - 1; i >= 0; i--) {
-        const k = sessionStorage.key(i);
-        if (k && k.startsWith(STORAGE_PREFIX + keyPrefix)) sessionStorage.removeItem(k);
-      }
+    if (!storage) return;
+    const targetPrefix = keyPrefix ? STORAGE_PREFIX + keyPrefix : STORAGE_PREFIX;
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const k = storage.key(i);
+      if (k && k.startsWith(targetPrefix)) storage.removeItem(k);
     }
   } catch {
     // Ignore
   }
 }
 
+export function invalidateCache(keyPrefix?: string): void {
+  if (!keyPrefix) {
+    memoryCache.clear();
+  } else {
+    for (const k of memoryCache.keys()) {
+      if (k.startsWith(keyPrefix)) memoryCache.delete(k);
+    }
+  }
+  clearStorageByPrefix(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, keyPrefix);
+  clearStorageByPrefix(typeof localStorage !== 'undefined' ? localStorage : undefined, keyPrefix);
+}
+
 /**
- * Controlled TTL cache with in-flight deduplication and quota breaker protection.
- * Note: does NOT persist objects containing non-serializable Firestore DocumentSnapshots
- * unless `persistSession: true` is explicitly passed.
+ * Controlled TTL cache (memory + optional localStorage / sessionStorage)
+ * with in-flight deduplication and quota breaker protection.
  */
 export async function cachedFetch<T>(
   key: string,
   ttlMs: number,
   fetcher: () => Promise<T>,
-  options?: { forceRefresh?: boolean; persistSession?: boolean },
+  options?: { forceRefresh?: boolean; persistSession?: boolean; persistLocal?: boolean },
 ): Promise<CachedResult<T>> {
   const now = Date.now();
+  const sStore = typeof sessionStorage !== 'undefined' ? sessionStorage : undefined;
+  const lStore = typeof localStorage !== 'undefined' ? localStorage : undefined;
 
   if (!options?.forceRefresh) {
     const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
@@ -250,12 +264,20 @@ export async function cachedFetch<T>(
       metrics.cacheHits += 1;
       return { data: mem.value, source: 'cache', fetchedAt: mem.fetchedAt, expiresAt: mem.expiresAt };
     }
-    if (options?.persistSession) {
-      const stored = readFromSession<T>(key);
-      if (stored) {
-        memoryCache.set(key, stored);
+    if (options?.persistLocal) {
+      const storedLocal = readFromStorage<T>(lStore, key);
+      if (storedLocal) {
+        memoryCache.set(key, storedLocal);
         metrics.cacheHits += 1;
-        return { data: stored.value, source: 'cache', fetchedAt: stored.fetchedAt, expiresAt: stored.expiresAt };
+        return { data: storedLocal.value, source: 'cache', fetchedAt: storedLocal.fetchedAt, expiresAt: storedLocal.expiresAt };
+      }
+    }
+    if (options?.persistSession) {
+      const storedSession = readFromStorage<T>(sStore, key);
+      if (storedSession) {
+        memoryCache.set(key, storedSession);
+        metrics.cacheHits += 1;
+        return { data: storedSession.value, source: 'cache', fetchedAt: storedSession.fetchedAt, expiresAt: storedSession.expiresAt };
       }
     }
   }
@@ -267,6 +289,14 @@ export async function cachedFetch<T>(
     return existing;
   }
 
+  // On quota circuit open: fall back to stale local/memory cache if available before failing
+  if (quotaTripped) {
+    const staleMem = memoryCache.get(key) as CacheEntry<T> | undefined;
+    if (staleMem) {
+      metrics.cacheHits += 1;
+      return { data: staleMem.value, source: 'cache', fetchedAt: staleMem.fetchedAt, expiresAt: staleMem.expiresAt };
+    }
+  }
   assertQuotaAvailable(key);
 
   const promise = (async (): Promise<CachedResult<T>> => {
@@ -278,8 +308,10 @@ export async function cachedFetch<T>(
         expiresAt: Date.now() + ttlMs,
       };
       memoryCache.set(key, entry);
-      if (options?.persistSession) {
-        writeToSession(key, entry);
+      if (options?.persistLocal) {
+        writeToStorage(lStore, key, entry);
+      } else if (options?.persistSession) {
+        writeToStorage(sStore, key, entry);
       }
       return { data, source: 'network', fetchedAt: entry.fetchedAt, expiresAt: entry.expiresAt };
     } catch (error) {

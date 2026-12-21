@@ -140,63 +140,36 @@ export interface DashboardSummaryCounts {
 }
 
 /**
- * Low-cost server-side count aggregation for dashboard KPIs.
- * Counts BOTH live root V3 collections AND migrated legacy docs under `migratedLegacy/{col}/docs`
- * so KPI cards reflect real migrated records immediately.
+ * Quota-safe summary counts derived directly from the 30-minute cached
+ * `migratedLegacy/{col}/docs` bundle — ZERO extra `getCountFromServer` calls
+ * and ZERO reads on empty root collections.
  */
 export async function loadDashboardSummaryCounts(
   forceRefresh = false,
 ): Promise<DashboardSummaryCounts> {
   const result = await cachedFetch(
-    'dashboard:summaryCounts:v2',
+    'dashboard:summaryCounts:v3',
     CACHE_TTL.DASHBOARD_SUMMARY_MS,
     async () => {
-      const safeCount = async (...segments: [string, ...string[]]) => {
-        try {
-          const snap = await getCountFromServer(collection(db, ...segments));
-          return snap.data().count;
-        } catch (err) {
-          if (isQuotaError(err)) tripQuotaCircuit(err instanceof Error ? err.message : String(err));
-          return 0;
-        }
-      };
-
-      const [
-        wRoot, rRoot, pRoot, eRoot, dRoot, iRoot,
-        audit,
-      ] = await Promise.all([
-        safeCount('workers'),
-        safeCount('records'),
-        safeCount('permits'),
-        safeCount('portalEntries'),
-        safeCount('dailyCounts'),
-        safeCount('inventoryItems'),
-        runV3CollectionAudit({ logToConsole: false }),
-      ]);
-
-      const migCount = (col: string) =>
-        audit.migratedCounts.find((r) => r.path === `migratedLegacy/${col}/docs`)?.count ?? 0;
-
-      const migPortalCols = [
-        'ncr', 'observations', 'nearMiss', 'violations', 'employeeViolations',
-        'scaffolds', 'powerTools', 'electricPanels', 'fireExtinguishers',
-        'liftingEquipment', 'heavyEquipment', 'vehicles',
-        'storeTransactions', 'clinicTransactions',
-      ];
-      const migPortalTotal = migPortalCols.reduce((s, c) => s + migCount(c), 0);
-
-      recordNetworkQuery(6, true);
+      const migrated = await loadMigratedDashboardBundle({
+        includeClinic: true,
+        forceRefresh,
+      });
       return {
-        workers: wRoot + migCount('workers'),
-        records: rRoot + migCount('train') + migCount('induction'),
-        permits: pRoot + migCount('permits'),
-        portalEntries: eRoot + migPortalTotal,
-        dailyCounts: dRoot,
-        inventoryItems: iRoot,
-        migratedTotal: audit.totalMigratedDocs,
+        workers: migrated.workers.length,
+        records: migrated.records.length,
+        permits: migrated.permits.length,
+        portalEntries: migrated.portalEntries.length,
+        dailyCounts: 0,
+        inventoryItems: 0,
+        migratedTotal:
+          migrated.workers.length +
+          migrated.records.length +
+          migrated.permits.length +
+          migrated.portalEntries.length,
       };
     },
-    { forceRefresh, persistSession: true },
+    { forceRefresh, persistLocal: true },
   );
   return {
     ...result.data,
@@ -317,9 +290,13 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
   };
 
   const cached = await cachedFetch(
-    'dashboard:initialSnapshot:v2',
+    'dashboard:initialSnapshot:v3',
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
+      // Empty root collections are disabled while all migrated data lives under `migratedLegacy/{col}/docs`.
+      // Toggle READ_EMPTY_ROOT_COLLECTIONS to true only after live root writes resume.
+      const READ_EMPTY_ROOT_COLLECTIONS = false;
+
       let workers: Worker[] = [];
       let records: HseRecord[] = [];
       let permits: Permit[] = [];
@@ -328,8 +305,8 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
       let inventoryItems: InventoryItem[] = [];
       let qrSettings: QrSettings = defaultSettings;
 
-      // Helper: query with orderBy first, fall back to plain limit() so docs lacking createdAt/updatedAt are NEVER dropped
       const fetchRootCol = async (colName: string, orderField: string, maxDocs: number) => {
+        if (!READ_EMPTY_ROOT_COLLECTIONS) return [];
         try {
           const orderedSnap = await getDocs(
             query(collection(db, colName), orderBy(orderField, 'desc'), limit(maxDocs)),
@@ -362,7 +339,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
           fetchRootCol('portalEntries', 'createdAt', PAGE_SIZES.PORTAL_ENTRIES),
           fetchRootCol('dailyCounts', 'updatedAt', PAGE_SIZES.DAILY_COUNTS),
           fetchRootCol('inventoryItems', 'updatedAt', PAGE_SIZES.INVENTORY),
-          loadMigratedDashboardBundle({ includeClinic: true }),
+          loadMigratedDashboardBundle({ includeClinic: true, forceRefresh: options?.forceRefresh }),
         ]);
 
       workers = workerDocs.map((d) => ({
@@ -448,31 +425,32 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
       }));
 
       try {
-        const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
-        recordNetworkQuery(1);
-        if (settingsSnap.exists()) {
-          const data = settingsSnap.data() as QrSettings;
-          qrSettings = {
-            baseUrl: data.baseUrl || defaultSettings.baseUrl,
-            companyLabel: data.companyLabel || defaultSettings.companyLabel,
-            dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
-            updatedBy: data.updatedBy,
-            updatedAt: data.updatedAt,
-          };
-        }
+        const settingsRes = await cachedFetch(
+          'settings:qr:v1',
+          CACHE_TTL.SETTINGS_MS,
+          async () => {
+            const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
+            recordNetworkQuery(1);
+            if (!settingsSnap.exists()) return defaultSettings;
+            const data = settingsSnap.data() as QrSettings;
+            return {
+              baseUrl: data.baseUrl || defaultSettings.baseUrl,
+              companyLabel: data.companyLabel || defaultSettings.companyLabel,
+              dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
+              updatedBy: data.updatedBy,
+              updatedAt: data.updatedAt,
+            };
+          },
+          { forceRefresh: options?.forceRefresh, persistLocal: true },
+        );
+        qrSettings = settingsRes.data;
       } catch (error) {
         if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
       }
 
-      if (typeof console !== 'undefined') {
-        console.info(
-          `[RMED V3 Loaded] workers=${workers.length}, permits=${permits.length}, records=${records.length}, portalEntries=${portalEntries.length}`,
-        );
-      }
-
       return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
     },
-    { forceRefresh: options?.forceRefresh },
+    { forceRefresh: options?.forceRefresh, persistLocal: true },
   );
 
   return {

@@ -12,7 +12,13 @@ import type { User } from 'firebase/auth';
 import type { HseRecord, Permit, PortalEntry } from '../types';
 import type { AppUserRole } from './authErrors';
 import { db } from './firebase';
-import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import {
+  CACHE_TTL,
+  cachedFetch,
+  isQuotaError,
+  recordNetworkQuery,
+  tripQuotaCircuit,
+} from './readOptimizer';
 import { ROLE_META, type UserRoleRecord } from './userRolesService';
 import type { UserProfileDoc } from './userProfileService';
 import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
@@ -121,6 +127,13 @@ function toSafeDate(value: Timestamp | Date | string | null | undefined): Date |
   if (typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
     const d = value.toDate();
     return Number.isFinite(d.getTime()) ? d : null;
+  }
+  if (typeof value === 'object' && 'seconds' in value) {
+    const secs = Number((value as { seconds?: unknown }).seconds);
+    if (Number.isFinite(secs)) {
+      const d = new Date(secs * 1000);
+      return Number.isFinite(d.getTime()) ? d : null;
+    }
   }
   return null;
 }
@@ -431,20 +444,31 @@ export async function loadLeaderboardData({
   permits = [],
   records = [],
   portalEntries = [],
-}: LoadLeaderboardOptions): Promise<LoadedLeaderboardData> {
+  forceRefresh = false,
+}: LoadLeaderboardOptions & { forceRefresh?: boolean }): Promise<LoadedLeaderboardData> {
   const isAdmin = currentRole === 'ADMIN';
   let userRoles: UserRoleRecord[] = [];
   let userProfiles: UserProfileDoc[] = [];
   let activityLogs: LeaderboardActivityRecord[] = [];
   let isPartialDirectory = !isAdmin;
 
-  const safeActivityPromise = (async () => {
-    try {
-      const q = query(
-        collection(db, 'activityLogs'),
-        orderBy('createdAt', 'desc'),
-        limit(500),
-      );
+  const auxCacheKey = `users:leaderboardAux:${isAdmin ? 'admin' : currentUser.uid}:v1`;
+  const auxResult = await cachedFetch(
+    auxCacheKey,
+    CACHE_TTL.LEADERBOARD_MS,
+    async () => {
+      let cachedRoles: UserRoleRecord[] = [];
+      let cachedProfiles: UserProfileDoc[] = [];
+      let cachedLogs: LeaderboardActivityRecord[] = [];
+      let cachedPartial = !isAdmin;
+
+      const safeActivityPromise = (async () => {
+        try {
+          const q = query(
+            collection(db, 'activityLogs'),
+            orderBy('createdAt', 'desc'),
+            limit(500),
+          );
       const snap = await getDocs(q);
       recordNetworkQuery(Math.max(1, snap.size), false);
       return snap.docs.map((d) => {
@@ -528,76 +552,96 @@ export async function loadLeaderboardData({
       }
     })();
 
-    const [liveRoles, migratedUsers, loadedProfiles, loadedLogs] = await Promise.all([
-      safeRolesPromise,
-      loadMigratedUsersReadOnly(250),
-      safeProfilesPromise,
-      safeActivityPromise,
-    ]);
-    const seenEmails = new Set(liveRoles.map((r) => r.email.trim().toLowerCase()).filter(Boolean));
-    userRoles = [...liveRoles];
-    for (const mu of migratedUsers) {
-      const ek = mu.email.trim().toLowerCase();
-      if (ek && seenEmails.has(ek)) continue;
-      if (ek) seenEmails.add(ek);
-      userRoles.push(mu);
+      const [liveRoles, migratedUsers, loadedProfiles, loadedLogs] = await Promise.all([
+        safeRolesPromise,
+        loadMigratedUsersReadOnly(250, forceRefresh),
+        safeProfilesPromise,
+        safeActivityPromise,
+      ]);
+      const seenEmails = new Set(liveRoles.map((r) => r.email.trim().toLowerCase()).filter(Boolean));
+      cachedRoles = [...liveRoles];
+      for (const mu of migratedUsers) {
+        const ek = mu.email.trim().toLowerCase();
+        if (ek && seenEmails.has(ek)) continue;
+        if (ek) seenEmails.add(ek);
+        cachedRoles.push(mu);
+      }
+      cachedProfiles = loadedProfiles;
+      cachedLogs = loadedLogs;
+      return {
+        userRoles: cachedRoles,
+        userProfiles: cachedProfiles,
+        activityLogs: cachedLogs,
+        isPartialDirectory: cachedPartial,
+      };
+    } else {
+      // Non-admin Supervisor: read activityLogs + strictly their own profile/role doc
+      const safeOwnRolePromise = (async () => {
+        try {
+          const snap = await getDoc(doc(db, 'userRoles', currentUser.uid));
+          recordNetworkQuery(1, false);
+          if (!snap.exists()) return [] as UserRoleRecord[];
+          const data = snap.data() as Partial<UserRoleRecord>;
+          const role = normalizeRole(data.role);
+          return [
+            {
+              uid: snap.id,
+              email: typeof data.email === 'string' ? data.email : currentUser.email || '',
+              displayName:
+                typeof data.displayName === 'string' && data.displayName.trim()
+                  ? data.displayName
+                  : currentUser.displayName || 'مشرف',
+              company: typeof data.company === 'string' ? data.company : undefined,
+              role,
+              active: data.active === true && role !== 'VISITOR',
+              updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+            } satisfies UserRoleRecord,
+          ];
+        } catch {
+          return [] as UserRoleRecord[];
+        }
+      })();
+
+      const safeOwnProfilePromise = (async () => {
+        try {
+          const snap = await getDoc(doc(db, 'userProfiles', currentUser.uid));
+          recordNetworkQuery(1, false);
+          if (!snap.exists()) return [] as UserProfileDoc[];
+          const data = snap.data() as Partial<UserProfileDoc>;
+          return [
+            {
+              uid: snap.id,
+              displayName: typeof data.displayName === 'string' ? data.displayName : '',
+              email: typeof data.email === 'string' ? data.email : '',
+              phone: typeof data.phone === 'string' ? data.phone : '',
+              photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+            } satisfies UserProfileDoc,
+          ];
+        } catch {
+          return [] as UserProfileDoc[];
+        }
+      })();
+
+      [cachedRoles, cachedProfiles, cachedLogs] = await Promise.all([
+        safeOwnRolePromise,
+        safeOwnProfilePromise,
+        safeActivityPromise,
+      ]);
+      return {
+        userRoles: cachedRoles,
+        userProfiles: cachedProfiles,
+        activityLogs: cachedLogs,
+        isPartialDirectory: cachedPartial,
+      };
     }
-    userProfiles = loadedProfiles;
-    activityLogs = loadedLogs;
-  } else {
-    // Non-admin Supervisor: read activityLogs + strictly their own profile/role doc
-    const safeOwnRolePromise = (async () => {
-      try {
-        const snap = await getDoc(doc(db, 'userRoles', currentUser.uid));
-        recordNetworkQuery(1, false);
-        if (!snap.exists()) return [] as UserRoleRecord[];
-        const data = snap.data() as Partial<UserRoleRecord>;
-        const role = normalizeRole(data.role);
-        return [
-          {
-            uid: snap.id,
-            email: typeof data.email === 'string' ? data.email : currentUser.email || '',
-            displayName:
-              typeof data.displayName === 'string' && data.displayName.trim()
-                ? data.displayName
-                : currentUser.displayName || 'مشرف',
-            company: typeof data.company === 'string' ? data.company : undefined,
-            role,
-            active: data.active === true && role !== 'VISITOR',
-            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
-          } satisfies UserRoleRecord,
-        ];
-      } catch {
-        return [] as UserRoleRecord[];
-      }
-    })();
+    },
+    { forceRefresh, persistLocal: true },
+  );
 
-    const safeOwnProfilePromise = (async () => {
-      try {
-        const snap = await getDoc(doc(db, 'userProfiles', currentUser.uid));
-        recordNetworkQuery(1, false);
-        if (!snap.exists()) return [] as UserProfileDoc[];
-        const data = snap.data() as Partial<UserProfileDoc>;
-        return [
-          {
-            uid: snap.id,
-            displayName: typeof data.displayName === 'string' ? data.displayName : '',
-            email: typeof data.email === 'string' ? data.email : '',
-            phone: typeof data.phone === 'string' ? data.phone : '',
-            photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-          } satisfies UserProfileDoc,
-        ];
-      } catch {
-        return [] as UserProfileDoc[];
-      }
-    })();
-
-    [userRoles, userProfiles, activityLogs] = await Promise.all([
-      safeOwnRolePromise,
-      safeOwnProfilePromise,
-      safeActivityPromise,
-    ]);
-  }
+  userRoles = [...auxResult.data.userRoles];
+  userProfiles = auxResult.data.userProfiles;
+  activityLogs = auxResult.data.activityLogs;
+  isPartialDirectory = auxResult.data.isPartialDirectory;
 
   // Always ensure signed-in user appears cleanly even if their role doc wasn't created yet
   if (

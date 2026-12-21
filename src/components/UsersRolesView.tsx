@@ -90,7 +90,7 @@ export function UsersRolesView({
     else setLoading(true);
     setBanner(null);
     try {
-      const list = await listUserRolesForAdmin(200);
+      const list = await listUserRolesForAdmin(200, isManualRefresh);
       setUsers(list);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذّر تحميل قائمة المستخدمين.';

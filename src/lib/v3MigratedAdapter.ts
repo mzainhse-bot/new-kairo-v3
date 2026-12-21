@@ -19,7 +19,14 @@ import type {
   WorkerStatus,
 } from '../types';
 import { db } from './firebase';
-import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import {
+  CACHE_TTL,
+  cachedFetch,
+  isQuotaCircuitOpen,
+  isQuotaError,
+  recordNetworkQuery,
+  tripQuotaCircuit,
+} from './readOptimizer';
 import type { UserRoleRecord } from './userRolesService';
 import type { AppUserRole } from './authErrors';
 
@@ -248,11 +255,14 @@ let lastAuditReport: { report: V3AuditReport; at: number } | null = null;
 export async function runV3CollectionAudit(options?: {
   logToConsole?: boolean;
   forceRefresh?: boolean;
+  includeRoot?: boolean;
 }): Promise<V3AuditReport> {
   const logToConsole = options?.logToConsole !== false;
   const forceRefresh = options?.forceRefresh === true;
+  // Root collections are empty while data lives under migratedLegacy/{col}/docs; skip by default to save quota.
+  const includeRoot = options?.includeRoot === true;
 
-  if (!forceRefresh && lastAuditReport && Date.now() - lastAuditReport.at < 15_000) {
+  if (!forceRefresh && lastAuditReport && Date.now() - lastAuditReport.at < 30 * 60 * 1000) {
     if (logToConsole && typeof console !== 'undefined') {
       logAuditToConsole(lastAuditReport.report);
     }
@@ -268,6 +278,14 @@ export async function runV3CollectionAudit(options?: {
   }
 
   const checkPath = async (segments: [string, ...string[]], label: string): Promise<CollectionAuditRow> => {
+    if (isQuotaCircuitOpen()) {
+      return {
+        path: label,
+        count: null,
+        status: 'ERROR',
+        note: 'Quota circuit open — skipped to protect daily read quota',
+      };
+    }
     try {
       const snap = await getCountFromServer(collection(db, ...segments));
       const count = snap.data().count;
@@ -291,14 +309,25 @@ export async function runV3CollectionAudit(options?: {
   };
 
   const task = (async (): Promise<V3AuditReport> => {
-    const rootCounts = await Promise.all(
-      ROOT_V3_COLLECTIONS.map((col) => checkPath([col], col)),
-    );
-    const migratedCounts = await Promise.all(
-      ALL_MIGRATED_COLLECTIONS.map((col) =>
-        checkPath([MIGRATED_ROOT, col, 'docs'], `${MIGRATED_ROOT}/${col}/docs`),
-      ),
-    );
+    const rootCounts: CollectionAuditRow[] = includeRoot
+      ? await Promise.all(ROOT_V3_COLLECTIONS.map((col) => checkPath([col], col)))
+      : [];
+    // Sequential-batched (small chunks) with immediate abort on quota error
+    const migratedCounts: CollectionAuditRow[] = [];
+    for (const col of ALL_MIGRATED_COLLECTIONS) {
+      if (isQuotaCircuitOpen()) {
+        migratedCounts.push({
+          path: `${MIGRATED_ROOT}/${col}/docs`,
+          count: null,
+          status: 'ERROR',
+          note: 'Stopped immediately: Quota limit exceeded',
+        });
+        continue;
+      }
+      migratedCounts.push(
+        await checkPath([MIGRATED_ROOT, col, 'docs'], `${MIGRATED_ROOT}/${col}/docs`),
+      );
+    }
     recordNetworkQuery(rootCounts.length + migratedCounts.length, true);
 
     const report: V3AuditReport = {
@@ -343,6 +372,7 @@ async function fetchMigratedDocsSafe(
   colName: string,
   maxDocs: number,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  if (isQuotaCircuitOpen()) return [];
   try {
     const q = query(collection(db, MIGRATED_ROOT, colName, 'docs'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -524,7 +554,6 @@ export interface MigratedDashboardBundle {
   records: HseRecord[];
   permits: Permit[];
   portalEntries: PortalEntry[];
-  audit: V3AuditReport;
 }
 
 const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap: number }> = [
@@ -546,80 +575,98 @@ const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap: numbe
 
 /**
  * Fetches & maps real migrated legacy data from V3 `migratedLegacy/{col}/docs`
- * with bounded queries and ZERO strict `orderBy` so no document is silently dropped.
+ * with bounded queries, ZERO automatic `getCountFromServer`, ZERO strict `orderBy`,
+ * and 30-minute memory + localStorage caching to protect free-tier quota.
  */
 export async function loadMigratedDashboardBundle(options?: {
   includeClinic?: boolean;
+  forceRefresh?: boolean;
 }): Promise<MigratedDashboardBundle> {
   const includeClinic = options?.includeClinic !== false;
+  const cacheKey = includeClinic ? 'v3:migratedBundle:clinic:v1' : 'v3:migratedBundle:noclinic:v1';
 
-  const [audit, rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
-    runV3CollectionAudit({ logToConsole: true }),
-    fetchMigratedDocsSafe('workers', 300),
-    fetchMigratedDocsSafe('permits', 250),
-    fetchMigratedDocsSafe('train', 250),
-    fetchMigratedDocsSafe('induction', 250),
-    ...PORTAL_SOURCE_MAP.map((spec) =>
-      spec.col === 'clinicTransactions' && !includeClinic
-        ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
-        : fetchMigratedDocsSafe(spec.col, spec.cap),
-    ),
-  ]);
+  const result = await cachedFetch<MigratedDashboardBundle>(
+    cacheKey,
+    CACHE_TTL.COLLECTION_PAGE_MS,
+    async () => {
+      const [rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
+        fetchMigratedDocsSafe('workers', 300),
+        fetchMigratedDocsSafe('permits', 250),
+        fetchMigratedDocsSafe('train', 250),
+        fetchMigratedDocsSafe('induction', 250),
+        ...PORTAL_SOURCE_MAP.map((spec) =>
+          spec.col === 'clinicTransactions' && !includeClinic
+            ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
+            : fetchMigratedDocsSafe(spec.col, spec.cap),
+        ),
+      ]);
 
-  const workers = rawWorkers.map((d) => mapMigratedWorker(d.id, d.data));
-  const permits = rawPermits.map((d) => mapMigratedPermit(d.id, d.data));
-  const records: HseRecord[] = [
-    ...rawTrain.map((d) => mapMigratedTrainingToRecord('train', d.id, d.data)),
-    ...rawInduction.map((d) => mapMigratedTrainingToRecord('induction', d.id, d.data)),
-  ];
+      const workers = rawWorkers.map((d) => mapMigratedWorker(d.id, d.data));
+      const permits = rawPermits.map((d) => mapMigratedPermit(d.id, d.data));
+      const records: HseRecord[] = [
+        ...rawTrain.map((d) => mapMigratedTrainingToRecord('train', d.id, d.data)),
+        ...rawInduction.map((d) => mapMigratedTrainingToRecord('induction', d.id, d.data)),
+      ];
 
-  const portalEntries: PortalEntry[] = [];
-  PORTAL_SOURCE_MAP.forEach((spec, idx) => {
-    const docs = portalResults[idx] || [];
-    for (const d of docs) {
-      portalEntries.push(mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
-    }
-  });
+      const portalEntries: PortalEntry[] = [];
+      PORTAL_SOURCE_MAP.forEach((spec, idx) => {
+        const docs = portalResults[idx] || [];
+        for (const d of docs) {
+          portalEntries.push(mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
+        }
+      });
 
-  // Sort by date desc in memory safely (never drops docs missing createdAt!)
-  permits.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  records.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  portalEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      // Sort by date desc in memory safely (never drops docs missing createdAt!)
+      permits.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      records.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      portalEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-  return {
-    workers,
-    records,
-    permits,
-    portalEntries,
-    audit,
-  };
+      return { workers, records, permits, portalEntries };
+    },
+    { forceRefresh: options?.forceRefresh, persistLocal: true },
+  );
+
+  return result.data;
 }
 
 /**
  * Reads migrated password-free user metadata from `migratedLegacy/users/docs`
- * strictly as read-only pending `VISITOR` rows (ZERO auto-privilege escalation).
+ * strictly as read-only pending `VISITOR` rows (ZERO auto-privilege escalation),
+ * cached for 30 minutes in memory + localStorage.
  */
-export async function loadMigratedUsersReadOnly(maxDocs = 250): Promise<UserRoleRecord[]> {
-  const docs = await fetchMigratedDocsSafe('users', maxDocs);
-  return docs.map((d) => {
-    const raw = d.data;
-    const email = asStr(pick(raw, ['email']), 160);
-    const displayName = asStr(pick(raw, ['displayName', 'name']), 120) || email.split('@')[0] || d.id;
-    const company = asStr(pick(raw, ['company', 'companyName']), 100) || undefined;
-    const legacyRole = asStr(pick(raw, ['legacyRole', 'mappedTargetRole']), 40);
-    return {
-      uid: `migrated-${d.id}`,
-      email,
-      displayName,
-      company,
-      notes: legacyRole
-        ? `حساب مُرحَّل (الدور السابق: ${legacyRole}) — بانتظار تسجيل الدخول والاعتماد`
-        : 'حساب مُرحَّل — بانتظار تسجيل الدخول والاعتماد',
-      role: 'VISITOR' as AppUserRole,
-      active: false,
-      updatedBy: 'migrated',
-      createdAt: normalizeTimestamp(pick(raw, ['_migratedAt'])),
-      updatedAt: normalizeTimestamp(pick(raw, ['_migratedAt'])),
-    };
-  });
+export async function loadMigratedUsersReadOnly(
+  maxDocs = 250,
+  forceRefresh = false,
+): Promise<UserRoleRecord[]> {
+  const result = await cachedFetch<UserRoleRecord[]>(
+    `v3:migratedUsers:${maxDocs}:v1`,
+    CACHE_TTL.USERS_ROLES_MS,
+    async () => {
+      const docs = await fetchMigratedDocsSafe('users', maxDocs);
+      return docs.map((d) => {
+        const raw = d.data;
+        const email = asStr(pick(raw, ['email']), 160);
+        const displayName = asStr(pick(raw, ['displayName', 'name']), 120) || email.split('@')[0] || d.id;
+        const company = asStr(pick(raw, ['company', 'companyName']), 100) || undefined;
+        const legacyRole = asStr(pick(raw, ['legacyRole', 'mappedTargetRole']), 40);
+        return {
+          uid: `migrated-${d.id}`,
+          email,
+          displayName,
+          company,
+          notes: legacyRole
+            ? `حساب مُرحَّل (الدور السابق: ${legacyRole}) — بانتظار تسجيل الدخول والاعتماد`
+            : 'حساب مُرحَّل — بانتظار تسجيل الدخول والاعتماد',
+          role: 'VISITOR' as AppUserRole,
+          active: false,
+          updatedBy: 'migrated',
+          createdAt: normalizeTimestamp(pick(raw, ['_migratedAt'])),
+          updatedAt: normalizeTimestamp(pick(raw, ['_migratedAt'])),
+        };
+      });
+    },
+    { forceRefresh, persistLocal: true },
+  );
+
+  return result.data;
 }

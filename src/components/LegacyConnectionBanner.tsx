@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -21,7 +21,6 @@ import {
   getReadMetrics,
   resetQuotaCircuitManually,
 } from '../lib/readOptimizer';
-import { auth } from '../lib/firebase';
 import {
   buildPairedAuditRows,
   runV3CollectionAudit,
@@ -81,7 +80,7 @@ function renderAuditCellBadge(
 
 export function LegacyConnectionBanner() {
   const [expanded, setExpanded] = useState(false);
-  const [v3Expanded, setV3Expanded] = useState(true);
+  const [v3Expanded, setV3Expanded] = useState(false);
   const [v3Loading, setV3Loading] = useState(false);
   const [v3Report, setV3Report] = useState<V3AuditReport | null>(null);
   const [v3RunError, setV3RunError] = useState<string | null>(null);
@@ -93,11 +92,17 @@ export function LegacyConnectionBanner() {
   const isMismatch = currentProjectId !== LEGACY_PROJECT_ID;
   const metrics = getReadMetrics();
 
-  const runV3Audit = useCallback(async (forceRefresh = false) => {
+  // Strictly manual trigger ONLY — never auto-runs getCountFromServer on login/mount.
+  const runV3Audit = useCallback(async (forceRefresh = true) => {
+    setV3Expanded(true);
     setV3Loading(true);
     setV3RunError(null);
     try {
-      const report = await runV3CollectionAudit({ logToConsole: true, forceRefresh });
+      const report = await runV3CollectionAudit({
+        logToConsole: true,
+        forceRefresh,
+        includeRoot: false, // Empty root paths disabled to protect daily read quota
+      });
       setV3Report(report);
     } catch (err) {
       setV3RunError(err instanceof Error ? err.message : String(err));
@@ -106,13 +111,6 @@ export function LegacyConnectionBanner() {
       setTick((t) => t + 1);
     }
   }, []);
-
-  useEffect(() => {
-    // Runs automatically as soon as AdminDashboard mounts with an authenticated ADMIN user
-    if (auth.currentUser) {
-      void runV3Audit(false);
-    }
-  }, [runV3Audit]);
 
   const runSingleSafeProbe = async () => {
     setProbing(true);
@@ -128,14 +126,13 @@ export function LegacyConnectionBanner() {
   };
 
   const badge = probeResult ? STATUS_BADGE_MAP[probeResult.status] : null;
-  const pairedRows = v3Report ? buildPairedAuditRows(v3Report) : [];
+  const pairedRows = v3Report ? buildPairedAuditRows(v3Report).filter((r) => r.hasMigrated) : [];
   const errorCount = pairedRows.filter(
     (r) =>
-      r.rootStatus === 'PERMISSION_DENIED' ||
-      r.rootStatus === 'ERROR' ||
       r.migratedStatus === 'PERMISSION_DENIED' ||
       r.migratedStatus === 'ERROR',
   ).length;
+  const upgradeUrl = `https://console.firebase.google.com/project/${currentProjectId}/firestore/databases/${currentDatabaseId}/data?openUpgradeDialog=true`;
 
   return (
     <div className="no-print bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-2xl overflow-hidden shadow-lg text-amber-100">
@@ -143,20 +140,34 @@ export function LegacyConnectionBanner() {
         <div className="flex items-start gap-2.5 text-amber-100">
           <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-relaxed">
-            <span className="font-bold text-amber-200">وضع القراءة فقط مفعّل (Read-Only Safety):</span>{' '}
-            تم إيقاف جميع عمليات الإضافة والتعديل والحذف والاستيراد أثناء إعادة ربط البيانات التاريخية.
-            {isMismatch && (
+            <span className="font-bold text-amber-200">وضع القراءة فقط + حماية الحصة (30m Cache):</span>{' '}
+            تم تعطيل الفحص التلقائي والمسار الجذري الفارغ لتوفير قراءات Firestore.
+            {metrics.quotaTripped && (
               <span className="block mt-1 font-semibold text-rose-200">
                 <AlertTriangle className="w-3.5 h-3.5 inline-block ml-1 -mt-0.5 text-rose-300" />
-                عدم تطابق في المشروع: التطبيق الحالي متصل بـ{' '}
+                تم تجاوز الحصة المجانية اليومية (تُجدَّد منتصف الليل بتوقيت المحيط الهادئ / Pacific).{' '}
+                <a
+                  href={upgradeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-amber-200 hover:text-white"
+                >
+                  فتح ترقية Firestore
+                </a>
+              </span>
+            )}
+            {isMismatch && !metrics.quotaTripped && (
+              <span className="block mt-1 font-semibold text-rose-200">
+                <AlertTriangle className="w-3.5 h-3.5 inline-block ml-1 -mt-0.5 text-rose-300" />
+                المشروع النشط:{' '}
                 <code dir="ltr" className="px-1.5 py-0.5 bg-slate-950/50 border border-white/15 rounded font-mono text-[11px] text-amber-200">
                   {currentProjectId}
                 </code>{' '}
-                بينما بيانات V2 الأصلية على{' '}
+                (الأصلي للقراءة فقط:{' '}
                 <code dir="ltr" className="px-1.5 py-0.5 bg-slate-950/50 border border-white/15 rounded font-mono text-[11px] text-amber-200">
                   {LEGACY_PROJECT_ID} {LEGACY_DATABASE_ID}
                 </code>
-                .
+                ).
               </span>
             )}
           </div>
@@ -177,17 +188,22 @@ export function LegacyConnectionBanner() {
           )}
           <button
             type="button"
+            onClick={() => void runV3Audit(true)}
+            disabled={v3Loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-sky-500/25 border border-sky-400/45 text-sky-100 rounded-lg hover:bg-sky-500/35 disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${v3Loading ? 'animate-spin' : ''}`} />
+            إعادة فحص
+          </button>
+          <button
+            type="button"
             onClick={() => setV3Expanded((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-500/25 border border-emerald-400/45 text-emerald-100 rounded-lg hover:bg-emerald-500/35 cursor-pointer"
           >
             <Activity className={`w-3.5 h-3.5 ${v3Loading ? 'animate-pulse' : ''}`} />
             <span>
-              تشخيص V3 المباشر
-              {v3Report
-                ? ` (الجذري: ${v3Report.totalRootDocs} | المُرحَّل: ${v3Report.totalMigratedDocs})`
-                : v3Loading
-                  ? ' (جاري الفحص...)'
-                  : ''}
+              تشخيص V3 اليدوي
+              {v3Report ? ` (${v3Report.totalMigratedDocs})` : ''}
             </span>
             {errorCount > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-rose-500/35 border border-rose-400/45 text-rose-100 text-[10px]">
@@ -222,12 +238,9 @@ export function LegacyConnectionBanner() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Database className="w-4 h-4 text-sky-300 shrink-0" />
-              <span className="font-bold text-white">تقرير فحص أعداد المستندات المباشر — V3:</span>
+              <span className="font-bold text-white">فحص أعداد المستندات اليدوي (migratedLegacy فقط):</span>
               <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-white/15 font-mono text-[10px] text-sky-200">
                 {currentProjectId}
-              </code>
-              <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-white/15 font-mono text-[10px] text-slate-300">
-                {currentDatabaseId}
               </code>
               {v3Report && (
                 <span className="text-[10px] text-slate-300">
@@ -242,7 +255,7 @@ export function LegacyConnectionBanner() {
               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-sky-500/20 border border-sky-400/40 text-sky-100 rounded-lg hover:bg-sky-500/30 disabled:opacity-60 cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${v3Loading ? 'animate-spin' : ''}`} />
-              إعادة فحص الأعداد (getCountFromServer)
+              إعادة فحص
             </button>
           </div>
 
@@ -252,9 +265,15 @@ export function LegacyConnectionBanner() {
             </div>
           )}
 
+          {!v3Loading && !v3Report && (
+            <div className="px-3 py-3 rounded-lg bg-slate-950/40 border border-white/10 text-xs text-slate-200 text-center">
+              تم تعطيل التشغيل التلقائي لـ <code dir="ltr" className="font-mono text-sky-200">getCountFromServer</code> وفحص المسارات الجذرية الفارغة لحماية الحصة. اضغط <strong>«إعادة فحص»</strong> للتشغيل اليدوي.
+            </div>
+          )}
+
           {v3Loading && !v3Report && (
             <div className="px-3 py-4 rounded-lg bg-slate-950/40 border border-white/10 text-xs text-slate-200 text-center">
-              جاري تنفيذ <code dir="ltr" className="font-mono text-sky-200">getCountFromServer</code> على جميع المجموعات الجذرية و <code dir="ltr" className="font-mono text-sky-200">migratedLegacy/{'{collection}'}/docs</code>...
+              جاري تنفيذ <code dir="ltr" className="font-mono text-sky-200">getCountFromServer</code> على <code dir="ltr" className="font-mono text-sky-200">migratedLegacy/{'{collection}'}/docs</code> فقط...
             </div>
           )}
 
@@ -262,8 +281,8 @@ export function LegacyConnectionBanner() {
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                 <div className="bg-slate-950/45 border border-white/15 rounded-xl px-3 py-2">
-                  <div className="text-slate-300">إجمالي الجذري (Root)</div>
-                  <div className="font-black text-base text-white">{v3Report.totalRootDocs}</div>
+                  <div className="text-slate-300">المسار الجذري (Root)</div>
+                  <div className="font-bold text-xs text-slate-400 mt-1">معطّل لحماية الحصة</div>
                 </div>
                 <div className="bg-slate-950/45 border border-emerald-400/25 rounded-xl px-3 py-2">
                   <div className="text-emerald-200/80">إجمالي المُرحَّل (migratedLegacy)</div>
@@ -284,18 +303,14 @@ export function LegacyConnectionBanner() {
                   <thead className="sticky top-0 bg-slate-900/95 backdrop-blur-md z-10">
                     <tr className="text-slate-200 border-b border-white/15">
                       <th className="py-2 px-3 font-bold">اسم المجموعة</th>
-                      <th className="py-2 px-3 font-bold text-center">المسار الجذري (<code dir="ltr" className="font-mono text-[10px]">/{'{col}'}</code>)</th>
                       <th className="py-2 px-3 font-bold text-center"><code dir="ltr" className="font-mono text-[10px]">migratedLegacy/{'{col}'}/docs</code></th>
                       <th className="py-2 px-3 font-bold">رسالة الخطأ / الملاحظة</th>
                     </tr>
                   </thead>
                   <tbody>
                     {pairedRows.map((row) => {
-                      const errParts: string[] = [];
-                      if (row.rootError) errParts.push(`root: ${row.rootError}`);
-                      if (row.migratedError) errParts.push(`migratedLegacy: ${row.migratedError}`);
-                      const hasErr = errParts.length > 0;
-                      const hasData = (row.rootCount ?? 0) > 0 || (row.migratedCount ?? 0) > 0;
+                      const hasErr = Boolean(row.migratedError);
+                      const hasData = (row.migratedCount ?? 0) > 0;
                       return (
                         <tr
                           key={row.name}
@@ -311,13 +326,10 @@ export function LegacyConnectionBanner() {
                             {row.name}
                           </td>
                           <td className="py-1.5 px-3 text-center">
-                            {renderAuditCellBadge(row.hasRoot, row.rootCount, row.rootStatus)}
-                          </td>
-                          <td className="py-1.5 px-3 text-center">
                             {renderAuditCellBadge(row.hasMigrated, row.migratedCount, row.migratedStatus)}
                           </td>
                           <td className="py-1.5 px-3 text-[10px] font-mono text-rose-200 max-w-md break-words" dir="ltr">
-                            {hasErr ? errParts.join(' | ') : <span className="text-slate-500">—</span>}
+                            {hasErr ? row.migratedError : <span className="text-slate-500">—</span>}
                           </td>
                         </tr>
                       );

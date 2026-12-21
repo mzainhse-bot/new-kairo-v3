@@ -7,7 +7,6 @@ import {
   Clock,
   ExternalLink,
   Eye,
-  Radio,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -26,7 +25,6 @@ import {
   formatCairoDateLabelAr,
   formatCairoTimeExactAr,
   loadTodayActivityLogs,
-  subscribeTodayActivityLogs,
   type ActivityEntityType,
   type ActivityLogEntry,
 } from '../lib/activityLogService';
@@ -63,7 +61,6 @@ export function TodayActivityView({
   const [entries, setEntries] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [liveMode, setLiveMode] = useState(false);
 
   const [selectedUser, setSelectedUser] = useState<string>('all');
   const [selectedType, setSelectedType] = useState<'all' | ActivityEntityType>('all');
@@ -72,7 +69,7 @@ export function TodayActivityView({
 
   const todayLabel = useMemo(() => formatCairoDateLabelAr(new Date()), []);
 
-  const fetchToday = useCallback(async () => {
+  const fetchToday = useCallback(async (forceRefresh = false) => {
     if (!isAuthorized) {
       setLoading(false);
       return;
@@ -80,7 +77,7 @@ export function TodayActivityView({
     setLoading(true);
     setError(null);
     try {
-      const rows = await loadTodayActivityLogs();
+      const rows = await loadTodayActivityLogs(new Date(), forceRefresh);
       setEntries(rows);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذّر تحميل سجل نشاط اليوم.';
@@ -99,23 +96,9 @@ export function TodayActivityView({
       setLoading(false);
       return;
     }
-    if (liveMode) {
-      setLoading(true);
-      setError(null);
-      const unsub = subscribeTodayActivityLogs(
-        (rows) => {
-          setEntries(rows);
-          setLoading(false);
-        },
-        () => {
-          setError('تعذّر الاتصال اللحظي بسجل اليوم. جرّب التحديث اليدوي.');
-          setLoading(false);
-        },
-      );
-      return () => unsub();
-    }
-    void fetchToday();
-  }, [isAuthorized, liveMode, fetchToday]);
+    // Strictly one-shot 30-min cached read — NO onSnapshot live listeners to protect daily quota.
+    void fetchToday(false);
+  }, [isAuthorized, fetchToday]);
 
   const stats = useMemo(() => computeTodayActivityStats(entries), [entries]);
 
@@ -170,23 +153,14 @@ export function TodayActivityView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setLiveMode((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-              liveMode
-                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
-                : 'bg-white/5 text-slate-200 border-white/15 hover:bg-white/10'
-            }`}
-          >
-            <Radio className={`w-3.5 h-3.5 ${liveMode ? 'text-emerald-300' : 'text-slate-400'}`} />
-            {liveMode ? 'تحديث لحظي مفعّل' : 'تفعيل التحديث اللحظي'}
-          </button>
+          <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-white/15 bg-white/5 text-[11px] font-semibold text-slate-300">
+            كاش 30 دقيقة (بدون onSnapshot)
+          </span>
 
           <button
             type="button"
             disabled={loading}
-            onClick={() => void fetchToday()}
+            onClick={() => void fetchToday(true)}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold disabled:opacity-60 transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

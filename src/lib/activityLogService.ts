@@ -16,7 +16,13 @@ import type { NavViewId, PortalModuleId } from '../types';
 import type { AppUserRole } from './authErrors';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
-import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import {
+  CACHE_TTL,
+  cachedFetch,
+  isQuotaError,
+  recordNetworkQuery,
+  tripQuotaCircuit,
+} from './readOptimizer';
 
 export const CAIRO_TIMEZONE = 'Africa/Cairo';
 
@@ -321,14 +327,33 @@ function buildTodayQuery(now: Date = new Date()) {
 /**
  * Fetches ONLY today's activity logs (from 00:00:00 Africa/Cairo onwards) from V3 Firestore.
  */
-export async function loadTodayActivityLogs(now: Date = new Date()): Promise<ActivityLogEntry[]> {
+export async function loadTodayActivityLogs(
+  now: Date = new Date(),
+  forceRefresh = false,
+): Promise<ActivityLogEntry[]> {
   const todayKey = getCairoDateKey(now);
   try {
-    const snap = await getDocs(buildTodayQuery(now));
-    recordNetworkQuery(Math.max(1, snap.docs.length));
-    return snap.docs
-      .map((d) => mapDocToEntry(d.id, d.data() as Record<string, unknown>))
-      .filter((e) => !e.dateKey || e.dateKey === todayKey);
+    const result = await cachedFetch<ActivityLogEntry[]>(
+      `activity:today:${todayKey}:v1`,
+      CACHE_TTL.ACTIVITY_TODAY_MS,
+      async () => {
+        const snap = await getDocs(buildTodayQuery(now));
+        recordNetworkQuery(Math.max(1, snap.docs.length));
+        return snap.docs
+          .map((d) => mapDocToEntry(d.id, d.data() as Record<string, unknown>))
+          .filter((e) => !e.dateKey || e.dateKey === todayKey);
+      },
+      { forceRefresh, persistLocal: true },
+    );
+    return result.data.map((e) => ({
+      ...e,
+      createdAtDate:
+        e.createdAtDate instanceof Date
+          ? e.createdAtDate
+          : typeof e.createdAtDate === 'string'
+            ? new Date(e.createdAtDate)
+            : null,
+    }));
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');

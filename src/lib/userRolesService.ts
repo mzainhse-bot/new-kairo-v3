@@ -13,7 +13,14 @@ import {
 import type { User } from 'firebase/auth';
 import type { AppUserRole } from './authErrors';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
-import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import {
+  CACHE_TTL,
+  cachedFetch,
+  invalidateCache,
+  isQuotaError,
+  recordNetworkQuery,
+  tripQuotaCircuit,
+} from './readOptimizer';
 import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
 
 /**
@@ -184,43 +191,58 @@ export async function registerPendingVisitorIfMissing(user: User): Promise<void>
   }
 }
 
-export async function listUserRolesForAdmin(maxDocs = 200): Promise<UserRoleRecord[]> {
+export async function listUserRolesForAdmin(
+  maxDocs = 200,
+  forceRefresh = false,
+): Promise<UserRoleRecord[]> {
   try {
-    const q = query(collection(db, 'userRoles'), limit(Math.max(1, Math.min(200, maxDocs))));
-    const [snap, migratedUsers] = await Promise.all([
-      getDocs(q),
-      loadMigratedUsersReadOnly(maxDocs),
-    ]);
-    recordNetworkQuery(Math.max(1, snap.size), false);
-    const items: UserRoleRecord[] = snap.docs.map((d) => {
-      const data = d.data() as Partial<UserRoleRecord>;
-      const rawRole = String(data.role || 'VISITOR').trim().toUpperCase() as AppUserRole;
-      const role: AppUserRole = rawRole in ROLE_META ? rawRole : 'VISITOR';
-      return {
-        uid: d.id,
-        email: typeof data.email === 'string' ? data.email : '',
-        displayName: typeof data.displayName === 'string' && data.displayName.trim()
-          ? data.displayName
-          : (typeof data.email === 'string' ? data.email.split('@')[0] : 'مستخدم'),
-        company: typeof data.company === 'string' ? data.company : undefined,
-        notes: typeof data.notes === 'string' ? data.notes : undefined,
-        role,
-        active: data.active === true && role !== 'VISITOR',
-        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
-        createdAt: data.createdAt ?? null,
-        updatedAt: data.updatedAt ?? null,
-      };
-    });
+    const safeLimit = Math.max(1, Math.min(200, maxDocs));
+    const result = await cachedFetch<UserRoleRecord[]>(
+      `users:rolesList:${safeLimit}:v1`,
+      CACHE_TTL.USERS_ROLES_MS,
+      async () => {
+        const q = query(collection(db, 'userRoles'), limit(safeLimit));
+        const [snap, migratedUsers] = await Promise.all([
+          getDocs(q),
+          loadMigratedUsersReadOnly(safeLimit, forceRefresh),
+        ]);
+        recordNetworkQuery(Math.max(1, snap.size), false);
+        const items: UserRoleRecord[] = snap.docs.map((d) => {
+          const data = d.data() as Partial<UserRoleRecord>;
+          const rawRole = String(data.role || 'VISITOR').trim().toUpperCase() as AppUserRole;
+          const role: AppUserRole = rawRole in ROLE_META ? rawRole : 'VISITOR';
+          return {
+            uid: d.id,
+            email: typeof data.email === 'string' ? data.email : '',
+            displayName:
+              typeof data.displayName === 'string' && data.displayName.trim()
+                ? data.displayName
+                : typeof data.email === 'string'
+                  ? data.email.split('@')[0]
+                  : 'مستخدم',
+            company: typeof data.company === 'string' ? data.company : undefined,
+            notes: typeof data.notes === 'string' ? data.notes : undefined,
+            role,
+            active: data.active === true && role !== 'VISITOR',
+            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        });
 
-    const seenEmails = new Set(items.map((u) => u.email.trim().toLowerCase()).filter(Boolean));
-    for (const mu of migratedUsers) {
-      const emailKey = mu.email.trim().toLowerCase();
-      if (emailKey && seenEmails.has(emailKey)) continue;
-      if (emailKey) seenEmails.add(emailKey);
-      items.push(mu);
-    }
+        const seenEmails = new Set(items.map((u) => u.email.trim().toLowerCase()).filter(Boolean));
+        for (const mu of migratedUsers) {
+          const emailKey = mu.email.trim().toLowerCase();
+          if (emailKey && seenEmails.has(emailKey)) continue;
+          if (emailKey) seenEmails.add(emailKey);
+          items.push(mu);
+        }
 
-    return sortUserRolesForAdmin(items);
+        return sortUserRolesForAdmin(items);
+      },
+      { forceRefresh, persistLocal: true },
+    );
+    return result.data;
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
@@ -297,6 +319,8 @@ export async function setUserRoleAsAdmin({
     }
 
     await batch.commit();
+    invalidateCache('users:rolesList');
+    invalidateCache('users:leaderboardAux');
     return {
       ...target,
       role: nextRole,
@@ -390,6 +414,8 @@ export async function createOrAssignUserRoleAsAdmin({
     }
 
     await batch.commit();
+    invalidateCache('users:rolesList');
+    invalidateCache('users:leaderboardAux');
     return {
       uid: cleanUid,
       email: cleanEmail,

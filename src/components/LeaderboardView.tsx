@@ -361,7 +361,7 @@ export function LeaderboardView({
 
   const effectiveSearch = (localSearch || globalSearch).trim().toLowerCase();
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (forceRefresh = false) => {
     if (!isAuthorized) {
       setLoading(false);
       return;
@@ -375,6 +375,7 @@ export function LeaderboardView({
         permits,
         records,
         portalEntries,
+        forceRefresh,
       });
       setEntries(result.entries);
       setIsPartialDirectory(result.isPartialDirectory);
@@ -390,7 +391,7 @@ export function LeaderboardView({
   }, [isAuthorized, currentUser, currentRole, permits, records, portalEntries]);
 
   useEffect(() => {
-    void fetchData();
+    void fetchData(false);
   }, [fetchData]);
 
   const companyOptions = useMemo(() => {
@@ -505,7 +506,7 @@ export function LeaderboardView({
           <button
             type="button"
             disabled={loading}
-            onClick={() => void fetchData()}
+            onClick={() => void fetchData(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 rounded-xl cursor-pointer transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

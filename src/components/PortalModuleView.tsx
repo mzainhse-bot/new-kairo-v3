@@ -1,14 +1,19 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  Image as ImageIcon,
   Pencil,
   Plus,
   Printer,
   QrCode,
   Search,
   Trash2,
+  Trophy,
+  Upload,
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -72,6 +77,53 @@ function safeParseJson<T>(raw: string | undefined, fallback: T): T {
   }
 }
 
+function extractEntryImages(entry: PortalEntry): string[] {
+  const out: string[] = [];
+  const pushSafe = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const s = val.trim();
+    if (!s || s.startsWith('[OVERSIZED_BASE64') || s.startsWith('[base64 image')) return;
+    if (/^https?:\/\//i.test(s) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s)) {
+      if (!out.includes(s)) out.push(s);
+    }
+  };
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  if (Array.isArray(parsed.images)) parsed.images.forEach(pushSafe);
+  if (Array.isArray(parsed.photos)) parsed.photos.forEach(pushSafe);
+  const dynamicEntry = entry as PortalEntry & { images?: unknown; photos?: unknown };
+  if (Array.isArray(dynamicEntry.images)) dynamicEntry.images.forEach(pushSafe);
+  if (Array.isArray(dynamicEntry.photos)) dynamicEntry.photos.forEach(pushSafe);
+  return out;
+}
+
+async function compressImageToDataUrl(file: File, maxDim = 640, quality = 0.55): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذّر قراءة ملف الصورة.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('ملف الصورة غير صالح.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('تعذّر ضغط الصورة في المتصفح.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function PortalModuleView({
   moduleId,
   entries,
@@ -83,6 +135,7 @@ export function PortalModuleView({
 }: PortalModuleViewProps) {
   const meta = PORTAL_MODULES[moduleId];
   const isInspection = INSPECTION_MODULE_IDS.includes(moduleId);
+  const isViolations = moduleId === 'contractor_violation';
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -134,6 +187,16 @@ export function PortalModuleView({
   const [accClasses, setAccClasses] = useState<string[]>([]);
   const [ncwChecks, setNcwChecks] = useState<string[]>([]);
   const [momItems, setMomItems] = useState<MomActionItem[]>([]);
+  const [violationImages, setViolationImages] = useState<string[]>([]);
+  const [isDraggingImg, setIsDraggingImg] = useState(false);
+  const [compressingImgs, setCompressingImgs] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    index: number;
+    title: string;
+    refCode?: string;
+  } | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
@@ -196,6 +259,36 @@ export function PortalModuleView({
     return { total, closed, open, fail, closePct, totalFines, totalAttendance, totalHours, expiringSoon, overdue };
   }, [moduleEntries, moduleId]);
 
+  const violationStats = useMemo(() => {
+    if (!isViolations) {
+      return {
+        top3: [] as Array<{ name: string; totalAmount: number; count: number; pctOfTop: number }>,
+        uniqueCompanies: 0,
+        totalImages: 0,
+      };
+    }
+    const map = new Map<string, { name: string; totalAmount: number; count: number }>();
+    let totalImages = 0;
+    for (const e of moduleEntries) {
+      const compName = (e.contractor || '').trim() || 'غير محدد';
+      const amt = Number(e.amount) || 0;
+      const prev = map.get(compName) || { name: compName, totalAmount: 0, count: 0 };
+      prev.totalAmount += Math.max(0, amt);
+      prev.count += 1;
+      map.set(compName, prev);
+      totalImages += extractEntryImages(e).length;
+    }
+    const sorted = Array.from(map.values()).sort(
+      (a, b) => b.totalAmount - a.totalAmount || b.count - a.count,
+    );
+    const maxAmt = sorted[0]?.totalAmount || 0;
+    const top3 = sorted.slice(0, 3).map((item) => ({
+      ...item,
+      pctOfTop: maxAmt > 0 ? Math.round((item.totalAmount / maxAmt) * 100) : item.count > 0 ? 100 : 0,
+    }));
+    return { top3, uniqueCompanies: sorted.length, totalImages };
+  }, [isViolations, moduleEntries]);
+
   const repeatOffenders = useMemo(() => {
     if (moduleId !== 'employee_violation') return [];
     const map = new Map<string, { name: string; code: string; count: number; lastAction: string }>();
@@ -223,6 +316,8 @@ export function PortalModuleView({
     setAccClasses([]);
     setNcwChecks([]);
     setMomItems([]);
+    setViolationImages([]);
+    setIsDraggingImg(false);
     setForm({
       module: moduleId,
       title: '',
@@ -276,6 +371,8 @@ export function PortalModuleView({
     setAccClasses(Array.isArray(parsedExtra.accClasses) ? (parsedExtra.accClasses as string[]) : []);
     setNcwChecks(Array.isArray(parsedExtra.ncwChecks) ? (parsedExtra.ncwChecks as string[]) : []);
     setMomItems(Array.isArray(parsedExtra.momItems) ? (parsedExtra.momItems as MomActionItem[]) : []);
+    setViolationImages(isViolations ? extractEntryImages(entry) : []);
+    setIsDraggingImg(false);
     setForm({
       module: moduleId,
       title: entry.title,
@@ -366,6 +463,10 @@ export function PortalModuleView({
     if (moduleId === 'accident') extraObj = { accClasses };
     if (moduleId === 'employee_violation') extraObj = { ncwChecks };
     if (moduleId === 'minutes') extraObj = { momItems };
+    if (isViolations) {
+      const existingExtra = safeParseJson<Record<string, unknown>>(form.extraJson, {});
+      extraObj = { ...existingExtra, images: violationImages };
+    }
 
     const computedQty =
       moduleId === 'minutes' && momItems.length > 0
@@ -401,6 +502,36 @@ export function PortalModuleView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleViolationFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of files) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.5);
+        compressed.push(dataUrl);
+      }
+      setViolationImages((prev) => [...prev, ...compressed].slice(0, 6));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  };
+
+  const handleViolationDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingImg(false);
+    void handleViolationFiles(e.dataTransfer.files);
   };
 
   const handleDelete = async (entry: PortalEntry) => {
@@ -451,13 +582,25 @@ export function PortalModuleView({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div
+        className={`no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4 ${
+          isViolations
+            ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white shadow-xl'
+            : ''
+        }`}
+      >
         <div>
-          <h1 className="text-2xl font-extrabold text-[#0f223d] flex flex-wrap items-center gap-2">
+          <h1
+            className={`text-2xl font-extrabold flex flex-wrap items-center gap-2 ${
+              isViolations ? 'text-white' : 'text-[#0f223d]'
+            }`}
+          >
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
-          <p className="text-xs text-slate-500 mt-1">{meta.description}</p>
+          <p className={`text-xs mt-1 ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
+            {meta.description}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -465,7 +608,11 @@ export function PortalModuleView({
             type="button"
             onClick={handleExportCsv}
             disabled={filtered.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer ${
+              isViolations
+                ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
+                : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
+            }`}
           >
             <Download className="w-4 h-4" />
             CSV
@@ -473,7 +620,11 @@ export function PortalModuleView({
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl cursor-pointer ${
+              isViolations
+                ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
+                : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
+            }`}
           >
             <Printer className="w-4 h-4" />
             طباعة
@@ -481,7 +632,7 @@ export function PortalModuleView({
           <button
             type="button"
             onClick={openAdd}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] whitespace-nowrap cursor-pointer shadow-lg"
           >
             <Plus className="w-4 h-4" />
             إضافة سجل جديد
@@ -491,9 +642,19 @@ export function PortalModuleView({
 
       {/* KPI Strip tailored per module */}
       <section className="no-print grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-semibold text-slate-500">إجمالي السجلات</div>
-          <div className="text-2xl font-extrabold font-mono text-[#0f223d] mt-1">{kpis.total}</div>
+        <div
+          className={
+            isViolations
+              ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl'
+              : 'bg-white border border-slate-200 rounded-xl p-4'
+          }
+        >
+          <div className={`text-xs font-semibold ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
+            {isViolations ? 'إجمالي المخالفات' : 'إجمالي السجلات'}
+          </div>
+          <div className={`text-2xl font-extrabold font-mono mt-1 ${isViolations ? 'text-white' : 'text-[#0f223d]'}`}>
+            {kpis.total}
+          </div>
         </div>
 
         {moduleId === 'weekly' ? (
@@ -513,21 +674,25 @@ export function PortalModuleView({
               </div>
             </div>
           </>
-        ) : moduleId === 'contractor_violation' ? (
+        ) : isViolations ? (
           <>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">إجمالي الغرامات (ج.م)</div>
-              <div className="text-2xl font-extrabold font-mono text-red-700 mt-1">
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">إجمالي المبالغ المخصومة (ج.م)</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
                 {kpis.totalFines.toLocaleString()}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">مفتوح</div>
-              <div className="text-2xl font-extrabold font-mono text-amber-700 mt-1">{kpis.open}</div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">شركات مقاولات مسجّلة</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {violationStats.uniqueCompanies}
+              </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">نسبة الإغلاق</div>
-              <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1">{kpis.closePct}%</div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">إجمالي الصور المرفقة</div>
+              <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
+                {violationStats.totalImages}
+              </div>
             </div>
           </>
         ) : isInspection ? (
@@ -563,8 +728,115 @@ export function PortalModuleView({
         )}
       </section>
 
+      {/* Top 3 Deducted Subcontractors (contractor_violation only) */}
+      {isViolations && (
+        <section className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white shadow-xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                <Trophy className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-white">
+                  أعلى 3 شركات من حيث المبالغ المخصومة
+                </h2>
+                <p className="text-[11px] text-slate-300">
+                  مرتّبة تلقائياً من الأعلى فالأقل من بيانات <code dir="ltr" className="font-mono text-amber-200">migratedLegacy/violations/docs</code> وسجلات V3
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {violationStats.top3.length === 0 ? (
+            <div className="rounded-xl border border-white/15 bg-slate-950/35 px-4 py-6 text-center text-xs text-slate-300">
+              لا توجد مخالفات مقاولين مسجّلة حتى الآن لحساب الترتيب.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {violationStats.top3.map((comp, idx) => {
+                const rank = idx + 1;
+                const cardCls =
+                  rank === 1
+                    ? 'border-amber-400/55 bg-gradient-to-br from-rose-600/30 via-amber-500/20 to-slate-950/55 shadow-lg shadow-rose-950/30'
+                    : rank === 2
+                      ? 'border-slate-300/35 bg-slate-950/45'
+                      : 'border-orange-400/35 bg-slate-950/45';
+                const badgeCls =
+                  rank === 1
+                    ? 'bg-gradient-to-br from-amber-400 to-rose-500 text-slate-950 border-amber-200/70'
+                    : rank === 2
+                      ? 'bg-slate-200/20 text-slate-100 border-slate-300/40'
+                      : 'bg-orange-500/25 text-orange-200 border-orange-400/45';
+                const barCls =
+                  rank === 1
+                    ? 'bg-gradient-to-l from-rose-500 via-amber-400 to-amber-300'
+                    : rank === 2
+                      ? 'bg-gradient-to-l from-slate-300 to-sky-300'
+                      : 'bg-gradient-to-l from-orange-500 to-amber-300';
+                const amountCls =
+                  rank === 1 ? 'text-amber-300' : rank === 2 ? 'text-slate-100' : 'text-orange-200';
+
+                return (
+                  <div
+                    key={comp.name}
+                    className={`rounded-2xl border p-4 space-y-3 backdrop-blur-md transition-transform hover:-translate-y-0.5 ${cardCls}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-slate-300">
+                          {rank === 1 ? 'الأعلى خصماً' : rank === 2 ? 'المركز الثاني' : 'المركز الثالث'}
+                        </div>
+                        <div className="text-base font-extrabold text-white truncate mt-0.5" title={comp.name}>
+                          {comp.name}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-xl border font-mono font-black text-sm ${badgeCls}`}
+                      >
+                        #{rank}
+                      </span>
+                    </div>
+
+                    <div className="flex items-end justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] text-slate-300">إجمالي المبلغ المخصوم</div>
+                        <div className={`text-xl font-black font-mono tabular-nums ${amountCls}`}>
+                          {comp.totalAmount.toLocaleString()} <span className="text-xs font-bold">ج.م</span>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap">
+                        {comp.count} {comp.count === 1 ? 'مخالفة' : 'مخالفات'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-slate-300">
+                        <span>المقارنة النسبية بالأعلى</span>
+                        <span className="font-mono font-bold text-white">{comp.pctOfTop}%</span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${barCls}`}
+                          style={{ width: `${Math.max(4, Math.min(100, comp.pctOfTop))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {error && (
-        <div className="no-print px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg">
+        <div
+          className={`no-print px-4 py-3 text-sm rounded-xl border ${
+            isViolations
+              ? 'text-rose-100 bg-rose-500/20 backdrop-blur-md border-rose-400/40'
+              : 'text-red-800 bg-red-50 border-red-200'
+          }`}
+        >
           {error}
         </div>
       )}
@@ -587,47 +859,181 @@ export function PortalModuleView({
       )}
 
       {/* Main Data Table */}
-      <section className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <section
+        className={`no-print overflow-hidden ${
+          isViolations
+            ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl text-white shadow-xl'
+            : 'bg-white border border-slate-200 rounded-xl'
+        }`}
+      >
+        <div
+          className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isViolations ? 'border-b border-white/15' : 'border-b border-slate-200'
+          }`}
+        >
           <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search
+              className={`w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+                isViolations ? 'text-slate-300' : 'text-slate-400'
+              }`}
+            />
             <input
               type="text"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
               placeholder="بحث بالعنوان، الكود، الموقع، المقاول، العامل..."
-              className="w-full pr-9 pl-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
+              className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
+                isViolations
+                  ? 'bg-slate-950/45 border border-white/20 text-white placeholder:text-slate-400 focus:ring-amber-400/60'
+                  : 'border border-slate-300 focus:ring-[#0f223d]'
+              }`}
             />
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | PortalEntryStatus)}
-            className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
-          >
-            <option value="all">كل الحالات</option>
-            {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
-              <option key={st} value={st}>
-                {PORTAL_STATUS_LABELS[st]}
-              </option>
-            ))}
-          </select>
+          {!isViolations && (
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | PortalEntryStatus)}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+            >
+              <option value="all">كل الحالات</option>
+              {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
+                <option key={st} value={st}>
+                  {PORTAL_STATUS_LABELS[st]}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {moduleEntries.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <div className="text-sm font-bold text-[#0f223d]">لا توجد سجلات في هذا القسم بعد</div>
+            <div className={`text-sm font-bold ${isViolations ? 'text-white' : 'text-[#0f223d]'}`}>
+              لا توجد سجلات في هذا القسم بعد
+            </div>
             <button
               type="button"
               onClick={openAdd}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               إضافة أول سجل
             </button>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500">لا توجد نتائج مطابقة للبحث.</div>
+          <div className={`p-10 text-center text-sm ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
+            لا توجد نتائج مطابقة للبحث.
+          </div>
+        ) : isViolations ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المقاول</th>
+                  <th className="py-3 px-4">الوصف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المبلغ المخصوم</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التاريخ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الصور المرفقة</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const imgs = extractEntryImages(item);
+                  const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors">
+                      <td className="py-3 px-4 font-mono text-xs font-bold text-amber-200 whitespace-nowrap" dir="ltr">
+                        {displayCode}
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        <div className="font-bold text-white">{item.contractor || 'غير محدد'}</div>
+                        {item.location && <div className="text-[11px] text-slate-300">{item.location}</div>}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-100 max-w-sm">
+                        <div className="font-semibold text-white">{item.title}</div>
+                        {item.notes && <div className="text-[11px] text-slate-300 line-clamp-1 mt-0.5">{item.notes}</div>}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-400/35 font-mono font-extrabold text-xs text-rose-200">
+                          {(item.amount || 0).toLocaleString()} ج.م
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-200 whitespace-nowrap" dir="ltr">
+                        {item.date || '—'}
+                      </td>
+                      <td className="py-3 px-4">
+                        {imgs.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {imgs.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`${item.id}-img-${idx}`}
+                                type="button"
+                                onClick={() =>
+                                  setLightboxState({
+                                    images: imgs,
+                                    index: idx,
+                                    title: item.title,
+                                    refCode: displayCode,
+                                  })
+                                }
+                                className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 transition-colors cursor-pointer shrink-0 bg-slate-950/60"
+                                title="اضغط لتكبير الصورة"
+                              >
+                                <img src={src} alt={`دليل مخالفة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {imgs.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxState({
+                                    images: imgs,
+                                    index: 3,
+                                    title: item.title,
+                                    refCode: displayCode,
+                                  })
+                                }
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer"
+                              >
+                                +{imgs.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
@@ -710,9 +1116,6 @@ export function PortalModuleView({
                               </span>
                             )}
                           </div>
-                        )}
-                        {moduleId === 'contractor_violation' && (
-                          <span className="font-mono font-bold text-red-700">{(item.amount || 0).toLocaleString()} ج.م</span>
                         )}
                         {moduleId === 'weekly' && (
                           <span className="font-mono font-bold text-[#0f223d]">
@@ -1123,16 +1526,86 @@ export function PortalModuleView({
               )}
 
               {moduleId === 'contractor_violation' && (
-                <div className="p-4 bg-red-50/50 border border-red-200 rounded-lg">
-                  <label className="block text-xs font-bold text-red-900 mb-1.5">قيمة الغرامة المالية (ج.م)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={10000000}
-                    value={form.amount || 0}
-                    onChange={(e) => setForm((p) => ({ ...p, amount: Number(e.target.value) }))}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-red-300 rounded-lg bg-white"
-                  />
+                <div className="space-y-4">
+                  <div className="p-4 bg-red-50/50 border border-red-200 rounded-lg">
+                    <label className="block text-xs font-bold text-red-900 mb-1.5">قيمة الغرامة المالية (ج.م)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10000000}
+                      value={form.amount || 0}
+                      onChange={(e) => setForm((p) => ({ ...p, amount: Number(e.target.value) }))}
+                      className="w-full px-3.5 py-2 text-sm font-mono border border-red-300 rounded-lg bg-white"
+                    />
+                  </div>
+
+                  {/* Multi-image evidence uploader — saved as images: string[] inside extraJson */}
+                  <div className="p-4 bg-slate-900/5 border border-slate-300 rounded-xl space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-[#0f223d]">
+                        إرفاق صورة أو أكثر للمخالفة (أدلة المصداقية)
+                      </label>
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {violationImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingImg(true);
+                      }}
+                      onDragLeave={() => setIsDraggingImg(false)}
+                      onDrop={handleViolationDrop}
+                      onClick={() => imageInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingImg
+                          ? 'border-[#f97316] bg-orange-50'
+                          : 'border-slate-300 bg-white hover:border-[#f97316]'
+                      }`}
+                    >
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleViolationFiles(e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-[#f97316] mb-1.5" />
+                      <div className="text-xs font-bold text-[#0f223d]">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار الصور أو اسحبها وأفلتها هنا'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        يدعم اختيار عدة صور معاً (JPG / PNG / WebP) وتُضغط تلقائياً قبل الحفظ
+                      </div>
+                    </div>
+
+                    {violationImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        {violationImages.map((src, idx) => (
+                          <div
+                            key={`preview-${idx}`}
+                            className="relative group aspect-square rounded-lg overflow-hidden border border-slate-300 bg-slate-100"
+                          >
+                            <img src={src} alt={`معاينة ${idx + 1}`} className="w-full h-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViolationImages((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1442,6 +1915,104 @@ export function PortalModuleView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox Modal for reviewing violation evidence images */}
+      {lightboxState && (
+        <div
+          className="no-print fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setLightboxState(null)}
+        >
+          <div
+            className="bg-slate-900/90 border border-white/20 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/15">
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white truncate">{lightboxState.title}</div>
+                <div className="text-[11px] font-mono text-amber-200">
+                  {lightboxState.refCode ? `${lightboxState.refCode} · ` : ''}
+                  صورة {lightboxState.index + 1} من {lightboxState.images.length}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLightboxState(null)}
+                className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                title="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative bg-slate-950/80 flex items-center justify-center min-h-[300px] max-h-[72vh] p-4">
+              <img
+                src={lightboxState.images[lightboxState.index]}
+                alt={`صورة مخالفة ${lightboxState.index + 1}`}
+                className="max-h-[66vh] max-w-full object-contain rounded-xl"
+              />
+              {lightboxState.images.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxState((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                            }
+                          : null,
+                      )
+                    }
+                    className="absolute right-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-900/80 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer"
+                    title="السابقة"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxState((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index + 1) % prev.images.length,
+                            }
+                          : null,
+                      )
+                    }
+                    className="absolute left-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-900/80 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer"
+                    title="التالية"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {lightboxState.images.length > 1 && (
+              <div className="flex items-center justify-center gap-2 px-4 py-3 border-t border-white/15 overflow-x-auto">
+                {lightboxState.images.map((src, idx) => (
+                  <button
+                    key={`lb-thumb-${idx}`}
+                    type="button"
+                    onClick={() =>
+                      setLightboxState((prev) => (prev ? { ...prev, index: idx } : null))
+                    }
+                    className={`w-12 h-12 rounded-lg overflow-hidden border-2 cursor-pointer shrink-0 ${
+                      idx === lightboxState.index
+                        ? 'border-amber-400'
+                        : 'border-white/20 opacity-60 hover:opacity-100'
+                    }`}
+                  >
+                    <img src={src} alt={`مصغّر ${idx + 1}`} className="w-full h-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
