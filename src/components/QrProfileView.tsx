@@ -111,8 +111,8 @@ export function QrProfileView({
   const qrUrl = card ? buildQrUrl(qrBaseUrl, card.code) : '';
 
   return (
-    <div className="relative isolate min-h-screen print:bg-white">
-      <NewKairoBackdrop variant="hero" />
+    <div className="rmed-glass-theme relative isolate min-h-screen text-white print:bg-white print:text-slate-900">
+      <NewKairoBackdrop variant="dashboard" />
 
       <div className="max-w-3xl mx-auto px-4 py-6 pb-16 space-y-5 print:p-0">
         {/* Compact navigation bar */}
@@ -149,7 +149,7 @@ export function QrProfileView({
         </div>
 
         {/* Header Banner */}
-        <div className="no-print bg-[#0f2a4d] text-white rounded-xl px-6 py-5 text-center">
+        <div className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl text-white rounded-2xl px-6 py-5 text-center">
           <div className="flex justify-center mb-1.5">
             <RmedLogo variant="dark" size="lg" />
           </div>

@@ -68,10 +68,10 @@ export function VisitorPendingScreen({
   }
 
   return (
-    <div className="relative isolate min-h-screen flex flex-col">
+    <div className="rmed-glass-theme relative isolate min-h-screen flex flex-col text-white">
       <NewKairoBackdrop variant="hero" />
 
-      <header className="backdrop-blur-md bg-slate-950/45 border-b border-white/15">
+      <header className="backdrop-blur-lg bg-slate-900/60 border-b border-white/15">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <RmedLogo variant="dark" size="md" />
           <div className="flex items-center gap-2">

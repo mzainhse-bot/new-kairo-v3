@@ -119,40 +119,40 @@ export function LegacyConnectionBanner() {
       </div>
 
       {probeResult && badge && (
-        <div className="px-4 py-2.5 bg-white/80 border-t border-amber-200 space-y-2 text-xs">
+        <div className="px-4 py-2.5 bg-slate-900/55 backdrop-blur-md border-t border-amber-400/25 space-y-2 text-xs text-slate-100">
           <div className="flex flex-wrap items-center gap-2">
             {probeResult.status === 'LOADED' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
             ) : (
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
             )}
-            <span className="font-bold text-slate-800" dir="ltr">
+            <span className="font-bold text-white" dir="ltr">
               {LEGACY_PROJECT_ID} / {probeResult.collection}:
             </span>
             <span className={`px-2 py-0.5 text-[10px] font-bold border rounded ${badge.cls}`} dir="ltr">
               {badge.label}
             </span>
             {probeResult.status === 'LOADED' && (
-              <span className="text-slate-700">
+              <span className="text-slate-200">
                 تمت قراءة {probeResult.count} سجل{probeResult.hasMore ? ' (يوجد المزيد)' : ''} — معرّفات عينة:{' '}
-                <span dir="ltr" className="font-mono text-[11px]">
+                <span dir="ltr" className="font-mono text-[11px] text-amber-200">
                   {probeResult.sampleDocIds.join(', ')}
                 </span>
               </span>
             )}
             {probeResult.errorMessage && (
-              <span className="text-slate-800">{probeResult.errorMessage}</span>
+              <span className="text-amber-100">{probeResult.errorMessage}</span>
             )}
           </div>
 
           {probeResult.status === 'LOADED' && probeResult.items.length > 0 && (
-            <div className="overflow-x-auto bg-white border border-emerald-200 rounded-lg p-2">
-              <div className="text-[11px] font-bold text-emerald-900 mb-1.5">
+            <div className="overflow-x-auto bg-slate-950/50 border border-emerald-400/30 rounded-lg p-2">
+              <div className="text-[11px] font-bold text-emerald-200 mb-1.5">
                 عينة حقيقية مسترجعة من {LEGACY_PROJECT_ID}/{probeResult.collection} (قراءة فقط — المعرّفات الأصلية محفوظة):
               </div>
               <table className="w-full text-right text-[11px] border-collapse">
                 <thead>
-                  <tr className="bg-emerald-50 text-emerald-950 border-b border-emerald-200">
+                  <tr className="bg-emerald-500/20 text-emerald-100 border-b border-white/15">
                     <th className="py-1.5 px-2 font-bold">Original Doc ID</th>
                     <th className="py-1.5 px-2 font-bold">Code</th>
                     <th className="py-1.5 px-2 font-bold">Name</th>
@@ -162,12 +162,12 @@ export function LegacyConnectionBanner() {
                 </thead>
                 <tbody>
                   {probeResult.items.map((item, idx) => (
-                    <tr key={String(item.id || idx)} className="border-b border-slate-100">
-                      <td className="py-1 px-2 font-mono text-slate-800" dir="ltr">{String(item.id || '—')}</td>
-                      <td className="py-1 px-2 font-mono text-slate-800" dir="ltr">{String(item.code || item.employeeCode || item.empCode || '—')}</td>
-                      <td className="py-1 px-2 text-slate-900 font-semibold">{String(item.name || item.fullName || item.workerName || '—')}</td>
-                      <td className="py-1 px-2 text-slate-700">{String(item.company || item.contractor || '—')}</td>
-                      <td className="py-1 px-2 font-mono text-[10px] text-slate-500" dir="ltr">{Object.keys(item).sort().join(', ')}</td>
+                    <tr key={String(item.id || idx)} className="border-b border-white/10 hover:bg-white/10">
+                      <td className="py-1 px-2 font-mono text-amber-200" dir="ltr">{String(item.id || '—')}</td>
+                      <td className="py-1 px-2 font-mono text-slate-200" dir="ltr">{String(item.code || item.employeeCode || item.empCode || '—')}</td>
+                      <td className="py-1 px-2 text-white font-semibold">{String(item.name || item.fullName || item.workerName || '—')}</td>
+                      <td className="py-1 px-2 text-slate-200">{String(item.company || item.contractor || '—')}</td>
+                      <td className="py-1 px-2 font-mono text-[10px] text-slate-300" dir="ltr">{Object.keys(item).sort().join(', ')}</td>
                     </tr>
                   ))}
                 </tbody>

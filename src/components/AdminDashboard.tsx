@@ -932,7 +932,7 @@ export function AdminDashboard({
 
       {/* Right-hand Translucent Glass Sidebar */}
       <aside
-        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-[264px] shrink-0 bg-slate-900/65 backdrop-blur-lg border-l border-white/15 text-white flex flex-col transition-transform duration-200 lg:translate-x-0 ${
+        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-[264px] shrink-0 bg-slate-900/60 backdrop-blur-lg border-l border-white/15 text-white flex flex-col transition-transform duration-200 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
@@ -1030,7 +1030,7 @@ export function AdminDashboard({
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Unified Translucent Glass Top Header Bar */}
         <header
-          className="no-print sticky top-0 z-30 backdrop-blur-lg bg-slate-900/65 border-b border-white/15 text-white px-4 sm:px-6 py-2.5 min-h-16 flex flex-wrap items-center justify-between gap-3"
+          className="no-print sticky top-0 z-30 backdrop-blur-lg bg-slate-900/60 border-b border-white/15 text-white px-4 sm:px-6 py-2.5 min-h-16 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <button

@@ -216,7 +216,7 @@ function AppContent() {
 
   if (!authReady) {
     return (
-      <div className="relative isolate min-h-screen flex flex-col items-center justify-center gap-4 p-6">
+      <div className="rmed-glass-theme relative isolate min-h-screen flex flex-col items-center justify-center gap-4 p-6">
         <NewKairoBackdrop variant="hero" />
         <div className="backdrop-blur-md bg-slate-900/65 border border-white/15 rounded-2xl px-8 py-6 flex flex-col items-center gap-4 text-white">
           <RmedLogo variant="dark" size="lg" />
@@ -254,7 +254,7 @@ function AppContent() {
   const projectIsActive = !publicStats || publicStats.projectStatus === 'ACTIVE';
 
   return (
-    <div dir={t.dir} className="relative isolate min-h-screen flex flex-col text-white">
+    <div dir={t.dir} className="rmed-glass-theme relative isolate min-h-screen flex flex-col text-white">
       <NewKairoBackdrop variant="hero" />
 
       {/* Transparent Glass Header */}

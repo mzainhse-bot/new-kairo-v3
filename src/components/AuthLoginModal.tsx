@@ -121,14 +121,14 @@ export function AuthLoginModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
+      className="rmed-glass-theme fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={handleClose}
     >
       <div
-        className="bg-white/95 backdrop-blur-md rounded-2xl border border-white/40 w-full max-w-md overflow-hidden shadow-2xl"
+        className="bg-slate-900/65 backdrop-blur-lg rounded-2xl border border-white/20 w-full max-w-md overflow-hidden shadow-2xl text-white"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="bg-[#0f223d] px-6 py-4 flex items-center justify-between text-white">
+        <div className="bg-slate-950/45 border-b border-white/15 px-6 py-4 flex items-center justify-between text-white">
           <RmedLogo variant="dark" showSubtext />
           <button
             type="button"

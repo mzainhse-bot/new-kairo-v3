@@ -39,27 +39,47 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Global NEWKAIRO Glassmorphism layer for all internal tabs (skipped on print & .rmed-keep-light logos/CR80 badges) */
+/* Global NEWKAIRO Glassmorphism layer for all internal & public views (skipped on print & .rmed-keep-light logos/CR80 badges) */
 @media screen {
   .rmed-glass-theme .bg-white:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-white\/95:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-white\/90:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-white\/85:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
-  .rmed-glass-theme .bg-white\/80:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *) {
+  .rmed-glass-theme .bg-white\/80:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
+  .rmed-glass-theme .bg-white\/70:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
+  .rmed-glass-theme .bg-white\/60:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *) {
     background-color: rgba(15, 23, 42, 0.55) !important;
     backdrop-filter: blur(12px) !important;
     -webkit-backdrop-filter: blur(12px) !important;
     border-color: rgba(255, 255, 255, 0.2) !important;
-    color: #f8fafc;
+    color: #ffffff;
   }
 
+  .rmed-glass-theme .bg-\[\#f4f6f9\]:not(.rmed-keep-light):not(.badge-print-card *),
   .rmed-glass-theme .bg-slate-50:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-gray-50:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
+  .rmed-glass-theme .bg-gray-100:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-slate-100:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
+  .rmed-glass-theme .bg-slate-200:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *),
   .rmed-glass-theme .bg-slate-200\/70:not(.rmed-keep-light):not(.rmed-keep-light *):not(.badge-print-card):not(.badge-print-card *) {
     background-color: rgba(15, 23, 42, 0.42) !important;
     border-color: rgba(255, 255, 255, 0.14) !important;
     color: #f1f5f9;
+  }
+
+  /* Transparent table rows with subtle borders and hover highlight */
+  .rmed-glass-theme tbody tr:not(.rmed-keep-light *) {
+    background-color: transparent !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+  }
+  .rmed-glass-theme tbody tr:not(.rmed-keep-light *):hover {
+    background-color: rgba(255, 255, 255, 0.1) !important;
+  }
+  .rmed-glass-theme thead:not(.rmed-keep-light *),
+  .rmed-glass-theme thead tr:not(.rmed-keep-light *) {
+    background-color: rgba(15, 23, 42, 0.45) !important;
+    color: #e2e8f0 !important;
+    border-color: rgba(255, 255, 255, 0.15) !important;
   }
 
   .rmed-glass-theme .bg-blue-50:not(.rmed-keep-light *),
@@ -103,8 +123,9 @@
   .rmed-glass-theme .border-slate-100:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .border-slate-200:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .border-slate-300:not(.rmed-keep-light *):not(.badge-print-card *),
-  .rmed-glass-theme .border-gray-200:not(.rmed-keep-light *):not(.badge-print-card *) {
-    border-color: rgba(255, 255, 255, 0.16) !important;
+  .rmed-glass-theme .border-gray-200:not(.rmed-keep-light *):not(.badge-print-card *),
+  .rmed-glass-theme .border-gray-300:not(.rmed-keep-light *):not(.badge-print-card *) {
+    border-color: rgba(255, 255, 255, 0.18) !important;
   }
 
   .rmed-glass-theme .divide-slate-100 > :not(:first-child),
@@ -117,7 +138,7 @@
   .rmed-glass-theme .text-\[\#0f2a4d\]:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .text-slate-900:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .text-slate-800:not(.rmed-keep-light *):not(.badge-print-card *) {
-    color: #f8fafc !important;
+    color: #ffffff !important;
   }
 
   .rmed-glass-theme .text-slate-700:not(.rmed-keep-light *):not(.badge-print-card *),
@@ -128,11 +149,11 @@
   .rmed-glass-theme .text-emerald-900:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .text-amber-950:not(.rmed-keep-light *):not(.badge-print-card *),
   .rmed-glass-theme .text-amber-900:not(.rmed-keep-light *):not(.badge-print-card *) {
-    color: #e2e8f0 !important;
+    color: rgba(226, 232, 240, 0.92) !important;
   }
 
   .rmed-glass-theme .text-slate-500:not(.rmed-keep-light *):not(.badge-print-card *) {
-    color: #cbd5e1 !important;
+    color: rgba(226, 232, 240, 0.78) !important;
   }
 
   /* Readable hover states inside glass tables and cards */
@@ -141,18 +162,18 @@
     background-color: rgba(255, 255, 255, 0.1) !important;
   }
 
-  /* Glass inputs, selects & textareas */
+  /* Translucent glass inputs, selects & textareas matching bg-white/10 border-white/20 */
   .rmed-glass-theme input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.rmed-keep-light *),
   .rmed-glass-theme select:not(.rmed-keep-light *),
   .rmed-glass-theme textarea:not(.rmed-keep-light *) {
-    background-color: rgba(15, 23, 42, 0.58) !important;
-    border-color: rgba(255, 255, 255, 0.22) !important;
+    background-color: rgba(255, 255, 255, 0.1) !important;
+    border-color: rgba(255, 255, 255, 0.2) !important;
     color: #ffffff !important;
   }
 
   .rmed-glass-theme input::placeholder,
   .rmed-glass-theme textarea::placeholder {
-    color: rgba(203, 213, 225, 0.72) !important;
+    color: rgba(255, 255, 255, 0.6) !important;
   }
 
   .rmed-glass-theme option {
@@ -160,7 +181,7 @@
     color: #f8fafc;
   }
 
-  /* Subtle dark scrim for modals opened inside glass theme */
+  /* Keep explicit light surfaces (official RMED logo & CR80 ID badges) crisp */
   .rmed-glass-theme .rmed-keep-light {
     color: #0f172a;
   }
