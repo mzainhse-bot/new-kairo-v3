@@ -45,7 +45,7 @@ interface ExecutiveDashboardViewProps {
 }
 
 const GLASS_CARD =
-  'bg-slate-900/70 backdrop-blur-md border border-white/10 rounded-2xl transition-colors';
+  'bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl transition-colors';
 
 function RadialRing({
   pct,

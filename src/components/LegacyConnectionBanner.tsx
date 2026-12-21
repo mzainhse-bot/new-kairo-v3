@@ -60,22 +60,22 @@ export function LegacyConnectionBanner() {
   const badge = probeResult ? STATUS_BADGE_MAP[probeResult.status] : null;
 
   return (
-    <div className="no-print bg-amber-50 border border-amber-300 rounded-xl overflow-hidden">
+    <div className="no-print bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-2xl overflow-hidden shadow-lg text-amber-100">
       <div className="px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5 text-amber-950">
-          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2.5 text-amber-100">
+          <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-relaxed">
-            <span className="font-bold">وضع القراءة فقط مفعّل (Read-Only Safety):</span>{' '}
+            <span className="font-bold text-amber-200">وضع القراءة فقط مفعّل (Read-Only Safety):</span>{' '}
             تم إيقاف جميع عمليات الإضافة والتعديل والحذف والاستيراد أثناء إعادة ربط البيانات التاريخية.
             {isMismatch && (
-              <span className="block mt-1 font-semibold text-red-900">
-                <AlertTriangle className="w-3.5 h-3.5 inline-block ml-1 -mt-0.5" />
+              <span className="block mt-1 font-semibold text-rose-200">
+                <AlertTriangle className="w-3.5 h-3.5 inline-block ml-1 -mt-0.5 text-rose-300" />
                 عدم تطابق في المشروع: التطبيق الحالي متصل بـ{' '}
-                <code dir="ltr" className="px-1 py-0.5 bg-white/70 rounded font-mono text-[11px]">
+                <code dir="ltr" className="px-1.5 py-0.5 bg-slate-950/50 border border-white/15 rounded font-mono text-[11px] text-amber-200">
                   {currentProjectId}
                 </code>{' '}
                 بينما بيانات V2 الأصلية على{' '}
-                <code dir="ltr" className="px-1 py-0.5 bg-white/70 rounded font-mono text-[11px]">
+                <code dir="ltr" className="px-1.5 py-0.5 bg-slate-950/50 border border-white/15 rounded font-mono text-[11px] text-amber-200">
                   {LEGACY_PROJECT_ID} {LEGACY_DATABASE_ID}
                 </code>
                 .
@@ -92,7 +92,7 @@ export function LegacyConnectionBanner() {
                 resetQuotaCircuitManually();
                 setTick((t) => t + 1);
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-red-600 text-white rounded-lg hover:bg-red-700 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600/80 text-white border border-rose-400/40 rounded-lg hover:bg-rose-600 cursor-pointer"
             >
               إعادة فتح قاطع الحصة يدوياً
             </button>
@@ -101,7 +101,7 @@ export function LegacyConnectionBanner() {
             type="button"
             onClick={() => void runSingleSafeProbe()}
             disabled={probing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-[#0f223d] text-white rounded-lg hover:bg-[#0a1f3a] disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-slate-900/75 border border-white/20 text-white rounded-lg hover:bg-slate-900/95 disabled:opacity-60 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
             فحص قراءة آمن (workers)
@@ -109,7 +109,7 @@ export function LegacyConnectionBanner() {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-white border border-amber-300 text-amber-950 rounded-lg hover:bg-amber-100 cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-amber-400/20 border border-amber-300/40 text-amber-100 rounded-lg hover:bg-amber-400/30 cursor-pointer"
           >
             <Database className="w-3.5 h-3.5" />
             خريطة {LEGACY_COLLECTION_MAPPINGS.length} مجموعة
@@ -178,36 +178,36 @@ export function LegacyConnectionBanner() {
       )}
 
       {expanded && (
-        <div className="bg-white border-t border-amber-200 p-4 space-y-4 overflow-x-auto">
-          <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-950">
+        <div className="bg-slate-900/60 backdrop-blur-md border-t border-amber-400/25 p-4 space-y-4 overflow-x-auto text-white">
+          <div className="px-3 py-2 bg-emerald-500/20 border border-emerald-400/35 rounded-lg text-[11px] text-emerald-100">
             <strong>عزل الملفات القديمة مكتمل:</strong> تم نقل جميع الملفات التنفيذية القديمة (44 ملف HTML/JS) خارج <code dir="ltr">public/</code> إلى <code dir="ltr">legacy_archive/</code> لمنع تشغيل مستمعات <code dir="ltr">onSnapshot</code> المفتوحة عبر التطبيق الجديد.
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <div className="text-slate-500">مستندات مقروءة (الجلسة)</div>
-              <div className="font-bold text-[#0f223d] text-sm">{metrics.documentsRead}</div>
+            <div className="bg-slate-950/45 border border-white/15 rounded-lg px-3 py-2">
+              <div className="text-slate-300">مستندات مقروءة (الجلسة)</div>
+              <div className="font-bold text-white text-sm">{metrics.documentsRead}</div>
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <div className="text-slate-500">استعلامات من الكاش</div>
-              <div className="font-bold text-emerald-700 text-sm">{metrics.cacheHits}</div>
+            <div className="bg-slate-950/45 border border-white/15 rounded-lg px-3 py-2">
+              <div className="text-slate-300">استعلامات من الكاش</div>
+              <div className="font-bold text-emerald-300 text-sm">{metrics.cacheHits}</div>
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <div className="text-slate-500">مستمعات نشطة / ذروة</div>
-              <div className="font-bold text-[#0f223d] text-sm">{metrics.activeListeners} / {metrics.peakListeners}</div>
+            <div className="bg-slate-950/45 border border-white/15 rounded-lg px-3 py-2">
+              <div className="text-slate-300">مستمعات نشطة / ذروة</div>
+              <div className="font-bold text-white text-sm">{metrics.activeListeners} / {metrics.peakListeners}</div>
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <div className="text-slate-500">مستمعات مكررة مُنعت</div>
-              <div className="font-bold text-blue-700 text-sm">{metrics.duplicateListenersPrevented}</div>
+            <div className="bg-slate-950/45 border border-white/15 rounded-lg px-3 py-2">
+              <div className="text-slate-300">مستمعات مكررة مُنعت</div>
+              <div className="font-bold text-sky-300 text-sm">{metrics.duplicateListenersPrevented}</div>
             </div>
           </div>
 
           <div>
-            <div className="text-xs font-bold text-[#0f223d] mb-2">
+            <div className="text-xs font-bold text-amber-200 mb-2">
               خريطة قواعد البيانات القديمة (New Kairo V2 — rmed-c2cbd) إلى وحدات RMED
             </div>
             <table className="w-full text-right text-[11px] border-collapse">
               <thead>
-                <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                <tr className="bg-white/10 text-slate-200 border-b border-white/15">
                   <th className="py-2 px-2 font-bold">المجموعة الأصلية</th>
                   <th className="py-2 px-2 font-bold">الأسماء البديلة المكتشفة</th>
                   <th className="py-2 px-2 font-bold">الوحدة في RMED</th>
@@ -216,17 +216,17 @@ export function LegacyConnectionBanner() {
               </thead>
               <tbody>
                 {LEGACY_COLLECTION_MAPPINGS.map((m) => (
-                  <tr key={m.legacyCollection} className="border-b border-slate-100 hover:bg-slate-50">
-                    <td className="py-1.5 px-2 font-mono font-bold text-[#0f223d]" dir="ltr">
+                  <tr key={m.legacyCollection} className="border-b border-white/10 hover:bg-white/5">
+                    <td className="py-1.5 px-2 font-mono font-bold text-amber-200" dir="ltr">
                       {m.legacyCollection}
                     </td>
-                    <td className="py-1.5 px-2 font-mono text-slate-500" dir="ltr">
+                    <td className="py-1.5 px-2 font-mono text-slate-300" dir="ltr">
                       {m.fallbackCollections.length ? m.fallbackCollections.join(', ') : '—'}
                     </td>
-                    <td className="py-1.5 px-2 font-semibold text-slate-800" dir="ltr">
+                    <td className="py-1.5 px-2 font-semibold text-white" dir="ltr">
                       {m.targetModule}
                     </td>
-                    <td className="py-1.5 px-2 text-slate-600" dir="ltr">
+                    <td className="py-1.5 px-2 text-slate-300" dir="ltr">
                       {m.relationshipKey}
                     </td>
                   </tr>

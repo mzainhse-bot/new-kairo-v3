@@ -61,7 +61,7 @@ export function BadgeCard({
 
   return (
     <div
-      className="badge-print-card w-full max-w-[440px] rounded-xl overflow-hidden border-[1.5px] border-[#e2bc4b] bg-[#0c2342] text-white flex flex-col select-none shadow-md"
+      className="rmed-keep-light badge-print-card w-full max-w-[440px] rounded-xl overflow-hidden border-[1.5px] border-[#e2bc4b] bg-[#0c2342] text-white flex flex-col select-none shadow-md"
       style={{
         backgroundImage: 'linear-gradient(155deg, #102d54 0%, #0a1e39 60%, #08182e 100%)',
       }}

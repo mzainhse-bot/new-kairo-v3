@@ -150,28 +150,34 @@ export function OverviewReportsView({
 
   if (mode === 'supervisors') {
     return (
-      <div className="space-y-5">
-        <div>
-          <h1 className="text-2xl font-extrabold text-[#0f223d]">
+      <div className="space-y-5 text-white">
+        <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-5">
+          <h1 className="text-2xl font-extrabold text-white">
             لوحة المشرفين <span className="text-[#f97316] text-lg">· Supervisor Dashboard</span>
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-200 mt-1">
             توزيع تصاريح العمل والعمالة اليوم ({today}) لكل مشرف موقع.
           </p>
         </div>
 
         {stats.supervisors.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
-            لا توجد تصاريح نشطة اليوم بعد. أضف تصاريح من صفحة «عدد عمال اليوم» لعرض توزيع المشرفين.
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-12 text-center space-y-2">
+            <div className="text-base font-bold text-white">لا توجد تصاريح نشطة اليوم بعد.</div>
+            <p className="text-xs text-slate-200">
+              أضف تصاريح من صفحة «عدد عمال اليوم» لعرض توزيع المشرفين.
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {stats.supervisors.map(([sup, info]) => (
-              <div key={sup} className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
-                <div className="text-base font-bold text-[#0f223d]">{sup}</div>
-                <div className="flex items-center justify-between text-xs text-slate-600 pt-2 border-t border-slate-100 font-mono tabular-nums">
+              <div
+                key={sup}
+                className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-5 space-y-2"
+              >
+                <div className="text-base font-bold text-white">{sup}</div>
+                <div className="flex items-center justify-between text-xs text-slate-200 pt-2 border-t border-white/15 font-mono tabular-nums">
                   <span>{info.permits} تصريح مفتوح</span>
-                  <strong className="text-sm text-[#f97316]">{info.workers} عامل</strong>
+                  <strong className="text-sm text-amber-300">{info.workers} عامل</strong>
                 </div>
               </div>
             ))}
@@ -183,9 +189,9 @@ export function OverviewReportsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0f223d]">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
             {mode === 'reports'
               ? 'الإحصائيات والتقارير'
               : mode === 'home'
@@ -193,17 +199,17 @@ export function OverviewReportsView({
                 : 'لوحة المتابعة العامة'}
             <span className="text-[#f97316] text-lg mr-2">· RMED HSE</span>
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-200 mt-1">
             Safety Today ... A Better Tomorrow · ملخص لحظي وإحصائيات الساعات الآمنة ونسب الإغلاق.
           </p>
           <div className="no-print mt-2 inline-flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 font-bold">
               المصدر: النظام الحالي (RMED) فقط
             </span>
             <button
               type="button"
               onClick={() => onNavigate('legacy_analytics')}
-              className="px-2 py-0.5 rounded bg-[#0f223d]/5 hover:bg-[#0f223d]/10 text-[#0f223d] border border-[#0f223d]/20 font-bold cursor-pointer"
+              className="px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold cursor-pointer"
             >
               عرض الإحصائيات التاريخية (rmed-c2cbd · Read Only) ←
             </button>

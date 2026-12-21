@@ -920,25 +920,25 @@ export function AdminDashboard({
   };
 
   return (
-    <div className="relative isolate min-h-screen flex print:bg-white">
-      <NewKairoBackdrop variant={isDarkGlassView ? 'dashboardDark' : 'dashboard'} />
+    <div className="rmed-glass-theme relative isolate min-h-screen flex text-white print:bg-white print:text-slate-900">
+      <NewKairoBackdrop variant="dashboardDark" />
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/50 lg:hidden no-print"
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden no-print"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Right-hand Dark Navy Sidebar matching RMED portal */}
+      {/* Right-hand Translucent Glass Sidebar */}
       <aside
-        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-[264px] shrink-0 bg-[#0f223d] text-white flex flex-col transition-transform duration-200 lg:translate-x-0 ${
+        className={`no-print fixed lg:sticky top-0 right-0 z-50 h-screen w-[264px] shrink-0 bg-slate-900/65 backdrop-blur-lg border-l border-white/15 text-white flex flex-col transition-transform duration-200 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
-        {/* Brand card */}
-        <div className="p-4 border-b border-white/10">
-          <div className="bg-white rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+        {/* Brand card (preserved exact white surface for official RMED logo) */}
+        <div className="p-4 border-b border-white/15">
+          <div className="rmed-keep-light bg-white rounded-xl px-3 py-2 flex items-center justify-between gap-2">
             <div className="flex-1 flex justify-center">
               <RmedLogo variant="light" size="lg" />
             </div>
@@ -1028,13 +1028,9 @@ export function AdminDashboard({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header Bar */}
+        {/* Unified Translucent Glass Top Header Bar */}
         <header
-          className={`no-print sticky top-0 z-30 backdrop-blur-md border-b px-4 sm:px-6 transition-colors ${
-            isDarkGlassView
-              ? 'bg-slate-900/75 border-white/10 text-white py-2.5 min-h-16'
-              : 'bg-white/90 border-slate-200/80 h-16'
-          } flex flex-wrap items-center justify-between gap-3`}
+          className="no-print sticky top-0 z-30 backdrop-blur-lg bg-slate-900/65 border-b border-white/15 text-white px-4 sm:px-6 py-2.5 min-h-16 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
@@ -1066,13 +1062,13 @@ export function AdminDashboard({
               </div>
             ) : (
               <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-300 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={globalSearch}
                   onChange={(e) => setGlobalSearch(e.target.value)}
                   placeholder="بحث شامل في البوابة..."
-                  className="w-full pr-9 pl-3 py-2 text-xs bg-slate-100 border border-transparent focus:border-[#0f223d] focus:bg-white rounded-full focus:outline-none transition-colors"
+                  className="w-full pr-9 pl-3 py-2 text-xs bg-white/10 text-white placeholder:text-slate-300 border border-white/20 focus:border-amber-400/60 focus:bg-white/15 rounded-full focus:outline-none transition-colors"
                 />
               </div>
             )}
@@ -1114,13 +1110,7 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={() => navigate('profile')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                isDarkGlassView
-                  ? 'bg-white/10 text-white border-white/15 hover:bg-white/20'
-                  : activeView === 'profile'
-                    ? 'bg-[#0f223d] text-white border-[#0f223d]'
-                    : 'bg-white/80 text-[#0f223d] border-slate-200 hover:bg-slate-100'
-              }`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer bg-white/10 text-white border-white/20 hover:bg-white/20"
               title="الملف الشخصي"
             >
               <UserIcon className="w-3.5 h-3.5" />
@@ -1129,17 +1119,13 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={() => void refreshAll(true)}
-              className={`p-2 rounded-lg cursor-pointer ${
-                isDarkGlassView
-                  ? 'text-slate-200 hover:bg-white/10'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              className="p-2 rounded-lg cursor-pointer text-slate-200 hover:bg-white/10"
               title="تحديث البيانات"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
             <div className="shrink-0">
-              <RmedLogo variant={isDarkGlassView ? 'dark' : 'light'} size="md" />
+              <RmedLogo variant="dark" size="md" />
             </div>
           </div>
         </header>

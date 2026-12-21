@@ -763,15 +763,15 @@ export function MyProfileView({
   if (!standalone) return content;
 
   return (
-    <div className="relative isolate min-h-screen flex flex-col">
+    <div className="rmed-glass-theme relative isolate min-h-screen flex flex-col text-white">
       <NewKairoBackdrop variant="dashboard" />
-      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80 h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
-        <RmedLogo variant="light" size="md" />
+      <header className="sticky top-0 z-30 bg-slate-900/65 backdrop-blur-lg border-b border-white/15 text-white h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <RmedLogo variant="dark" size="md" />
         {onBack && (
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f223d] bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg cursor-pointer"
           >
             <ArrowRight className="w-4 h-4" />
             العودة

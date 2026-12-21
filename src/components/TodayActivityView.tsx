@@ -43,7 +43,7 @@ interface TodayActivityViewProps {
 }
 
 const GLASS_CARD =
-  'bg-slate-900/70 backdrop-blur-md border border-white/10 rounded-2xl';
+  'bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl';
 
 const ROLE_DARK_BADGE: Record<AppUserRole, string> = {
   ADMIN: 'bg-amber-500/15 text-amber-300 border-amber-400/35',
@@ -553,7 +553,7 @@ export function TodayActivityView({
     return (
       <div className="relative isolate min-h-screen flex flex-col">
         <NewKairoBackdrop variant="dashboardDark" />
-        <header className="sticky top-0 z-30 backdrop-blur-md bg-slate-900/75 border-b border-white/10">
+        <header className="sticky top-0 z-30 backdrop-blur-lg bg-slate-900/65 border-b border-white/15">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               {onBack && (

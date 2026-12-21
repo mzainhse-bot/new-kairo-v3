@@ -1,14 +1,14 @@
 export const NEWKAIRO_BG_SRC = '/assets/newkairo-hero.jpg';
 
 interface NewKairoBackdropProps {
-  /** 'hero' keeps NEWKAIRO landmarks clear (~45–55% dark gradient); 'dashboard' adds light frosted veil (~85%); 'dashboardDark' adds deep dark blurred veil (~85%). */
+  /** 'hero' keeps NEWKAIRO landmarks clear (~35–50% gradient); 'dashboard' and 'dashboardDark' use a light dark tint (bg-slate-950/35 backdrop-blur-[1px]) so the project stays vivid behind glass cards. */
   variant: 'hero' | 'dashboard' | 'dashboardDark';
 }
 
 export function NewKairoBackdrop({ variant }: NewKairoBackdropProps) {
   return (
     <div
-      className="no-print fixed inset-0 -z-10 pointer-events-none overflow-hidden select-none"
+      className="no-print fixed inset-0 -z-10 pointer-events-none overflow-hidden select-none bg-slate-950"
       aria-hidden="true"
     >
       <img
@@ -18,11 +18,9 @@ export function NewKairoBackdrop({ variant }: NewKairoBackdropProps) {
         className="w-full h-full object-cover object-center"
       />
       {variant === 'hero' ? (
-        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/60 via-slate-900/45 to-slate-950/75" />
-      ) : variant === 'dashboardDark' ? (
-        <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-md" />
+        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/45 via-slate-950/30 to-slate-950/55" />
       ) : (
-        <div className="absolute inset-0 bg-[#f4f6f9]/85 backdrop-blur-md" />
+        <div className="absolute inset-0 bg-slate-950/35 backdrop-blur-[1px]" />
       )}
     </div>
   );

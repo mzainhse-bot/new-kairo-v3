@@ -36,7 +36,7 @@ export function RmedLogo({
   if (variant === 'dark') {
     return (
       <div
-        className={`inline-flex items-center justify-center shrink-0 bg-white rounded-lg px-2.5 py-1 shadow-xs select-none ${className}`}
+        className={`rmed-keep-light inline-flex items-center justify-center shrink-0 bg-white rounded-lg px-2.5 py-1 shadow-xs select-none ${className}`}
       >
         {imgEl}
       </div>
