@@ -85,8 +85,10 @@ import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { UsersRolesView } from './UsersRolesView';
 import { MyProfileView } from './MyProfileView';
+import { ExecutiveDashboardView } from './ExecutiveDashboardView';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
+import { loadPublicPortalStats } from '../lib/publicStatsService';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -181,8 +183,10 @@ export function AdminDashboard({
   onOpenProfile,
   onQrSettingsChanged,
 }: AdminDashboardProps) {
-  const [activeView, setActiveView] = useState<NavViewId>('daily_count');
+  const [activeView, setActiveView] = useState<NavViewId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [publishedSafeManHours, setPublishedSafeManHours] = useState<number | null>(null);
+  const [showStatsPublisher, setShowStatsPublisher] = useState(false);
 
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [records, setRecords] = useState<HseRecord[]>([]);
@@ -249,6 +253,36 @@ export function AdminDashboard({
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    let active = true;
+    void loadPublicPortalStats().then((stats) => {
+      if (active && stats) {
+        setPublishedSafeManHours(stats.safeManHours);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isExecutiveDashboard = activeView === 'home' || activeView === 'dashboard';
+  const accidentsCount = useMemo(
+    () => portalEntries.filter((e) => e.module === 'accident').length,
+    [portalEntries],
+  );
+  const formattedHeaderDate = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat('ar-EG', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }, []);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -426,11 +460,10 @@ export function AdminDashboard({
       );
     }
 
-    if (activeView === 'home' || activeView === 'dashboard' || activeView === 'supervisors' || activeView === 'reports') {
+    if (activeView === 'home' || activeView === 'dashboard') {
       return (
-        <div className="space-y-6">
-          <OverviewReportsView
-            mode={activeView}
+        <div className="space-y-5">
+          <ExecutiveDashboardView
             workers={workers}
             records={records}
             permits={permits}
@@ -438,16 +471,45 @@ export function AdminDashboard({
             dailyCounts={dailyCounts}
             dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
             summaryCounts={summaryCounts}
+            publishedSafeManHours={publishedSafeManHours}
+            globalSearch={globalSearch}
             onNavigate={navigate}
           />
-          {(activeView === 'home' || activeView === 'dashboard') && (
-            <PublicStatsPublisherCard
-              currentAdmin={user}
-              summaryCounts={summaryCounts}
-              fallbackTrainingCount={records.filter((r) => r.kind === 'training').length}
-            />
-          )}
+          <div className="no-print space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowStatsPublisher((v) => !v)}
+              className="text-xs font-bold text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900/80 border border-white/10 rounded-xl px-4 py-2 transition-colors cursor-pointer"
+            >
+              {showStatsPublisher
+                ? 'إخفاء إدارة أرقام البوابة العامة'
+                : 'إدارة أرقام البوابة العامة المنشورة (Safe Man Hours)'}
+            </button>
+            {showStatsPublisher && (
+              <PublicStatsPublisherCard
+                currentAdmin={user}
+                summaryCounts={summaryCounts}
+                fallbackTrainingCount={records.filter((r) => r.kind === 'training').length}
+              />
+            )}
+          </div>
         </div>
+      );
+    }
+
+    if (activeView === 'supervisors' || activeView === 'reports') {
+      return (
+        <OverviewReportsView
+          mode={activeView}
+          workers={workers}
+          records={records}
+          permits={permits}
+          portalEntries={portalEntries}
+          dailyCounts={dailyCounts}
+          dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
+          summaryCounts={summaryCounts}
+          onNavigate={navigate}
+        />
       );
     }
 
@@ -846,7 +908,7 @@ export function AdminDashboard({
 
   return (
     <div className="relative isolate min-h-screen flex print:bg-white">
-      <NewKairoBackdrop variant="dashboard" />
+      <NewKairoBackdrop variant={isExecutiveDashboard ? 'dashboardDark' : 'dashboard'} />
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
@@ -953,9 +1015,15 @@ export function AdminDashboard({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Crisp Top Header Bar */}
-        <header className="no-print sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80 h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
+        {/* Top Header Bar */}
+        <header
+          className={`no-print sticky top-0 z-30 backdrop-blur-md border-b px-4 sm:px-6 transition-colors ${
+            isExecutiveDashboard
+              ? 'bg-slate-900/75 border-white/10 text-white py-2.5 min-h-16'
+              : 'bg-white/90 border-slate-200/80 h-16'
+          } flex flex-wrap items-center justify-between gap-3`}
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -965,26 +1033,71 @@ export function AdminDashboard({
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={globalSearch}
-                onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="بحث شامل في البوابة..."
-                className="w-full pr-9 pl-3 py-2 text-xs bg-slate-100 border border-transparent focus:border-[#0f223d] focus:bg-white rounded-full focus:outline-none transition-colors"
-              />
-            </div>
+            {isExecutiveDashboard ? (
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-white truncate">
+                  لوحة التحكم الرئيسية • RMED V3
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEWKAIRO - حي الأعمال والتجزئة • G Developments
+                </div>
+              </div>
+            ) : (
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={globalSearch}
+                  onChange={(e) => setGlobalSearch(e.target.value)}
+                  placeholder="بحث شامل في البوابة..."
+                  className="w-full pr-9 pl-3 py-2 text-xs bg-slate-100 border border-transparent focus:border-[#0f223d] focus:bg-white rounded-full focus:outline-none transition-colors"
+                />
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {isExecutiveDashboard && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="relative w-44 sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={globalSearch}
+                  onChange={(e) => setGlobalSearch(e.target.value)}
+                  placeholder="بحث في البلاغات والتصاريح..."
+                  className="w-full pr-8 pl-3 py-1.5 text-xs bg-white/10 text-white placeholder:text-slate-400 border border-white/15 focus:border-amber-400/60 focus:bg-white/15 rounded-full focus:outline-none transition-colors"
+                />
+              </div>
+
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold whitespace-nowrap ${
+                  accidentsCount === 0
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                    : 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {accidentsCount === 0
+                  ? 'الموقع آمن • صفر حوادث (LTI-Free)'
+                  : `تنبيه • ${accidentsCount} حوادث مسجلة`}
+              </span>
+
+              <span className="hidden xl:inline text-[11px] text-slate-300 whitespace-nowrap">
+                {formattedHeaderDate}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => navigate('profile')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                activeView === 'profile'
-                  ? 'bg-[#0f223d] text-white border-[#0f223d]'
-                  : 'bg-white/80 text-[#0f223d] border-slate-200 hover:bg-slate-100'
+                isExecutiveDashboard
+                  ? 'bg-white/10 text-white border-white/15 hover:bg-white/20'
+                  : activeView === 'profile'
+                    ? 'bg-[#0f223d] text-white border-[#0f223d]'
+                    : 'bg-white/80 text-[#0f223d] border-slate-200 hover:bg-slate-100'
               }`}
               title="الملف الشخصي"
             >
@@ -994,18 +1107,26 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={() => void refreshAll(true)}
-              className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className={`p-2 rounded-lg cursor-pointer ${
+                isExecutiveDashboard
+                  ? 'text-slate-200 hover:bg-white/10'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
               title="تحديث البيانات"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
             <div className="shrink-0">
-              <RmedLogo variant="light" size="md" />
+              <RmedLogo variant={isExecutiveDashboard ? 'dark' : 'light'} size="md" />
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-7xl print:max-w-none w-full mx-auto space-y-5">
+        <main
+          className={`flex-1 p-4 sm:p-6 print:p-0 print:max-w-none w-full mx-auto space-y-5 ${
+            isExecutiveDashboard ? 'max-w-[1600px]' : 'max-w-7xl'
+          }`}
+        >
           {activeView !== 'badges' && (
             <div className="hidden print:flex items-center justify-between border-b-2 border-[#0f223d] pb-3 mb-2">
               <RmedLogo variant="light" size="lg" />
