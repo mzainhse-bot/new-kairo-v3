@@ -14,6 +14,7 @@ import type { User } from 'firebase/auth';
 import type { AppUserRole } from './authErrors';
 import { BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
 import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
 
 /**
  * V3-only Users & Roles RBAC service.
@@ -186,7 +187,10 @@ export async function registerPendingVisitorIfMissing(user: User): Promise<void>
 export async function listUserRolesForAdmin(maxDocs = 200): Promise<UserRoleRecord[]> {
   try {
     const q = query(collection(db, 'userRoles'), limit(Math.max(1, Math.min(200, maxDocs))));
-    const snap = await getDocs(q);
+    const [snap, migratedUsers] = await Promise.all([
+      getDocs(q),
+      loadMigratedUsersReadOnly(maxDocs),
+    ]);
     recordNetworkQuery(Math.max(1, snap.size), false);
     const items: UserRoleRecord[] = snap.docs.map((d) => {
       const data = d.data() as Partial<UserRoleRecord>;
@@ -207,6 +211,15 @@ export async function listUserRolesForAdmin(maxDocs = 200): Promise<UserRoleReco
         updatedAt: data.updatedAt ?? null,
       };
     });
+
+    const seenEmails = new Set(items.map((u) => u.email.trim().toLowerCase()).filter(Boolean));
+    for (const mu of migratedUsers) {
+      const emailKey = mu.email.trim().toLowerCase();
+      if (emailKey && seenEmails.has(emailKey)) continue;
+      if (emailKey) seenEmails.add(emailKey);
+      items.push(mu);
+    }
+
     return sortUserRolesForAdmin(items);
   } catch (err) {
     if (isQuotaError(err)) {

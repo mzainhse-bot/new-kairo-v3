@@ -49,6 +49,10 @@ import {
 } from './validation';
 import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
+import {
+  loadMigratedDashboardBundle,
+  runV3CollectionAudit,
+} from './v3MigratedAdapter';
 import type { AppUserRole } from './authErrors';
 import {
   acquireDedupedListener,
@@ -130,37 +134,66 @@ export interface DashboardSummaryCounts {
   portalEntries: number;
   dailyCounts: number;
   inventoryItems: number;
+  migratedTotal?: number;
   source: 'cache' | 'network';
   fetchedAt: number;
 }
 
 /**
  * Low-cost server-side count aggregation for dashboard KPIs.
- * Reads 1 index entry per 1,000 matched docs instead of downloading full collections.
+ * Counts BOTH live root V3 collections AND migrated legacy docs under `migratedLegacy/{col}/docs`
+ * so KPI cards reflect real migrated records immediately.
  */
 export async function loadDashboardSummaryCounts(
   forceRefresh = false,
 ): Promise<DashboardSummaryCounts> {
   const result = await cachedFetch(
-    'dashboard:summaryCounts',
+    'dashboard:summaryCounts:v2',
     CACHE_TTL.DASHBOARD_SUMMARY_MS,
     async () => {
-      const [wCnt, rCnt, pCnt, eCnt, dCnt, iCnt] = await Promise.all([
-        getCountFromServer(collection(db, 'workers')),
-        getCountFromServer(collection(db, 'records')),
-        getCountFromServer(collection(db, 'permits')),
-        getCountFromServer(collection(db, 'portalEntries')),
-        getCountFromServer(collection(db, 'dailyCounts')),
-        getCountFromServer(collection(db, 'inventoryItems')),
+      const safeCount = async (...segments: [string, ...string[]]) => {
+        try {
+          const snap = await getCountFromServer(collection(db, ...segments));
+          return snap.data().count;
+        } catch (err) {
+          if (isQuotaError(err)) tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          return 0;
+        }
+      };
+
+      const [
+        wRoot, rRoot, pRoot, eRoot, dRoot, iRoot,
+        audit,
+      ] = await Promise.all([
+        safeCount('workers'),
+        safeCount('records'),
+        safeCount('permits'),
+        safeCount('portalEntries'),
+        safeCount('dailyCounts'),
+        safeCount('inventoryItems'),
+        runV3CollectionAudit({ logToConsole: false }),
       ]);
+
+      const migCount = (col: string) =>
+        audit.migratedCounts.find((r) => r.path === `migratedLegacy/${col}/docs`)?.count ?? 0;
+
+      const migPortalCols = [
+        'ncr', 'observations', 'nearMiss', 'violations', 'employeeViolations',
+        'scaffolds', 'powerTools', 'electricPanels', 'fireExtinguishers',
+        'liftingEquipment', 'heavyEquipment', 'vehicles',
+        'storeTransactions', 'clinicTransactions',
+      ];
+      const migPortalTotal = migPortalCols.reduce((s, c) => s + migCount(c), 0);
+
       recordNetworkQuery(6, true);
       return {
-        workers: wCnt.data().count,
-        records: rCnt.data().count,
-        permits: pCnt.data().count,
-        portalEntries: eCnt.data().count,
-        dailyCounts: dCnt.data().count,
-        inventoryItems: iCnt.data().count,
+        workers: wRoot + migCount('workers'),
+        records: rRoot + migCount('train') + migCount('induction'),
+        permits: pRoot + migCount('permits'),
+        portalEntries: eRoot + migPortalTotal,
+        dailyCounts: dRoot,
+        inventoryItems: iRoot,
+        migratedTotal: audit.totalMigratedDocs,
       };
     },
     { forceRefresh, persistSession: true },
@@ -284,7 +317,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
   };
 
   const cached = await cachedFetch(
-    'dashboard:initialSnapshot',
+    'dashboard:initialSnapshot:v2',
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
       let workers: Worker[] = [];
@@ -295,89 +328,124 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
       let inventoryItems: InventoryItem[] = [];
       let qrSettings: QrSettings = defaultSettings;
 
-      try {
-        const workersSnap = await getDocs(
-          query(collection(db, 'workers'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.WORKERS)),
-        );
-        recordNetworkQuery(Math.max(1, workersSnap.docs.length));
-        workers = workersSnap.docs.map((d) => ({
-          ...(d.data() as Worker),
-          code: d.id,
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'workers');
+      // Helper: query with orderBy first, fall back to plain limit() so docs lacking createdAt/updatedAt are NEVER dropped
+      const fetchRootCol = async (colName: string, orderField: string, maxDocs: number) => {
+        try {
+          const orderedSnap = await getDocs(
+            query(collection(db, colName), orderBy(orderField, 'desc'), limit(maxDocs)),
+          );
+          if (orderedSnap.size > 0) {
+            recordNetworkQuery(orderedSnap.size);
+            return orderedSnap.docs;
+          }
+        } catch (err) {
+          if (isQuotaError(err)) {
+            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+            return [];
+          }
+        }
+        try {
+          const plainSnap = await getDocs(query(collection(db, colName), limit(maxDocs)));
+          recordNetworkQuery(Math.max(1, plainSnap.size));
+          return plainSnap.docs;
+        } catch (err) {
+          if (isQuotaError(err)) tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          return [];
+        }
+      };
+
+      const [workerDocs, recordDocs, permitDocs, entryDocs, countDocs, invDocs, migrated] =
+        await Promise.all([
+          fetchRootCol('workers', 'updatedAt', PAGE_SIZES.WORKERS),
+          fetchRootCol('records', 'createdAt', PAGE_SIZES.RECORDS),
+          fetchRootCol('permits', 'createdAt', PAGE_SIZES.PERMITS),
+          fetchRootCol('portalEntries', 'createdAt', PAGE_SIZES.PORTAL_ENTRIES),
+          fetchRootCol('dailyCounts', 'updatedAt', PAGE_SIZES.DAILY_COUNTS),
+          fetchRootCol('inventoryItems', 'updatedAt', PAGE_SIZES.INVENTORY),
+          loadMigratedDashboardBundle({ includeClinic: true }),
+        ]);
+
+      workers = workerDocs.map((d) => ({
+        ...(d.data() as Worker),
+        code: d.id,
+      }));
+      records = recordDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<HseRecord, 'id'>),
+      }));
+      permits = permitDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Permit, 'id'>),
+      }));
+      portalEntries = entryDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<PortalEntry, 'id'>),
+      }));
+      dailyCounts = countDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<DailyCountRecord, 'id'>),
+      }));
+      inventoryItems = invDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<InventoryItem, 'id'>),
+      }));
+
+      // Merge live root records FIRST (authoritative) + migrated legacy records (deduplicated by code/id)
+      const workerCodes = new Set(workers.map((w) => w.code));
+      for (const mw of migrated.workers) {
+        if (!workerCodes.has(mw.code)) {
+          workerCodes.add(mw.code);
+          workers.push(mw);
+        }
       }
 
-      try {
-        const recordsSnap = await getDocs(
-          query(collection(db, 'records'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.RECORDS)),
-        );
-        recordNetworkQuery(Math.max(1, recordsSnap.docs.length));
-        records = recordsSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<HseRecord, 'id'>),
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'records');
+      const permitIds = new Set(permits.map((p) => p.permitNo || p.id));
+      for (const mp of migrated.permits) {
+        if (!permitIds.has(mp.permitNo) && !permitIds.has(mp.id)) {
+          permitIds.add(mp.permitNo);
+          permits.push(mp);
+        }
       }
 
-      try {
-        const permitsSnap = await getDocs(
-          query(collection(db, 'permits'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.PERMITS)),
-        );
-        recordNetworkQuery(Math.max(1, permitsSnap.docs.length));
-        permits = permitsSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Permit, 'id'>),
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'permits');
+      const recordIds = new Set(records.map((r) => r.id));
+      for (const mr of migrated.records) {
+        if (!recordIds.has(mr.id)) {
+          recordIds.add(mr.id);
+          records.push(mr);
+        }
       }
 
-      try {
-        const entriesSnap = await getDocs(
-          query(collection(db, 'portalEntries'), orderBy('createdAt', 'desc'), limit(PAGE_SIZES.PORTAL_ENTRIES)),
-        );
-        recordNetworkQuery(Math.max(1, entriesSnap.docs.length));
-        portalEntries = entriesSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<PortalEntry, 'id'>),
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'portalEntries');
+      const portalIds = new Set(portalEntries.map((e) => e.id));
+      for (const me of migrated.portalEntries) {
+        if (!portalIds.has(me.id)) {
+          portalIds.add(me.id);
+          portalEntries.push(me);
+        }
       }
 
-      try {
-        const countsSnap = await getDocs(
-          query(collection(db, 'dailyCounts'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.DAILY_COUNTS)),
-        );
-        recordNetworkQuery(Math.max(1, countsSnap.docs.length));
-        dailyCounts = countsSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<DailyCountRecord, 'id'>),
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'dailyCounts');
+      // Compute worker training/incident/ppe counts honestly when migrated docs don't carry counters
+      const trainingByCode = new Map<string, number>();
+      for (const r of records) {
+        if (r.kind === 'training' && r.workerCode) {
+          trainingByCode.set(r.workerCode, (trainingByCode.get(r.workerCode) || 0) + 1);
+        }
       }
-
-      try {
-        const invSnap = await getDocs(
-          query(collection(db, 'inventoryItems'), orderBy('updatedAt', 'desc'), limit(PAGE_SIZES.INVENTORY)),
-        );
-        recordNetworkQuery(Math.max(1, invSnap.docs.length));
-        inventoryItems = invSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<InventoryItem, 'id'>),
-        }));
-      } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.LIST, 'inventoryItems');
+      const incByCode = new Map<string, number>();
+      const ppeByCode = new Map<string, number>();
+      for (const e of portalEntries) {
+        if (e.workerCode && (e.module === 'employee_violation' || e.module === 'accident')) {
+          incByCode.set(e.workerCode, (incByCode.get(e.workerCode) || 0) + 1);
+        }
+        if (e.workerCode && e.module === 'store_stock') {
+          ppeByCode.set(e.workerCode, (ppeByCode.get(e.workerCode) || 0) + Math.max(1, e.quantity || 1));
+        }
       }
+      workers = workers.map((w) => ({
+        ...w,
+        trainingCount: w.trainingCount || trainingByCode.get(w.code) || 0,
+        incidentCount: w.incidentCount || incByCode.get(w.code) || 0,
+        ppeCount: w.ppeCount || ppeByCode.get(w.code) || 0,
+      }));
 
       try {
         const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
@@ -394,7 +462,12 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
         }
       } catch (error) {
         if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-        handleFirestoreError(error, OperationType.GET, 'settings/qr');
+      }
+
+      if (typeof console !== 'undefined') {
+        console.info(
+          `[RMED V3 Loaded] workers=${workers.length}, permits=${permits.length}, records=${records.length}, portalEntries=${portalEntries.length}`,
+        );
       }
 
       return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };

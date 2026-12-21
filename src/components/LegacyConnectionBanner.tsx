@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
@@ -20,6 +21,13 @@ import {
   getReadMetrics,
   resetQuotaCircuitManually,
 } from '../lib/readOptimizer';
+import { auth } from '../lib/firebase';
+import {
+  buildPairedAuditRows,
+  runV3CollectionAudit,
+  type CollectionAuditRow,
+  type V3AuditReport,
+} from '../lib/v3MigratedAdapter';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const STATUS_BADGE_MAP: Record<
@@ -35,14 +43,76 @@ const STATUS_BADGE_MAP: Record<
   CONNECTION_ERROR: { label: 'CONNECTION ERROR', cls: 'bg-rose-100 text-rose-950 border-rose-300' },
 };
 
+function renderAuditCellBadge(
+  exists: boolean,
+  count: number | null,
+  status: CollectionAuditRow['status'] | 'N/A',
+) {
+  if (!exists || status === 'N/A') {
+    return <span className="text-slate-500 font-mono text-[10px]">—</span>;
+  }
+  if (status === 'OK') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 font-mono font-bold text-[11px]">
+        {count ?? 0}
+      </span>
+    );
+  }
+  if (status === 'EMPTY') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/5 border border-white/15 text-slate-300 font-mono text-[11px]">
+        0
+      </span>
+    );
+  }
+  if (status === 'PERMISSION_DENIED') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/40 text-rose-200 font-mono font-bold text-[10px]">
+        permission-denied
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-500/20 border border-orange-400/40 text-orange-200 font-mono font-bold text-[10px]">
+      ERROR
+    </span>
+  );
+}
+
 export function LegacyConnectionBanner() {
   const [expanded, setExpanded] = useState(false);
+  const [v3Expanded, setV3Expanded] = useState(true);
+  const [v3Loading, setV3Loading] = useState(false);
+  const [v3Report, setV3Report] = useState<V3AuditReport | null>(null);
+  const [v3RunError, setV3RunError] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<CollectionLoadResult<Record<string, unknown>> | null>(null);
   const [, setTick] = useState(0);
   const currentProjectId = firebaseConfig.projectId;
+  const currentDatabaseId = firebaseConfig.firestoreDatabaseId;
   const isMismatch = currentProjectId !== LEGACY_PROJECT_ID;
   const metrics = getReadMetrics();
+
+  const runV3Audit = useCallback(async (forceRefresh = false) => {
+    setV3Loading(true);
+    setV3RunError(null);
+    try {
+      const report = await runV3CollectionAudit({ logToConsole: true, forceRefresh });
+      setV3Report(report);
+    } catch (err) {
+      setV3RunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setV3Loading(false);
+      setTick((t) => t + 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Runs automatically as soon as AdminDashboard mounts with an authenticated ADMIN user
+    if (auth.currentUser) {
+      void runV3Audit(false);
+    }
+  }, [runV3Audit]);
 
   const runSingleSafeProbe = async () => {
     setProbing(true);
@@ -58,6 +128,14 @@ export function LegacyConnectionBanner() {
   };
 
   const badge = probeResult ? STATUS_BADGE_MAP[probeResult.status] : null;
+  const pairedRows = v3Report ? buildPairedAuditRows(v3Report) : [];
+  const errorCount = pairedRows.filter(
+    (r) =>
+      r.rootStatus === 'PERMISSION_DENIED' ||
+      r.rootStatus === 'ERROR' ||
+      r.migratedStatus === 'PERMISSION_DENIED' ||
+      r.migratedStatus === 'ERROR',
+  ).length;
 
   return (
     <div className="no-print bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-2xl overflow-hidden shadow-lg text-amber-100">
@@ -99,6 +177,27 @@ export function LegacyConnectionBanner() {
           )}
           <button
             type="button"
+            onClick={() => setV3Expanded((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-500/25 border border-emerald-400/45 text-emerald-100 rounded-lg hover:bg-emerald-500/35 cursor-pointer"
+          >
+            <Activity className={`w-3.5 h-3.5 ${v3Loading ? 'animate-pulse' : ''}`} />
+            <span>
+              تشخيص V3 المباشر
+              {v3Report
+                ? ` (الجذري: ${v3Report.totalRootDocs} | المُرحَّل: ${v3Report.totalMigratedDocs})`
+                : v3Loading
+                  ? ' (جاري الفحص...)'
+                  : ''}
+            </span>
+            {errorCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/35 border border-rose-400/45 text-rose-100 text-[10px]">
+                {errorCount} خطأ
+              </span>
+            )}
+            {v3Expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
             onClick={() => void runSingleSafeProbe()}
             disabled={probing}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-slate-900/75 border border-white/20 text-white rounded-lg hover:bg-slate-900/95 disabled:opacity-60 cursor-pointer"
@@ -117,6 +216,119 @@ export function LegacyConnectionBanner() {
           </button>
         </div>
       </div>
+
+      {v3Expanded && (
+        <div className="px-4 py-3 bg-slate-900/60 backdrop-blur-md border-t border-white/15 space-y-2.5 text-white">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Database className="w-4 h-4 text-sky-300 shrink-0" />
+              <span className="font-bold text-white">تقرير فحص أعداد المستندات المباشر — V3:</span>
+              <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-white/15 font-mono text-[10px] text-sky-200">
+                {currentProjectId}
+              </code>
+              <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-white/15 font-mono text-[10px] text-slate-300">
+                {currentDatabaseId}
+              </code>
+              {v3Report && (
+                <span className="text-[10px] text-slate-300">
+                  آخر فحص: {new Date(v3Report.checkedAt).toLocaleTimeString('ar-EG')}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void runV3Audit(true)}
+              disabled={v3Loading}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-sky-500/20 border border-sky-400/40 text-sky-100 rounded-lg hover:bg-sky-500/30 disabled:opacity-60 cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${v3Loading ? 'animate-spin' : ''}`} />
+              إعادة فحص الأعداد (getCountFromServer)
+            </button>
+          </div>
+
+          {v3RunError && (
+            <div className="px-3 py-2 rounded-lg bg-rose-500/20 border border-rose-400/40 text-xs text-rose-100">
+              خطأ أثناء الفحص: <span dir="ltr" className="font-mono">{v3RunError}</span>
+            </div>
+          )}
+
+          {v3Loading && !v3Report && (
+            <div className="px-3 py-4 rounded-lg bg-slate-950/40 border border-white/10 text-xs text-slate-200 text-center">
+              جاري تنفيذ <code dir="ltr" className="font-mono text-sky-200">getCountFromServer</code> على جميع المجموعات الجذرية و <code dir="ltr" className="font-mono text-sky-200">migratedLegacy/{'{collection}'}/docs</code>...
+            </div>
+          )}
+
+          {v3Report && (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div className="bg-slate-950/45 border border-white/15 rounded-xl px-3 py-2">
+                  <div className="text-slate-300">إجمالي الجذري (Root)</div>
+                  <div className="font-black text-base text-white">{v3Report.totalRootDocs}</div>
+                </div>
+                <div className="bg-slate-950/45 border border-emerald-400/25 rounded-xl px-3 py-2">
+                  <div className="text-emerald-200/80">إجمالي المُرحَّل (migratedLegacy)</div>
+                  <div className="font-black text-base text-emerald-300">{v3Report.totalMigratedDocs}</div>
+                </div>
+                <div className="bg-slate-950/45 border border-white/15 rounded-xl px-3 py-2">
+                  <div className="text-slate-300">مجموعات مُفحوصة</div>
+                  <div className="font-black text-base text-sky-200">{pairedRows.length}</div>
+                </div>
+                <div className={`bg-slate-950/45 border rounded-xl px-3 py-2 ${errorCount > 0 ? 'border-rose-400/40' : 'border-white/15'}`}>
+                  <div className={errorCount > 0 ? 'text-rose-200' : 'text-slate-300'}>أخطاء / رفض صلاحية</div>
+                  <div className={`font-black text-base ${errorCount > 0 ? 'text-rose-300' : 'text-emerald-300'}`}>{errorCount}</div>
+                </div>
+              </div>
+
+              <div className="max-h-72 overflow-auto rounded-xl border border-white/15 bg-slate-950/45">
+                <table className="w-full text-right text-[11px] border-collapse">
+                  <thead className="sticky top-0 bg-slate-900/95 backdrop-blur-md z-10">
+                    <tr className="text-slate-200 border-b border-white/15">
+                      <th className="py-2 px-3 font-bold">اسم المجموعة</th>
+                      <th className="py-2 px-3 font-bold text-center">المسار الجذري (<code dir="ltr" className="font-mono text-[10px]">/{'{col}'}</code>)</th>
+                      <th className="py-2 px-3 font-bold text-center"><code dir="ltr" className="font-mono text-[10px]">migratedLegacy/{'{col}'}/docs</code></th>
+                      <th className="py-2 px-3 font-bold">رسالة الخطأ / الملاحظة</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pairedRows.map((row) => {
+                      const errParts: string[] = [];
+                      if (row.rootError) errParts.push(`root: ${row.rootError}`);
+                      if (row.migratedError) errParts.push(`migratedLegacy: ${row.migratedError}`);
+                      const hasErr = errParts.length > 0;
+                      const hasData = (row.rootCount ?? 0) > 0 || (row.migratedCount ?? 0) > 0;
+                      return (
+                        <tr
+                          key={row.name}
+                          className={`border-b border-white/10 transition-colors ${
+                            hasErr
+                              ? 'bg-rose-500/10 hover:bg-rose-500/15'
+                              : hasData
+                                ? 'hover:bg-white/5'
+                                : 'opacity-70 hover:bg-white/5'
+                          }`}
+                        >
+                          <td className="py-1.5 px-3 font-mono font-bold text-amber-200" dir="ltr">
+                            {row.name}
+                          </td>
+                          <td className="py-1.5 px-3 text-center">
+                            {renderAuditCellBadge(row.hasRoot, row.rootCount, row.rootStatus)}
+                          </td>
+                          <td className="py-1.5 px-3 text-center">
+                            {renderAuditCellBadge(row.hasMigrated, row.migratedCount, row.migratedStatus)}
+                          </td>
+                          <td className="py-1.5 px-3 text-[10px] font-mono text-rose-200 max-w-md break-words" dir="ltr">
+                            {hasErr ? errParts.join(' | ') : <span className="text-slate-500">—</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {probeResult && badge && (
         <div className="px-4 py-2.5 bg-slate-900/55 backdrop-blur-md border-t border-amber-400/25 space-y-2 text-xs text-slate-100">

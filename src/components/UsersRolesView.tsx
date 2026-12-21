@@ -526,6 +526,7 @@ export function UsersRolesView({
               <tbody className="divide-y divide-white/10">
                 {filtered.map((item) => {
                   const isBusy = updatingUid === item.uid;
+                  const isMigratedPlaceholder = item.uid.startsWith('migrated-');
                   const isBootstrapped =
                     item.email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
                   const isSelf = item.uid === currentUser.uid;
@@ -535,7 +536,7 @@ export function UsersRolesView({
                   return (
                     <tr key={item.uid} className="hover:bg-white/5 transition-colors">
                       <td className="px-4 py-3.5 align-middle">
-                        <div className="font-bold text-white flex items-center gap-1.5">
+                        <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
                           <span>{item.displayName}</span>
                           {isSelf && (
                             <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-white/15 text-slate-100">
@@ -545,6 +546,11 @@ export function UsersRolesView({
                           {isBootstrapped && (
                             <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-purple-500/25 text-purple-200 border border-purple-400/35">
                               أساسي
+                            </span>
+                          )}
+                          {isMigratedPlaceholder && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-sky-500/20 text-sky-200 border border-sky-400/35">
+                              مُرحَّل
                             </span>
                           )}
                         </div>
@@ -591,44 +597,50 @@ export function UsersRolesView({
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/35">
                             <Clock className="w-3.5 h-3.5" />
-                            بانتظار الاعتماد
+                            {isMigratedPlaceholder ? 'بانتظار دخول المستخدم' : 'بانتظار الاعتماد'}
                           </span>
                         )}
                       </td>
 
                       <td className="px-4 py-3.5 align-middle">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {MANAGED_ROLES.map((roleOpt) => {
-                            const isCurrent = item.role === roleOpt;
-                            const isProtectedAdmin =
-                              (isBootstrapped || isSelf) && roleOpt !== 'ADMIN';
-                            const disabled = isBusy || isCurrent || isProtectedAdmin;
-                            const optMeta = ROLE_META[roleOpt];
-                            return (
-                              <button
-                                key={roleOpt}
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => void handleRoleChange(item, roleOpt)}
-                                title={
-                                  isProtectedAdmin
-                                    ? 'لا يمكن خفض صلاحية المدير الأساسي أو حسابك الحالي'
-                                    : optMeta.descAr
-                                }
-                                className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors ${
-                                  isCurrent
-                                    ? `${DARK_ROLE_ACTIVE_BTN[roleOpt]} cursor-default`
-                                    : isProtectedAdmin
-                                      ? 'bg-white/5 text-slate-500 border-white/10 cursor-not-allowed'
-                                      : 'bg-white/10 text-slate-100 border-white/20 hover:bg-white/20 cursor-pointer disabled:opacity-50'
-                                }`}
-                                dir="ltr"
-                              >
-                                {isBusy && !isCurrent ? '...' : roleOpt}
-                              </button>
-                            );
-                          })}
-                        </div>
+                        {isMigratedPlaceholder ? (
+                          <span className="text-[11px] text-slate-300/80">
+                            {item.notes || 'حساب مُرحَّل — يظهر للاعتماد فور أول تسجيل دخول'}
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {MANAGED_ROLES.map((roleOpt) => {
+                              const isCurrent = item.role === roleOpt;
+                              const isProtectedAdmin =
+                                (isBootstrapped || isSelf) && roleOpt !== 'ADMIN';
+                              const disabled = isBusy || isCurrent || isProtectedAdmin;
+                              const optMeta = ROLE_META[roleOpt];
+                              return (
+                                <button
+                                  key={roleOpt}
+                                  type="button"
+                                  disabled={disabled}
+                                  onClick={() => void handleRoleChange(item, roleOpt)}
+                                  title={
+                                    isProtectedAdmin
+                                      ? 'لا يمكن خفض صلاحية المدير الأساسي أو حسابك الحالي'
+                                      : optMeta.descAr
+                                  }
+                                  className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors ${
+                                    isCurrent
+                                      ? `${DARK_ROLE_ACTIVE_BTN[roleOpt]} cursor-default`
+                                      : isProtectedAdmin
+                                        ? 'bg-white/5 text-slate-500 border-white/10 cursor-not-allowed'
+                                        : 'bg-white/10 text-slate-100 border-white/20 hover:bg-white/20 cursor-pointer disabled:opacity-50'
+                                  }`}
+                                  dir="ltr"
+                                >
+                                  {isBusy && !isCurrent ? '...' : roleOpt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );

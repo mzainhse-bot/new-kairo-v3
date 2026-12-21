@@ -472,8 +472,8 @@ service cloud.firestore {
 
     // ---- Private master workers ----
     match /workers/{workerCode} {
-      allow get: if isValidId(workerCode) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(workerCode) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(workerCode) && isValidWorker(incoming()) &&
         incoming().code == workerCode &&
         incoming().createdBy == request.auth.uid &&
@@ -546,8 +546,8 @@ service cloud.firestore {
 
     // ---- Site-wide master log ----
     match /records/{recordId} {
-      allow get: if isValidId(recordId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(recordId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(recordId) && isValidAdminRecord(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
@@ -564,8 +564,8 @@ service cloud.firestore {
 
     // ---- Permits ----
     match /permits/{permitId} {
-      allow get: if isValidId(permitId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(permitId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(permitId) && isValidPermit(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
@@ -586,8 +586,8 @@ service cloud.firestore {
 
     // ---- Daily headcount per company ----
     match /dailyCounts/{countId} {
-      allow get: if isValidId(countId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(countId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(countId) && isValidDailyCount(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().updatedAt == request.time;
@@ -602,8 +602,8 @@ service cloud.firestore {
 
     // ---- Store Stock & Clinic Inventory ----
     match /inventoryItems/{itemId} {
-      allow get: if isValidId(itemId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(itemId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(itemId) && isValidInventoryItem(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().updatedAt == request.time;
@@ -620,8 +620,8 @@ service cloud.firestore {
 
     // ---- Portal module entries ----
     match /portalEntries/{entryId} {
-      allow get: if isValidId(entryId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(entryId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
       allow create: if isAdmin() && isValidId(entryId) && isValidPortalEntry(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time;
@@ -723,8 +723,12 @@ service cloud.firestore {
     }
 
     match /migratedLegacy/{col}/docs/{docId} {
-      allow get: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId);
-      allow list: if isAdmin() && isValidLegacyCol(col);
+      allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
+        isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))
+      );
+      allow list: if isValidLegacyCol(col) && (
+        isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))
+      );
       allow create, update: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
         hasNoForbiddenSecrets(incoming()) &&
         incoming()._sourceProject == 'rmed-c2cbd' &&

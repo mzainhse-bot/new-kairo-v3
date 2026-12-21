@@ -15,6 +15,7 @@ import { db } from './firebase';
 import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
 import { ROLE_META, type UserRoleRecord } from './userRolesService';
 import type { UserProfileDoc } from './userProfileService';
+import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
 
 /**
  * V3-only Users & Activity Leaderboard calculation & loader service.
@@ -272,21 +273,30 @@ export function computeLeaderboard(
     if (p.email?.trim() && !acc.email) acc.email = p.email.trim();
   }
 
-  // 3) Count real V3 primary collection records
+  // 3) Count real V3 primary + migrated collection records (skip placeholder 'migrated' key when no actor name exists)
   for (const permit of sources.permits) {
+    const actorName = permit.safetyOfficer || permit.supervisor || permit.engineer || '';
+    const actorKey =
+      permit.createdBy && permit.createdBy !== 'migrated'
+        ? permit.createdBy
+        : actorName
+          ? `name:${actorName.trim().toLowerCase()}`
+          : '';
+    if (!actorKey) continue;
     addAction(
-      permit.createdBy,
+      actorKey,
       `permit:${permit.id}`,
       'permit',
       toSafeDate(permit.createdAt) || toSafeDate(permit.date),
       1,
       permit.contractor,
-      permit.safetyOfficer || permit.supervisor || permit.engineer || '',
+      actorName,
       'SUPERVISOR',
     );
   }
 
   for (const rec of sources.records) {
+    if (!rec.createdBy || rec.createdBy === 'migrated') continue;
     const category: LeaderboardCategory =
       rec.kind === 'training' ? 'training' : rec.kind === 'incident' ? 'accident' : 'other';
     addAction(
@@ -299,15 +309,23 @@ export function computeLeaderboard(
   }
 
   for (const entry of sources.portalEntries) {
+    const actorName = entry.owner || '';
+    const actorKey =
+      entry.createdBy && entry.createdBy !== 'migrated'
+        ? entry.createdBy
+        : actorName
+          ? `name:${actorName.trim().toLowerCase()}`
+          : '';
+    if (!actorKey) continue;
     const category = classifyPortalModule(entry.module);
     addAction(
-      entry.createdBy,
+      actorKey,
       `portal:${entry.id}`,
       category,
       toSafeDate(entry.createdAt) || toSafeDate(entry.date),
       1,
       entry.contractor,
-      entry.owner || '',
+      actorName,
     );
   }
 
@@ -510,11 +528,22 @@ export async function loadLeaderboardData({
       }
     })();
 
-    [userRoles, userProfiles, activityLogs] = await Promise.all([
+    const [liveRoles, migratedUsers, loadedProfiles, loadedLogs] = await Promise.all([
       safeRolesPromise,
+      loadMigratedUsersReadOnly(250),
       safeProfilesPromise,
       safeActivityPromise,
     ]);
+    const seenEmails = new Set(liveRoles.map((r) => r.email.trim().toLowerCase()).filter(Boolean));
+    userRoles = [...liveRoles];
+    for (const mu of migratedUsers) {
+      const ek = mu.email.trim().toLowerCase();
+      if (ek && seenEmails.has(ek)) continue;
+      if (ek) seenEmails.add(ek);
+      userRoles.push(mu);
+    }
+    userProfiles = loadedProfiles;
+    activityLogs = loadedLogs;
   } else {
     // Non-admin Supervisor: read activityLogs + strictly their own profile/role doc
     const safeOwnRolePromise = (async () => {
