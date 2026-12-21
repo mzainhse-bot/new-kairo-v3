@@ -89,6 +89,15 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
+    function isSupervisor() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.role == 'SUPERVISOR' &&
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.active == true;
+    }
+    function isAdminOrSupervisor() {
+      return isAdmin() || isSupervisor();
+    }
 
     // ---- Validation blueprints ----
     function isValidAdminUser(data) {
@@ -413,6 +422,52 @@ service cloud.firestore {
           'displayName', 'email', 'phone', 'photoURL', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // ---- Daily Supervisor & Admin Activity Audit Log (Immutable, ADMIN & SUPERVISOR only) ----
+    function isValidActivityEntityType(val) {
+      return val is string && val in [
+        'permit', 'observation', 'near_miss', 'violation', 'ncr', 'training', 'worker', 'other'
+      ];
+    }
+
+    function isValidActivityAction(val) {
+      return val is string && val in ['create', 'update', 'delete', 'status_change'];
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorName', 'actorRole', 'action',
+          'entityType', 'entityId', 'summary', 'count', 'dateKey', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action',
+          'entityType', 'entityId', 'entityCode', 'summary', 'count',
+          'targetView', 'dateKey', 'createdAt'
+        ]) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        isValidOptStr(data, 'actorEmail', 160) &&
+        data.actorRole is string && data.actorRole in ['ADMIN', 'SUPERVISOR', 'MEDICAL', 'EMPLOYEE'] &&
+        isValidActivityAction(data.action) &&
+        isValidActivityEntityType(data.entityType) &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 80 &&
+        isValidOptStr(data, 'entityCode', 64) &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.count is int && data.count >= 1 && data.count <= 10000 &&
+        isValidOptStr(data, 'targetView', 40) &&
+        data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.createdAt is timestamp;
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isAdminOrSupervisor();
+      allow list: if isAdminOrSupervisor();
+      allow create: if isValidId(logId) && isAdminOrSupervisor() &&
+        isValidActivityLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // ---- Private master workers ----

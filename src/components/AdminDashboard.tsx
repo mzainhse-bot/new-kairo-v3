@@ -86,6 +86,7 @@ import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { UsersRolesView } from './UsersRolesView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
+import { TodayActivityView } from './TodayActivityView';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
 import { loadPublicPortalStats } from '../lib/publicStatsService';
@@ -109,6 +110,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'home', label: 'الرئيسية', icon: Home },
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { id: 'supervisors', label: 'لوحة المشرفين', icon: UserCheck },
+      { id: 'activity_today', label: 'نشاط اليوم للمشرفين', icon: Activity },
       { id: 'reports', label: 'التقارير', icon: BarChart3 },
       { id: 'profile', label: 'الملف الشخصي', icon: UserIcon },
     ],
@@ -267,6 +269,7 @@ export function AdminDashboard({
   }, []);
 
   const isExecutiveDashboard = activeView === 'home' || activeView === 'dashboard';
+  const isDarkGlassView = isExecutiveDashboard || activeView === 'activity_today';
   const accidentsCount = useMemo(
     () => portalEntries.filter((e) => e.module === 'accident').length,
     [portalEntries],
@@ -456,6 +459,16 @@ export function AdminDashboard({
           globalSearch={globalSearch}
           onSaveDailyHeadcount={handleSaveDailyHeadcount}
           onRefresh={refreshAll}
+        />
+      );
+    }
+
+    if (activeView === 'activity_today') {
+      return (
+        <TodayActivityView
+          currentUser={user}
+          currentRole="ADMIN"
+          onNavigate={navigate}
         />
       );
     }
@@ -908,7 +921,7 @@ export function AdminDashboard({
 
   return (
     <div className="relative isolate min-h-screen flex print:bg-white">
-      <NewKairoBackdrop variant={isExecutiveDashboard ? 'dashboardDark' : 'dashboard'} />
+      <NewKairoBackdrop variant={isDarkGlassView ? 'dashboardDark' : 'dashboard'} />
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
@@ -1018,7 +1031,7 @@ export function AdminDashboard({
         {/* Top Header Bar */}
         <header
           className={`no-print sticky top-0 z-30 backdrop-blur-md border-b px-4 sm:px-6 transition-colors ${
-            isExecutiveDashboard
+            isDarkGlassView
               ? 'bg-slate-900/75 border-white/10 text-white py-2.5 min-h-16'
               : 'bg-white/90 border-slate-200/80 h-16'
           } flex flex-wrap items-center justify-between gap-3`}
@@ -1037,6 +1050,15 @@ export function AdminDashboard({
               <div className="min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-white truncate">
                   لوحة التحكم الرئيسية • RMED V3
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEWKAIRO - حي الأعمال والتجزئة • G Developments
+                </div>
+              </div>
+            ) : activeView === 'activity_today' ? (
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-white truncate">
+                  نشاط اليوم للمشرفين • RMED V3
                 </div>
                 <div className="text-[11px] text-slate-300 truncate">
                   NEWKAIRO - حي الأعمال والتجزئة • G Developments
@@ -1093,7 +1115,7 @@ export function AdminDashboard({
               type="button"
               onClick={() => navigate('profile')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-                isExecutiveDashboard
+                isDarkGlassView
                   ? 'bg-white/10 text-white border-white/15 hover:bg-white/20'
                   : activeView === 'profile'
                     ? 'bg-[#0f223d] text-white border-[#0f223d]'
@@ -1108,7 +1130,7 @@ export function AdminDashboard({
               type="button"
               onClick={() => void refreshAll(true)}
               className={`p-2 rounded-lg cursor-pointer ${
-                isExecutiveDashboard
+                isDarkGlassView
                   ? 'text-slate-200 hover:bg-white/10'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
@@ -1117,14 +1139,14 @@ export function AdminDashboard({
               <RefreshCw className="w-4 h-4" />
             </button>
             <div className="shrink-0">
-              <RmedLogo variant={isExecutiveDashboard ? 'dark' : 'light'} size="md" />
+              <RmedLogo variant={isDarkGlassView ? 'dark' : 'light'} size="md" />
             </div>
           </div>
         </header>
 
         <main
           className={`flex-1 p-4 sm:p-6 print:p-0 print:max-w-none w-full mx-auto space-y-5 ${
-            isExecutiveDashboard ? 'max-w-[1600px]' : 'max-w-7xl'
+            isDarkGlassView ? 'max-w-[1600px]' : 'max-w-7xl'
           }`}
         >
           {activeView !== 'badges' && (

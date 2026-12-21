@@ -48,6 +48,7 @@ import {
   type WorkerFormInput,
 } from './validation';
 import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
+import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
 import type { AppUserRole } from './authErrors';
 import {
   acquireDedupedListener,
@@ -485,6 +486,15 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
         createdAt: now,
       });
     }
+    void logActivityEvent({
+      action: editId ? 'update' : 'create',
+      entityType: 'permit',
+      entityId: id,
+      entityCode: payload.permitNo,
+      summary: `${editId ? 'تعديل' : 'إضافة'} تصريح عمل ${payload.permitNo} — ${payload.zone || payload.workType}`,
+      count: 1,
+      targetView: 'daily_count',
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `permits/${id}`);
@@ -498,6 +508,14 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
       status,
       updatedAt: serverTimestamp(),
     });
+    void logActivityEvent({
+      action: 'status_change',
+      entityType: 'permit',
+      entityId: id,
+      summary: `تغيير حالة تصريح عمل إلى ${status}`,
+      count: 1,
+      targetView: 'daily_count',
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `permits/${id}`);
   }
@@ -507,6 +525,14 @@ export async function deletePermit(id: string): Promise<void> {
   assertWritesAllowed('delete permit');
   try {
     await deleteDoc(doc(db, 'permits', id));
+    void logActivityEvent({
+      action: 'delete',
+      entityType: 'permit',
+      entityId: id,
+      summary: `حذف تصريح عمل (${id})`,
+      count: 1,
+      targetView: 'daily_count',
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `permits/${id}`);
   }
@@ -987,6 +1013,15 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     }
 
     await batch.commit();
+    void logActivityEvent({
+      action: editId ? 'update' : 'create',
+      entityType: mapPortalModuleToActivityType(input.module),
+      entityId: id,
+      entityCode: input.reference || undefined,
+      summary: `${editId ? 'تعديل' : 'إضافة'} سجل (${input.module}): ${input.title}`,
+      count: Math.max(1, Math.round(Number(input.quantity) || 1)),
+      targetView: input.module,
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `portalEntries/${id}`);
@@ -1371,6 +1406,15 @@ export async function saveWorkerAtomic(
     });
     batch.set(cardRef, newCommon);
     await batch.commit();
+    void logActivityEvent({
+      action: 'create',
+      entityType: 'worker',
+      entityId: newCode,
+      entityCode: newCode,
+      summary: `تسجيل عامل جديد: ${input.name.trim()} (${newCode})`,
+      count: 1,
+      targetView: 'workers',
+    });
 
     return {
       status: 'created',
@@ -1405,6 +1449,15 @@ export async function deleteWorkerAtomic(workerCode: string): Promise<void> {
     batch.delete(doc(db, 'publicCards', code));
     batch.delete(doc(db, 'workers', code));
     await batch.commit();
+    void logActivityEvent({
+      action: 'delete',
+      entityType: 'worker',
+      entityId: code,
+      entityCode: code,
+      summary: `حذف ملف العامل (${code})`,
+      count: 1,
+      targetView: 'workers',
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `workers/${code}`);
   }
@@ -1455,6 +1508,15 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
       updatedAt: now,
     });
     await batch.commit();
+    void logActivityEvent({
+      action: 'create',
+      entityType: input.kind === 'training' ? 'training' : input.kind === 'incident' ? 'violation' : 'other',
+      entityId: recordId,
+      entityCode: code,
+      summary: `إضافة ${input.kind === 'training' ? 'تدريب' : input.kind === 'incident' ? 'حادث/مخالفة' : 'مهمات وقاية'}: ${input.title.trim()} (${workerName.trim() || code})`,
+      count: Math.max(1, Math.round(Number(input.quantity) || 1)),
+      targetView: input.kind,
+    });
     return recordId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `records/${recordId}`);

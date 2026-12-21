@@ -205,6 +205,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "email", "phone", "photoURL", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable daily activity audit entry readable and creatable strictly by ADMIN and SUPERVISOR on V3.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "SUPERVISOR", "MEDICAL", "EMPLOYEE"] },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "status_change"] },
+        "entityType": { "type": "string", "enum": ["permit", "observation", "near_miss", "violation", "ncr", "training", "worker", "other"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityCode": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "count": { "type": "integer" },
+        "targetView": { "type": "string", "maxLength": 40 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "actorRole", "action", "entityType", "entityId", "summary", "count", "dateKey", "createdAt"]
     }
   },
   "firestore": {
@@ -251,6 +272,10 @@
     "/userProfiles/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User self-service profile (displayName, email, phone, photoURL) isolated from RBAC roles."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable daily activity log entries queried strictly for today (Africa/Cairo) by ADMIN and SUPERVISOR."
     }
   }
 }

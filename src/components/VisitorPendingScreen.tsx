@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { Activity, Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck, User as UserIcon } from 'lucide-react';
 import type { AppUserRole } from '../lib/authErrors';
 import { RmedLogo } from './RmedLogo';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { MyProfileView } from './MyProfileView';
+import { TodayActivityView } from './TodayActivityView';
 
 interface VisitorPendingScreenProps {
   user: User;
@@ -24,6 +25,7 @@ export function VisitorPendingScreen({
   const [lookupInput, setLookupInput] = useState('');
   const [checking, setChecking] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showActivityToday, setShowActivityToday] = useState(false);
 
   const handleRecheck = async () => {
     setChecking(true);
@@ -54,6 +56,17 @@ export function VisitorPendingScreen({
     );
   }
 
+  if (showActivityToday && role === 'SUPERVISOR') {
+    return (
+      <TodayActivityView
+        currentUser={user}
+        currentRole={role}
+        standalone
+        onBack={() => setShowActivityToday(false)}
+      />
+    );
+  }
+
   return (
     <div className="relative isolate min-h-screen flex flex-col">
       <NewKairoBackdrop variant="hero" />
@@ -62,6 +75,16 @@ export function VisitorPendingScreen({
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <RmedLogo variant="dark" size="md" />
           <div className="flex items-center gap-2">
+            {role === 'SUPERVISOR' && (
+              <button
+                type="button"
+                onClick={() => setShowActivityToday(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 rounded-lg cursor-pointer"
+              >
+                <Activity className="w-4 h-4" />
+                نشاط اليوم
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowProfile(true)}

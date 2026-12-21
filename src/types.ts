@@ -51,6 +51,7 @@ export type NavViewId =
   | 'legacy_migration'
   | 'users_roles'
   | 'profile'
+  | 'activity_today'
   | 'permits'
   | PortalModuleId;
 
