@@ -121,11 +121,11 @@ export function AuthLoginModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={handleClose}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 w-full max-w-md overflow-hidden shadow-2xl"
+        className="bg-white/95 backdrop-blur-md rounded-2xl border border-white/40 w-full max-w-md overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bg-[#0f223d] px-6 py-4 flex items-center justify-between text-white">
@@ -146,7 +146,7 @@ export function AuthLoginModal({
               {mode === 'signin' ? (
                 <>
                   <LogIn className="w-5 h-5 text-[#f97316]" />
-                  تسجيل الدخول إلى RMED V3
+                  تسجيل الدخول إلى RMED
                 </>
               ) : (
                 <>

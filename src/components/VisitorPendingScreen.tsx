@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck } from 'lucide-react';
+import { Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck, User as UserIcon } from 'lucide-react';
 import type { AppUserRole } from '../lib/authErrors';
 import { RmedLogo } from './RmedLogo';
+import { NewKairoBackdrop } from './NewKairoBackdrop';
+import { MyProfileView } from './MyProfileView';
 
 interface VisitorPendingScreenProps {
   user: User;
@@ -21,6 +23,7 @@ export function VisitorPendingScreen({
 }: VisitorPendingScreenProps) {
   const [lookupInput, setLookupInput] = useState('');
   const [checking, setChecking] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
 
   const handleRecheck = async () => {
     setChecking(true);
@@ -40,26 +43,47 @@ export function VisitorPendingScreen({
   const isApprovedNonAdmin = role !== 'VISITOR' && role !== 'ADMIN';
   const shortUid = user.uid ? `${user.uid.slice(0, 6)}…${user.uid.slice(-4)}` : '—';
 
-  return (
-    <div className="min-h-screen bg-[#f4f6f9] flex flex-col">
-      <div className="hazard-stripe" />
+  if (showProfile) {
+    return (
+      <MyProfileView
+        user={user}
+        role={role}
+        standalone
+        onBack={() => setShowProfile(false)}
+      />
+    );
+  }
 
-      <header className="bg-white border-b border-slate-200">
+  return (
+    <div className="relative isolate min-h-screen flex flex-col">
+      <NewKairoBackdrop variant="hero" />
+
+      <header className="backdrop-blur-md bg-slate-950/45 border-b border-white/15">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <RmedLogo variant="light" size="md" />
-          <button
-            type="button"
-            onClick={() => void onSignOut()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f223d] border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            تسجيل الخروج
-          </button>
+          <RmedLogo variant="dark" size="md" />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowProfile(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f223d] bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+            >
+              <UserIcon className="w-4 h-4" />
+              الملف الشخصي
+            </button>
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/25 rounded-lg cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              تسجيل الخروج
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-12 space-y-6">
-        <section className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5 shadow-sm">
+        <section className="bg-white/95 backdrop-blur-md border border-white/40 rounded-2xl p-8 text-center space-y-5 shadow-2xl">
           <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto">
             {isApprovedNonAdmin ? (
               <ShieldCheck className="w-8 h-8 text-emerald-700" />
@@ -87,7 +111,7 @@ export function VisitorPendingScreen({
             <p className="text-sm text-slate-600 leading-relaxed max-w-md mx-auto">
               {isApprovedNonAdmin
                 ? `حسابك معتمد حالياً بدور ${role}. لوحة الإدارة الكاملة متاحة فقط لدور ADMIN، ويمكنك الاستمرار في فحص بطاقات QR العامة أدناه.`
-                : 'أهلاً بك في منصة RMED V3. حرصاً على أمان البيانات، تبدأ جميع الحسابات الجديدة تلقائياً بدور VISITOR ولا تُمنح صلاحيات إدارية أو إشرافية أو طبية إلا بعد اعتماد مدير النظام.'}
+                : 'أهلاً بك في منصة RMED. حرصاً على أمان البيانات، تبدأ جميع الحسابات الجديدة تلقائياً بدور VISITOR ولا تُمنح صلاحيات إدارية أو إشرافية أو طبية إلا بعد اعتماد مدير النظام.'}
             </p>
           </div>
 
@@ -156,9 +180,9 @@ export function VisitorPendingScreen({
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-4 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500">
-        <RmedLogo variant="light" size="sm" />
-        <span>RMED • HSE Management System</span>
+      <footer className="backdrop-blur-md bg-slate-950/60 border-t border-white/15 py-4 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-200">
+        <RmedLogo variant="dark" size="sm" />
+        <span>RMED • NEWKAIRO (G Developments)</span>
       </footer>
     </div>
   );

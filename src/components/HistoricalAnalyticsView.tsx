@@ -276,42 +276,42 @@ export function HistoricalAnalyticsView({
             </div>
           </div>
           <div className="text-[11px] text-slate-500">
-            منفصلة تماماً عن النظام الجديد — <strong>لا يتم جمعها أو خلطها</strong> مع أرقام V3.
+            منفصلة تماماً عن النظام الحالي — <strong>لا يتم جمعها أو خلطها</strong> مع أرقام RMED.
           </div>
         </div>
 
         <div className="bg-emerald-50/40 border-2 border-emerald-300 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-emerald-700 text-white">
-              النظام الجديد: RMED V3 (منفصل تماماً)
+              النظام الحالي: RMED (منفصل تماماً)
             </span>
             <button
               type="button"
               onClick={() => onNavigate('reports')}
               className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:underline cursor-pointer"
             >
-              فتح تقارير V3
+              فتح تقارير RMED
               <ArrowLeft className="w-3.5 h-3.5" />
             </button>
           </div>
           <div className="text-sm font-bold text-emerald-950">
-            إحصائيات قاعدة بيانات V3 الحالية (مرجع للمقارنة فقط)
+            إحصائيات قاعدة البيانات الحالية (مرجع للمقارنة فقط)
           </div>
           <div className="grid grid-cols-3 gap-3 pt-1">
             <div className="bg-white rounded-lg p-3 border border-emerald-200">
-              <div className="text-[10px] font-bold text-emerald-800">العمال (V3)</div>
+              <div className="text-[10px] font-bold text-emerald-800">العمال</div>
               <div className="text-xl font-extrabold text-emerald-900 mt-0.5 tabular-nums">
                 {typeof v3SummaryCounts?.workers === 'number' ? v3SummaryCounts.workers.toLocaleString('en-US') : '—'}
               </div>
             </div>
             <div className="bg-white rounded-lg p-3 border border-emerald-200">
-              <div className="text-[10px] font-bold text-emerald-800">التصاريح (V3)</div>
+              <div className="text-[10px] font-bold text-emerald-800">التصاريح</div>
               <div className="text-xl font-extrabold text-emerald-900 mt-0.5 tabular-nums">
                 {typeof v3SummaryCounts?.permits === 'number' ? v3SummaryCounts.permits.toLocaleString('en-US') : '—'}
               </div>
             </div>
             <div className="bg-white rounded-lg p-3 border border-emerald-200">
-              <div className="text-[10px] font-bold text-emerald-800">سجلات HSE (V3)</div>
+              <div className="text-[10px] font-bold text-emerald-800">سجلات HSE</div>
               <div className="text-xl font-extrabold text-emerald-900 mt-0.5 tabular-nums">
                 {typeof v3SummaryCounts?.records === 'number' ? v3SummaryCounts.records.toLocaleString('en-US') : '—'}
               </div>
@@ -319,8 +319,8 @@ export function HistoricalAnalyticsView({
           </div>
           <div className="text-[11px] text-emerald-900/80">
             {v3SummaryCounts
-              ? 'الأرقام أعلاه مجمّعة من قاعدة V3 الجديدة فقط (COUNT) وتُعرض كمرجع مستقل.'
-              : 'لم تتوفر إحصائيات COUNT لقاعدة V3 حالياً — لا تُعرض أي تقديرات.'}
+              ? 'الأرقام أعلاه مجمّعة من قاعدة RMED الحالية فقط (COUNT) وتُعرض كمرجع مستقل.'
+              : 'لم تتوفر إحصائيات COUNT لقاعدة RMED حالياً — لا تُعرض أي تقديرات.'}
           </div>
         </div>
       </section>

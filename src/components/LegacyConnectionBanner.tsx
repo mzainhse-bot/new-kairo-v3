@@ -203,14 +203,14 @@ export function LegacyConnectionBanner() {
 
           <div>
             <div className="text-xs font-bold text-[#0f223d] mb-2">
-              خريطة قواعد البيانات القديمة (New Kairo V2 — rmed-c2cbd) إلى وحدات New Kairo V3
+              خريطة قواعد البيانات القديمة (New Kairo V2 — rmed-c2cbd) إلى وحدات RMED
             </div>
             <table className="w-full text-right text-[11px] border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
                   <th className="py-2 px-2 font-bold">المجموعة الأصلية</th>
                   <th className="py-2 px-2 font-bold">الأسماء البديلة المكتشفة</th>
-                  <th className="py-2 px-2 font-bold">الوحدة في V3</th>
+                  <th className="py-2 px-2 font-bold">الوحدة في RMED</th>
                   <th className="py-2 px-2 font-bold">مفتاح الربط</th>
                 </tr>
               </thead>

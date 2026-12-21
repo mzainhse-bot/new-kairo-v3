@@ -198,7 +198,7 @@ export function OverviewReportsView({
           </p>
           <div className="no-print mt-2 inline-flex flex-wrap items-center gap-2 text-[11px]">
             <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-              المصدر: النظام الجديد (RMED V3) فقط
+              المصدر: النظام الحالي (RMED) فقط
             </span>
             <button
               type="button"

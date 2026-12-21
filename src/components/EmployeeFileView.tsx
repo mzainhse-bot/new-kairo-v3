@@ -280,7 +280,7 @@ export function EmployeeFileView({
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              الخط الزمني في V3 ({timeline.length})
+              الخط الزمني الحالي ({timeline.length})
             </button>
             <button
               type="button"

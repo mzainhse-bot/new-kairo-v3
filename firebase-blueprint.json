@@ -157,6 +157,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["baseUrl", "companyLabel", "updatedBy", "updatedAt"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "Explicit RBAC role and approval record for V3 users (ADMIN, SUPERVISOR, MEDICAL, EMPLOYEE, VISITOR).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "company": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "role": { "type": "string", "enum": ["ADMIN", "SUPERVISOR", "MEDICAL", "EMPLOYEE", "VISITOR"] },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "PublicStats": {
+      "title": "PublicStats",
+      "description": "Non-PII aggregate portal statistics and editable Safe Man Hours displayed on the public NEWKAIRO landing page.",
+      "type": "object",
+      "properties": {
+        "workersCount": { "type": "integer" },
+        "permitsCount": { "type": "integer" },
+        "trainingCount": { "type": "integer" },
+        "safeManHours": { "type": "integer" },
+        "projectStatus": { "type": "string", "enum": ["ACTIVE", "PAUSED"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workersCount", "permitsCount", "trainingCount", "safeManHours", "projectStatus", "updatedBy", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User self-service profile containing only editable personal info (no role or permission fields).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "photoURL": { "type": "string", "maxLength": 65000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "phone", "photoURL", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -191,6 +239,18 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/QrSettings" },
       "description": "QR link, badge branding, and daily count settings managed by HSE admins."
+    },
+    "/userRoles/{uid}": {
+      "schema": { "$ref": "#/entities/UserRole" },
+      "description": "RBAC user roles and pending VISITOR approval queue managed exclusively by ADMIN on V3."
+    },
+    "/publicStats/{statsId}": {
+      "schema": { "$ref": "#/entities/PublicStats" },
+      "description": "Public non-PII aggregate counts and Safe Man Hours for the NEWKAIRO landing page (portal doc only)."
+    },
+    "/userProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User self-service profile (displayName, email, phone, photoURL) isolated from RBAC roles."
     }
   }
 }

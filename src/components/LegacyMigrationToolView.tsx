@@ -147,7 +147,7 @@ export function LegacyMigrationToolView() {
           <ArrowLeft className="w-4 h-4 text-[#f5c842]" />
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#d4af37]/20 text-[#f5c842] border border-[#d4af37]/40">
             <Database className="w-3.5 h-3.5" />
-            الهدف (V3): {V3_PROJECT_LABEL} / {V3_DB_LABEL}
+            الهدف (RMED): {V3_PROJECT_LABEL} / {V3_DB_LABEL}
           </span>
         </div>
 
@@ -157,7 +157,7 @@ export function LegacyMigrationToolView() {
           </h1>
           <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
             تنسخ المجموعات التاريخية الـ <strong>{MIGRATION_COLLECTIONS.length}</strong> من <span className="font-mono text-white">{LEGACY_PROJECT_ID}</span> إلى المسار المعزول{' '}
-            <span className="font-mono text-[#f5c842]">{V3_MIGRATED_ROOT}/&#123;collection&#125;/docs/&#123;docId&#125;</span> داخل V3 مع الحفاظ على نفس المعرّفات (Document IDs).
+            <span className="font-mono text-[#f5c842]">{V3_MIGRATED_ROOT}/&#123;collection&#125;/docs/&#123;docId&#125;</span> داخل القاعدة الجديدة مع الحفاظ على نفس المعرّفات (Document IDs).
             يتم حذف كل حقول كلمات المرور النصية (<span className="font-mono text-white">pass / password / pwd / secret</span>) نهائياً قبل الكتابة، ولا يُعدَّل أو يُحذف أي مستند في المشروع القديم.
           </p>
         </div>
@@ -287,7 +287,7 @@ export function LegacyMigrationToolView() {
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 إجمالي في القديم: <strong className="text-[#0f223d]">{dryRun.totalLegacyDocs.toLocaleString('en-US')}</strong> ·
-                مُرحّل بالفعل في V3: <strong className="text-emerald-700">{dryRun.totalV3ExistingDocs.toLocaleString('en-US')}</strong>
+                مُرحّل بالفعل في RMED: <strong className="text-emerald-700">{dryRun.totalV3ExistingDocs.toLocaleString('en-US')}</strong>
               </p>
             </div>
             <span className="font-mono text-[10px] text-slate-500" dir="ltr">
@@ -301,7 +301,7 @@ export function LegacyMigrationToolView() {
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="py-2 pl-3">المجموعة</th>
                   <th className="py-2 px-2">في rmed-c2cbd</th>
-                  <th className="py-2 px-2">مُرحّل مسبقاً في V3</th>
+                  <th className="py-2 px-2">مُرحّل مسبقاً</th>
                   <th className="py-2 px-2">الحالة</th>
                   <th className="py-2 pr-2">ملاحظة</th>
                 </tr>
@@ -357,7 +357,7 @@ export function LegacyMigrationToolView() {
                 className="mt-0.5 rounded border-amber-400"
               />
               <span>
-                أؤكد أن النسخ يتم <strong>إلى قاعدة V3 الجديدة ({V3_PROJECT_LABEL}) فقط</strong> مع الحفاظ على نفس المعرّفات (Doc IDs)، وإبقاء <span className="font-mono">{LEGACY_PROJECT_ID}</span> للقراءة فقط، وعدم نقل أي كلمات مرور نصية.
+                أؤكد أن النسخ يتم <strong>إلى القاعدة الجديدة ({V3_PROJECT_LABEL}) فقط</strong> مع الحفاظ على نفس المعرّفات (Doc IDs)، وإبقاء <span className="font-mono">{LEGACY_PROJECT_ID}</span> للقراءة فقط، وعدم نقل أي كلمات مرور نصية.
               </span>
             </label>
 
@@ -414,7 +414,7 @@ export function LegacyMigrationToolView() {
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="py-2 pl-3">المجموعة</th>
                   <th className="py-2 px-2">مقروء من القديم</th>
-                  <th className="py-2 px-2">مكتوب في V3</th>
+                  <th className="py-2 px-2">تم النسخ</th>
                   <th className="py-2 px-2">موجود مسبقاً (تخطّي)</th>
                   <th className="py-2 px-2">أسرار محذوفة</th>
                   <th className="py-2 pr-2">الحالة</th>

@@ -26,9 +26,11 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Stethoscope,
   Trash2,
   Truck,
+  User as UserIcon,
   UserCheck,
   Users,
   Wrench,
@@ -81,6 +83,10 @@ import { LegacyConnectionBanner } from './LegacyConnectionBanner';
 import { LegacyExplorerView } from './LegacyExplorerView';
 import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { LegacyMigrationToolView } from './LegacyMigrationToolView';
+import { UsersRolesView } from './UsersRolesView';
+import { MyProfileView } from './MyProfileView';
+import { NewKairoBackdrop } from './NewKairoBackdrop';
+import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -102,6 +108,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { id: 'supervisors', label: 'لوحة المشرفين', icon: UserCheck },
       { id: 'reports', label: 'التقارير', icon: BarChart3 },
+      { id: 'profile', label: 'الملف الشخصي', icon: UserIcon },
     ],
   },
   {
@@ -154,9 +161,10 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'contractor_violation', label: 'مخالفات المقاولين', icon: AlertTriangle },
       { id: 'employee_violation', label: 'مخالفات العاملين (NCW)', icon: ShieldAlert },
       { id: 'contractor_eval', label: 'تقييم المقاولين', icon: ClipboardCheck },
+      { id: 'users_roles', label: 'إدارة واعتماد المستخدمين', icon: ShieldCheck },
       { id: 'legacy_analytics', label: 'الإحصائيات التاريخية (COUNT)', icon: BarChart3 },
       { id: 'legacy_explorer', label: 'مستكشف البيانات التاريخية', icon: Database },
-      { id: 'legacy_migration', label: 'ترحيل البيانات إلى V3 (Path A)', icon: FileSpreadsheet },
+      { id: 'legacy_migration', label: 'ترحيل البيانات التاريخية (Path A)', icon: FileSpreadsheet },
       { id: 'import', label: 'استيراد وتنظيف الداتا', icon: FileSpreadsheet },
     ],
   },
@@ -388,6 +396,22 @@ export function AdminDashboard({
       return <LegacyMigrationToolView />;
     }
 
+    if (activeView === 'users_roles') {
+      return <UsersRolesView currentUser={user} />;
+    }
+
+    if (activeView === 'profile') {
+      return (
+        <MyProfileView
+          user={user}
+          role="ADMIN"
+          permits={permits}
+          records={records}
+          portalEntries={portalEntries}
+        />
+      );
+    }
+
     if (activeView === 'daily_count' || activeView === 'permits') {
       return (
         <DailyCountView
@@ -404,17 +428,26 @@ export function AdminDashboard({
 
     if (activeView === 'home' || activeView === 'dashboard' || activeView === 'supervisors' || activeView === 'reports') {
       return (
-        <OverviewReportsView
-          mode={activeView}
-          workers={workers}
-          records={records}
-          permits={permits}
-          portalEntries={portalEntries}
-          dailyCounts={dailyCounts}
-          dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
-          summaryCounts={summaryCounts}
-          onNavigate={navigate}
-        />
+        <div className="space-y-6">
+          <OverviewReportsView
+            mode={activeView}
+            workers={workers}
+            records={records}
+            permits={permits}
+            portalEntries={portalEntries}
+            dailyCounts={dailyCounts}
+            dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
+            summaryCounts={summaryCounts}
+            onNavigate={navigate}
+          />
+          {(activeView === 'home' || activeView === 'dashboard') && (
+            <PublicStatsPublisherCard
+              currentAdmin={user}
+              summaryCounts={summaryCounts}
+              fallbackTrainingCount={records.filter((r) => r.kind === 'training').length}
+            />
+          )}
+        </div>
       );
     }
 
@@ -812,7 +845,8 @@ export function AdminDashboard({
   };
 
   return (
-    <div className="min-h-screen bg-[#f4f6f9] flex">
+    <div className="relative isolate min-h-screen flex print:bg-white">
+      <NewKairoBackdrop variant="dashboard" />
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
@@ -884,11 +918,20 @@ export function AdminDashboard({
 
         {/* Bottom user profile & logout */}
         <div className="p-3 border-t border-white/10 space-y-2">
-          <div className="flex items-center gap-2.5 px-2 py-1.5">
+          <button
+            type="button"
+            onClick={() => navigate('profile')}
+            className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-right transition-colors cursor-pointer ${
+              activeView === 'profile'
+                ? 'bg-white/15 ring-1 ring-amber-400/50'
+                : 'hover:bg-white/10'
+            }`}
+            title="عرض الملف الشخصي"
+          >
             <div className="w-8 h-8 rounded-full bg-[#f97316] text-white font-bold text-xs flex items-center justify-center shrink-0">
               {(user.displayName || user.email || 'M').charAt(0).toUpperCase()}
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-bold text-white truncate">
                 {user.displayName || 'مدير السلامة'}
               </div>
@@ -896,7 +939,7 @@ export function AdminDashboard({
                 {user.email}
               </div>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             onClick={() => void signOut(auth)}
@@ -911,7 +954,7 @@ export function AdminDashboard({
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Crisp Top Header Bar */}
-        <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200 h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="no-print sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80 h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <button
               type="button"
@@ -934,7 +977,20 @@ export function AdminDashboard({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('profile')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+                activeView === 'profile'
+                  ? 'bg-[#0f223d] text-white border-[#0f223d]'
+                  : 'bg-white/80 text-[#0f223d] border-slate-200 hover:bg-slate-100'
+              }`}
+              title="الملف الشخصي"
+            >
+              <UserIcon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">الملف الشخصي</span>
+            </button>
             <button
               type="button"
               onClick={() => void refreshAll(true)}
@@ -949,7 +1005,7 @@ export function AdminDashboard({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+        <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-7xl print:max-w-none w-full mx-auto space-y-5">
           {activeView !== 'badges' && (
             <div className="hidden print:flex items-center justify-between border-b-2 border-[#0f223d] pb-3 mb-2">
               <RmedLogo variant="light" size="lg" />

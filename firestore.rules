@@ -316,6 +316,105 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(uid);
     }
 
+    // ---- User Roles & Approval Queue (V3 RBAC) ----
+    function isValidUserRoleEnum(val) {
+      return val is string && val in ['ADMIN', 'SUPERVISOR', 'MEDICAL', 'EMPLOYEE', 'VISITOR'];
+    }
+
+    function isRoleActiveConsistent(data) {
+      return (data.role == 'VISITOR' && data.active == false) ||
+        (data.role != 'VISITOR' && data.active == true);
+    }
+
+    function isValidUserRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'company', 'notes', 'role', 'active', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isValidOptStr(data, 'company', 100) &&
+        isValidOptStr(data, 'notes', 300) &&
+        isValidUserRoleEnum(data.role) &&
+        data.active is bool &&
+        isRoleActiveConsistent(data) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSelfPendingVisitor(data, uid) {
+      return isValidUserRole(data) &&
+        data.uid == uid &&
+        data.role == 'VISITOR' &&
+        data.active == false &&
+        request.auth.token.email is string &&
+        data.email == request.auth.token.email &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    match /userRoles/{uid} {
+      // Owner may read only their own role doc (needed by resolveUserRole); listing is strictly ADMIN-only.
+      allow get: if isValidId(uid) && isSignedIn() && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin();
+      // ADMIN can create any valid role entry; new signed-in users may ONLY self-register as pending VISITOR (active: false).
+      allow create: if isValidId(uid) && (
+        (isAdmin() &&
+          isValidUserRole(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time) ||
+        (isSignedIn() &&
+          request.auth.uid == uid &&
+          isValidSelfPendingVisitor(incoming(), uid))
+      );
+      // Strictly ADMIN-only updates — regular users can never modify or self-promote their role.
+      allow update: if isAdmin() && isValidId(uid) &&
+        isValidUserRole(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'company', 'notes', 'role', 'active', 'updatedBy', 'updatedAt'
+        ]);
+      // Preserve role audit trail; suspend accounts by setting role='VISITOR', active=false.
+      allow delete: if false;
+    }
+
+    // ---- Self-Service User Profiles (strict allowlist — ZERO role/permission fields allowed) ----
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'phone', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        isValidWorkerPhoto(data.photoURL) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /userProfiles/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && request.auth.uid == uid &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSignedIn() && request.auth.uid == uid &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'phone', 'photoURL', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
     // ---- Private master workers ----
     match /workers/{workerCode} {
       allow get: if isValidId(workerCode) && isAdmin();
@@ -500,6 +599,29 @@ service cloud.firestore {
           'baseUrl', 'companyLabel', 'dailyTotalHeadcount', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // ---- Public Portal Aggregate Stats (Non-PII, single-doc get only) ----
+    function isValidPublicStats(data) {
+      return data.keys().hasAll(['workersCount', 'permitsCount', 'trainingCount', 'safeManHours', 'projectStatus', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['workersCount', 'permitsCount', 'trainingCount', 'safeManHours', 'projectStatus', 'updatedBy', 'updatedAt']) &&
+        data.workersCount is int && data.workersCount >= 0 && data.workersCount <= 1000000 &&
+        data.permitsCount is int && data.permitsCount >= 0 && data.permitsCount <= 1000000 &&
+        data.trainingCount is int && data.trainingCount >= 0 && data.trainingCount <= 1000000 &&
+        data.safeManHours is int && data.safeManHours >= 0 && data.safeManHours <= 100000000 &&
+        data.projectStatus is string && data.projectStatus in ['ACTIVE', 'PAUSED'] &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    match /publicStats/{statsId} {
+      allow get: if statsId == 'portal';
+      allow list: if false;
+      allow create, update: if isAdmin() && statsId == 'portal' &&
+        isValidPublicStats(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     // ---- Migrated Historical Archive (from rmed-c2cbd -> V3, ADMIN-only) ----

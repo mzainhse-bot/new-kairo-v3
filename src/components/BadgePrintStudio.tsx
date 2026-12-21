@@ -230,7 +230,7 @@ export function BadgePrintStudio({
                 key={worker.code}
                 className={`flex flex-col items-center gap-2 ${isSelected ? '' : 'no-print opacity-55'}`}
               >
-                <div className="flex flex-col items-center gap-2 w-full overflow-x-auto">
+                <div className="flex flex-col items-center gap-2 w-full overflow-x-auto print:overflow-visible">
                   {(sideMode === 'front' || sideMode === 'both') && (
                     <BadgeCard
                       worker={worker}

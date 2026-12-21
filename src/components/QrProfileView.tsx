@@ -29,6 +29,7 @@ import { WorkerPhoto } from './WorkerPhoto';
 import { RecordFormModal } from './RecordFormModal';
 import { BadgeCard } from './BadgeCard';
 import { RmedLogo } from './RmedLogo';
+import { NewKairoBackdrop } from './NewKairoBackdrop';
 
 interface QrProfileViewProps {
   code: string;
@@ -110,16 +111,16 @@ export function QrProfileView({
   const qrUrl = card ? buildQrUrl(qrBaseUrl, card.code) : '';
 
   return (
-    <div className="min-h-screen bg-[#f4f6f9]">
-      <div className="hazard-stripe no-print" />
+    <div className="relative isolate min-h-screen print:bg-white">
+      <NewKairoBackdrop variant="hero" />
 
-      <div className="max-w-3xl mx-auto px-4 py-6 pb-16 space-y-5">
+      <div className="max-w-3xl mx-auto px-4 py-6 pb-16 space-y-5 print:p-0">
         {/* Compact navigation bar */}
         <div className="no-print flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onBackHome}
-            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0f2a4d] hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-white bg-slate-900/60 hover:bg-slate-900/80 backdrop-blur-md border border-white/20 rounded-lg cursor-pointer"
           >
             <ArrowRight className="w-4 h-4" />
             {isAdmin ? 'العودة إلى لوحة الإدارة' : 'الصفحة الرئيسية'}
@@ -206,7 +207,7 @@ export function QrProfileView({
           <>
             {showBadgePreview && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col items-center gap-3">
-                <div className="print-grid flex justify-center w-full overflow-x-auto">
+                <div className="print-grid-single flex justify-center w-full overflow-x-auto print:overflow-visible">
                   <BadgeCard
                     worker={privateWorker || card}
                     qrBaseUrl={qrBaseUrl}

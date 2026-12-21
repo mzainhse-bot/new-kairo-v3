@@ -1,8 +1,22 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { KeyRound, LogIn, QrCode, Search } from 'lucide-react';
+import {
+  Globe,
+  HardHat,
+  KeyRound,
+  LogIn,
+  QrCode,
+  Search,
+  ShieldCheck,
+} from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
 import { resolveUserRole } from './lib/hseService';
+import { registerPendingVisitorIfMissing } from './lib/userRolesService';
+import {
+  formatPortalCount,
+  loadPublicPortalStats,
+  type PublicPortalStats,
+} from './lib/publicStatsService';
 import type { AppUserRole } from './lib/authErrors';
 import type { QrSettings } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -10,7 +24,75 @@ import { QrProfileView } from './components/QrProfileView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthLoginModal } from './components/AuthLoginModal';
 import { VisitorPendingScreen } from './components/VisitorPendingScreen';
+import { NewKairoBackdrop } from './components/NewKairoBackdrop';
 import { RmedLogo } from './components/RmedLogo';
+
+type PortalLang = 'ar' | 'en';
+
+const COPY = {
+  ar: {
+    dir: 'rtl' as const,
+    navHome: 'الرئيسية',
+    navPermits: 'التحقق من التصاريح',
+    navSearch: 'البحث السريع',
+    navSupport: 'الدعم الفني',
+    signInBtn: 'تسجيل الدخول',
+    kicker: 'بوابة الزوار والموظفين · مشروع NEWKAIRO',
+    title: 'منصة RMED لإدارة السلامة والصحة المهنية',
+    subtitle: 'بوابة مشروع NEWKAIRO - حي الأعمال والتجزئة (G Developments)',
+    ctaPrimary: 'تسجيل الدخول إلى RMED',
+    ctaSecondary: 'التحقق السريع عبر رمز QR للعمال',
+    qrLabel: 'افتح ملف أي عامل أو تحقق من صلاحية الكارنيه مباشرة',
+    qrSubmit: 'عرض الملف',
+    securityNote: 'يبدأ أي مستخدم جديد تلقائياً بدور VISITOR بانتظار اعتماد الإدارة.',
+    statsHeading: 'مؤشرات المشروع المباشرة',
+    statsWorkers: 'العمال المقيدون',
+    statsPermits: 'تصاريح العمل',
+    statsTraining: 'سجلات التدريب',
+    statsSafeHours: 'ساعات العمل الآمنة',
+    statsSafeHoursUnit: 'ساعة',
+    statsStatus: 'حالة المشروع',
+    statusActive: 'نشط',
+    statusPaused: 'متوقف مؤقتاً',
+    statsUnpublishedNote: 'تُعرض الأرقام الفعلية بعد نشرها من لوحة الإدارة.',
+    supportTitle: 'الدعم الفني وحسابات المستخدمين',
+    supportDesc: 'لتفعيل الحسابات الجديدة أو طلب صلاحيات إشرافية، تواصل مع مسؤول السلامة (HSE Admin) أو أعد تعيين كلمة المرور عبر بريدك المسجّل.',
+    resetLink: 'نسيت كلمة المرور / إعادة تعيين كلمة المرور',
+    loading: 'جاري تجهيز منصة RMED...',
+    langToggle: 'EN',
+  },
+  en: {
+    dir: 'ltr' as const,
+    navHome: 'Home',
+    navPermits: 'Permit Check',
+    navSearch: 'Quick Search',
+    navSupport: 'Support',
+    signInBtn: 'Sign In',
+    kicker: 'Visitors & Staff Portal · NEWKAIRO Project',
+    title: 'RMED HSE Management Platform',
+    subtitle: 'NEWKAIRO Project Portal — Business & Retail District (G Developments)',
+    ctaPrimary: 'Sign In to RMED',
+    ctaSecondary: 'Quick Worker QR Verification',
+    qrLabel: 'Open any worker file or verify badge validity directly',
+    qrSubmit: 'View File',
+    securityNote: 'Every new user starts automatically as VISITOR pending admin approval.',
+    statsHeading: 'Project Live Indicators',
+    statsWorkers: 'Registered Workers',
+    statsPermits: 'Work Permits',
+    statsTraining: 'Training Records',
+    statsSafeHours: 'Safe Man Hours',
+    statsSafeHoursUnit: 'hrs',
+    statsStatus: 'Project Status',
+    statusActive: 'Active',
+    statusPaused: 'Paused',
+    statsUnpublishedNote: 'Verified counts appear here once published by Admin.',
+    supportTitle: 'Technical Support & Accounts',
+    supportDesc: 'To activate a new account or request supervisor privileges, contact the HSE Admin or reset your password via your registered email.',
+    resetLink: 'Forgot Password / Reset Password',
+    loading: 'Preparing RMED Platform...',
+    langToggle: 'AR',
+  },
+} as const;
 
 function readInitialCode(): string {
   const params = new URLSearchParams(window.location.search);
@@ -23,15 +105,19 @@ function AppContent() {
   const [userRole, setUserRole] = useState<AppUserRole>('VISITOR');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'reset'>('signin');
+  const [lang, setLang] = useState<PortalLang>('ar');
 
   const [activeCode, setActiveCode] = useState<string>(() => readInitialCode());
   const [lookupInput, setLookupInput] = useState('');
+  const [publicStats, setPublicStats] = useState<PublicPortalStats | null>(null);
   const [qrSettings, setQrSettings] = useState<QrSettings>({
     baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
     companyLabel: 'RMED HSE MANAGEMENT',
   });
 
+  const qrInputRef = useRef<HTMLInputElement | null>(null);
   const isAdmin = userRole === 'ADMIN';
+  const t = COPY[lang];
 
   const refreshCurrentUserRole = useCallback(async (targetUser: User | null) => {
     if (!targetUser) {
@@ -44,10 +130,23 @@ function AppContent() {
       targetUser.emailVerified,
     );
     setUserRole(role);
+    if (role === 'VISITOR') {
+      void registerPendingVisitorIfMissing(targetUser);
+    }
   }, []);
 
   useEffect(() => {
     void testConnection();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void loadPublicPortalStats().then((stats) => {
+      if (active) setPublicStats(stats);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -95,6 +194,12 @@ function AppContent() {
     navigateToCode(lookupInput.trim());
   };
 
+  const focusQrLookup = () => {
+    const section = document.getElementById('qr-lookup');
+    section?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => qrInputRef.current?.focus(), 250);
+  };
+
   // Public QR badge route: opens immediately without forcing login
   if (activeCode) {
     return (
@@ -111,9 +216,12 @@ function AppContent() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#f4f6f9] flex flex-col items-center justify-center gap-4 p-6">
-        <RmedLogo variant="light" size="lg" />
-        <div className="text-sm font-semibold text-slate-600">جاري تجهيز نظام RMED...</div>
+      <div className="relative isolate min-h-screen flex flex-col items-center justify-center gap-4 p-6">
+        <NewKairoBackdrop variant="hero" />
+        <div className="backdrop-blur-md bg-slate-900/65 border border-white/15 rounded-2xl px-8 py-6 flex flex-col items-center gap-4 text-white">
+          <RmedLogo variant="dark" size="lg" />
+          <div className="text-sm font-semibold text-slate-200">{t.loading}</div>
+        </div>
       </div>
     );
   }
@@ -143,48 +251,81 @@ function AppContent() {
     );
   }
 
+  const projectIsActive = !publicStats || publicStats.projectStatus === 'ACTIVE';
+
   return (
-    <div className="min-h-screen bg-[#f4f6f9] flex flex-col">
-      <div className="hazard-stripe" />
+    <div dir={t.dir} className="relative isolate min-h-screen flex flex-col text-white">
+      <NewKairoBackdrop variant="hero" />
 
-      {/* Clean 3-zone top bar */}
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <RmedLogo variant="light" size="md" />
+      {/* Transparent Glass Header */}
+      <header className="sticky top-0 z-30 backdrop-blur-md bg-slate-950/45 border-b border-white/15">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <a href="#hero" className="shrink-0">
+            <RmedLogo variant="dark" size="md" />
+          </a>
 
-          <nav className="hidden sm:flex items-center gap-6 text-sm font-semibold text-slate-600">
-            <a href="#qr-lookup" className="hover:text-[#0f2a4d] whitespace-nowrap shrink-0">
-              فحص كارنيه QR
+          <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-100">
+            <a href="#hero" className="hover:text-[#f5d878] transition-colors whitespace-nowrap shrink-0">
+              {t.navHome}
             </a>
-            <a href="#overview" className="hover:text-[#0f2a4d] whitespace-nowrap shrink-0">
-              مزايا النظام
+            <button
+              type="button"
+              onClick={focusQrLookup}
+              className="hover:text-[#f5d878] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t.navPermits}
+            </button>
+            <button
+              type="button"
+              onClick={focusQrLookup}
+              className="hover:text-[#f5d878] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t.navSearch}
+            </button>
+            <a href="#support" className="hover:text-[#f5d878] transition-colors whitespace-nowrap shrink-0">
+              {t.navSupport}
             </a>
           </nav>
 
-          <button
-            type="button"
-            onClick={() => openAuthModal('signin')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            تسجيل الدخول
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg cursor-pointer whitespace-nowrap"
+              aria-label="Switch language"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span className="font-mono">{t.langToggle}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('signin')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <LogIn className="w-4 h-4" />
+              {t.signInBtn}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 space-y-10">
-        {/* Balanced 2-column Hero */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-8 flex flex-col justify-between gap-6">
-            <div className="space-y-4">
+      {/* Main Hero Glassmorphism Layout + Floating Stats Card */}
+      <main id="hero" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col justify-between gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-end my-auto">
+          {/* Primary Glassmorphism Hero Card */}
+          <section className="lg:col-span-7 backdrop-blur-md bg-slate-900/65 border border-white/15 rounded-2xl p-6 sm:p-9 space-y-6 shadow-2xl">
+            <div className="space-y-3">
+              <div className="text-xs font-bold text-[#f5d878] tracking-wide">
+                {t.kicker}
+              </div>
               <h1
-                className="text-3xl sm:text-4xl font-extrabold text-[#0f2a4d] leading-tight"
+                className="text-3xl sm:text-4xl lg:text-[42px] font-extrabold text-white leading-[1.2]"
                 style={{ textWrap: 'balance' }}
               >
-                إدارة ملفات السلامة والكارنيهات الذكية المرتبطة بـ QR
+                {t.title}
               </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                اربط بيانات العمال والتدريبات والحوادث ومهمات الوقاية (PPE) مباشرة برابط الـ QR المطبوع على الكارنيه مع استهلاك منخفض جداً لقاعدة Firebase المجانية وحماية كاملة للبيانات الشخصية.
+              <p className="text-sm sm:text-base text-slate-200 leading-relaxed max-w-2xl">
+                {t.subtitle}
               </p>
             </div>
 
@@ -192,92 +333,133 @@ function AppContent() {
               <button
                 type="button"
                 onClick={() => openAuthModal('signin')}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-[#0f2a4d] hover:bg-[#0a1f3a] rounded-lg cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-extrabold text-[#0f223d] bg-[#f5d878] hover:bg-[#ecc755] rounded-xl cursor-pointer transition-colors"
               >
-                <LogIn className="w-4 h-4 text-[#f5c842]" />
-                دخول المشرفين والإدارة
+                <LogIn className="w-4 h-4" />
+                {t.ctaPrimary}
               </button>
               <button
                 type="button"
-                onClick={() => openAuthModal('reset')}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-[#0f2a4d] bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
+                onClick={focusQrLookup}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold text-white bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl cursor-pointer transition-colors"
               >
-                <KeyRound className="w-4 h-4 text-[#f97316]" />
-                نسيت كلمة المرور / إعادة تعيين كلمة المرور
+                <QrCode className="w-4 h-4 text-[#f5d878]" />
+                {t.ctaSecondary}
               </button>
             </div>
 
-            {/* Instant public QR code lookup */}
-            <div id="qr-lookup" className="space-y-3 pt-4 border-t border-slate-100">
-              <label htmlFor="qr-search" className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <QrCode className="w-4 h-4 text-[#0f2a4d]" />
-                افتح ملف أي عامل عبر كود الكارنيه
+            {/* Inline Quick QR Worker Lookup */}
+            <div id="qr-lookup" className="pt-5 border-t border-white/15 space-y-2.5">
+              <label
+                htmlFor="qr-search"
+                className="text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+              >
+                <HardHat className="w-4 h-4 text-[#f5d878]" />
+                {t.qrLabel}
               </label>
-              <form onSubmit={handleLookupSubmit} className="flex gap-2">
+              <form onSubmit={handleLookupSubmit} className="flex flex-col sm:flex-row gap-2">
                 <input
+                  ref={qrInputRef}
                   id="qr-search"
                   type="text"
                   dir="ltr"
                   value={lookupInput}
                   onChange={(e) => setLookupInput(e.target.value)}
                   placeholder="RM-9751"
-                  className="flex-1 px-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+                  className="flex-1 px-4 py-2.5 text-sm font-mono text-white placeholder:text-slate-400 bg-slate-950/55 border border-white/20 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#f5d878]"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#f97316] hover:bg-[#ea580c] rounded-xl whitespace-nowrap cursor-pointer transition-colors"
                 >
                   <Search className="w-4 h-4" />
-                  عرض الملف
+                  {t.qrSubmit}
                 </button>
               </form>
             </div>
-          </div>
 
-          <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 min-h-[280px] bg-[#0f223d]">
-            <img
-              src="/src/assets/images/rmed_hse_hero_1797683406337.jpg"
-              alt="فريق مهندسي السلامة والصحة المهنية في موقع العمل"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0a1f3a]/85 via-[#0a1f3a]/25 to-transparent flex flex-col justify-end p-6 text-white">
-              <div className="text-lg font-bold">مسح فوري · قراءة واحدة لكل كارنيه</div>
-              <div className="text-xs text-slate-200 mt-1">
-                بيانات التدريب والمخالفات والـ PPE تتحدث لحظياً دون استنزاف حصة Firebase اليومية.
+            <div className="pt-2 flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+              <span>{t.securityNote}</span>
+            </div>
+          </section>
+
+          {/* Floating Glass Stats Card (Bottom Corner on Desktop) */}
+          <aside className="lg:col-span-5 lg:self-end backdrop-blur-md bg-slate-900/70 border border-white/15 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/15">
+              <h2 className="text-xs font-bold text-slate-200">{t.statsHeading}</h2>
+              <span
+                className={`text-xs font-extrabold ${
+                  projectIsActive ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {t.statsStatus}: {projectIsActive ? t.statusActive : t.statusPaused}
+              </span>
+            </div>
+
+            {/* Highlighted Safe Man Hours */}
+            <div className="rounded-xl bg-white/5 border border-[#f5d878]/35 px-4 py-3.5 flex items-baseline justify-between gap-3">
+              <div className="text-xs font-bold text-[#f5d878]">{t.statsSafeHours}</div>
+              <div className="flex items-baseline gap-1.5" dir="ltr">
+                <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-300">
+                  {publicStats ? `+${formatPortalCount(publicStats.safeManHours, lang)}` : '—'}
+                </span>
+                <span className="text-xs font-bold text-[#f5d878]/90">{t.statsSafeHoursUnit}</span>
               </div>
             </div>
-          </div>
-        </section>
 
-        {/* Clean 3-column architectural summary */}
-        <section id="overview" className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-            <h2 className="text-base font-bold text-[#0f2a4d]">01. ربط مباشر بكود الـ QR</h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              كل عامل يُحفظ بكوده الموحد كمعرّف مباشر، وعند طباعة الكارنيه يولّد النظام رمز QR يفتح ملفه الفوري مع خيار تخصيص رابط الاستضافة الخارجي.
-            </p>
-          </div>
+            {/* 3 Honest Project Counters */}
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-xl bg-white/5 border border-white/10 px-2 py-3">
+                <div className="text-[11px] font-medium text-slate-300">{t.statsWorkers}</div>
+                <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-white mt-1">
+                  {formatPortalCount(publicStats?.workersCount, lang)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/5 border border-white/10 px-2 py-3">
+                <div className="text-[11px] font-medium text-slate-300">{t.statsPermits}</div>
+                <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-white mt-1">
+                  {formatPortalCount(publicStats?.permitsCount, lang)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/5 border border-white/10 px-2 py-3">
+                <div className="text-[11px] font-medium text-slate-300">{t.statsTraining}</div>
+                <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-white mt-1">
+                  {formatPortalCount(publicStats?.trainingCount, lang)}
+                </div>
+              </div>
+            </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-            <h2 className="text-base font-bold text-[#0f2a4d]">02. توفير أقصى للباقة المجانية</h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              بدلاً من مسح مئات المستندات في كل زيارة، يقرأ ملف الكارنيه مستنداً واحداً وسجلاته فقط مما يضاعف قدرة الباقة المجانية عشرات المرات.
-            </p>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-            <h2 className="text-base font-bold text-[#0f2a4d]">03. عزل البيانات الحساسة</h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              الرقم القومي وأرقام الهواتف والحالة الصحية تبقى محمية للمشرفين المسجلين فقط، بينما يعرض المسح العام بطاقة السلامة والتدريبات ومهمات الوقاية.
-            </p>
-          </div>
-        </section>
+            {!publicStats && (
+              <p className="text-[11px] text-slate-400 text-center">
+                {t.statsUnpublishedNote}
+              </p>
+            )}
+          </aside>
+        </div>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-5 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
-        <RmedLogo variant="light" size="sm" />
-        <span>RMED • HSE Management System</span>
+      {/* Glass Support Footer */}
+      <footer id="support" className="backdrop-blur-md bg-slate-950/60 border-t border-white/15 py-5 px-4 sm:px-6">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-300">
+          <div className="flex items-center gap-3">
+            <RmedLogo variant="dark" size="sm" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-white">{t.supportTitle}</div>
+              <div className="text-[11px] text-slate-300 max-w-xl leading-relaxed">{t.supportDesc}</div>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => openAuthModal('reset')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#f5d878] bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              {t.resetLink}
+            </button>
+          </div>
+        </div>
       </footer>
 
       {authModalOpen && (

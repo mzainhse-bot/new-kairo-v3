@@ -69,7 +69,7 @@ export function BadgeCard({
     >
       {/* Top centered RMED header */}
       <div className="px-4 pt-3 pb-2 flex flex-col items-center">
-        <div className="bg-white border-[1.5px] border-[#e2bc4b] rounded-lg px-3 py-1 flex items-center justify-center shadow-xs">
+        <div className="bg-white border-[1.5px] border-[#e2bc4b] rounded-lg px-3 py-1 flex items-center justify-center shrink-0 shadow-xs">
           <RmedLogo variant="light" size="badge" />
         </div>
         <div className="text-[9.5px] font-extrabold tracking-[0.2em] text-[#e8c65c] uppercase mt-1.5 text-center">
@@ -239,7 +239,7 @@ export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: {
       dir="rtl"
     >
       <div className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 border-b border-[#e2bc4b]/35">
-        <div className="text-right">
+        <div className="text-right min-w-0">
           <div className="text-[11px] font-extrabold text-[#e8c65c] leading-tight">
             تعليمات إدارة السلامة
           </div>
