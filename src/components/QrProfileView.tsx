@@ -28,6 +28,7 @@ import { buildQrUrl, formatTimestamp, type RecordFormInput } from '../lib/valida
 import { WorkerPhoto } from './WorkerPhoto';
 import { RecordFormModal } from './RecordFormModal';
 import { BadgeCard } from './BadgeCard';
+import { RmedLogo } from './RmedLogo';
 
 interface QrProfileViewProps {
   code: string;
@@ -148,7 +149,9 @@ export function QrProfileView({
 
         {/* Header Banner */}
         <div className="no-print bg-[#0f2a4d] text-white rounded-xl px-6 py-5 text-center">
-          <div className="text-3xl font-extrabold tracking-widest text-[#d4af37]">RMED</div>
+          <div className="flex justify-center mb-1.5">
+            <RmedLogo variant="dark" size="lg" />
+          </div>
           <div className="text-[11px] tracking-widest text-slate-200 uppercase mt-0.5">
             {companyLabel}
           </div>

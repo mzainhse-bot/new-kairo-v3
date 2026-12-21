@@ -46,7 +46,7 @@ export function VisitorPendingScreen({
 
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <RmedLogo variant="light" showSubtext />
+          <RmedLogo variant="light" size="md" />
           <button
             type="button"
             onClick={() => void onSignOut()}
@@ -156,8 +156,9 @@ export function VisitorPendingScreen({
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
-        RMED • HSE Management System
+      <footer className="border-t border-slate-200 bg-white py-4 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500">
+        <RmedLogo variant="light" size="sm" />
+        <span>RMED • HSE Management System</span>
       </footer>
     </div>
   );

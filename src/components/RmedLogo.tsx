@@ -1,39 +1,51 @@
+export const RMED_LOGO_SRC =
+  '/assets/aistudio/WhatsApp_Image_2026-10-27_at_8.28.09_PM_2cc34572.jpeg';
+
+export type RmedLogoSize = 'sm' | 'md' | 'lg' | 'badge' | 'badgeSm';
+
 interface RmedLogoProps {
   variant?: 'dark' | 'light';
   showSubtext?: boolean;
+  size?: RmedLogoSize;
+  className?: string;
 }
 
-export function RmedLogo({ variant = 'light', showSubtext = false }: RmedLogoProps) {
-  const wordColor = variant === 'dark' ? 'text-white' : 'text-[#0f223d]';
-  const subColor = variant === 'dark' ? 'text-slate-300' : 'text-slate-500';
+const SIZE_CLASSES: Record<RmedLogoSize, string> = {
+  sm: 'h-6',
+  md: 'h-9',
+  lg: 'h-12',
+  badge: 'h-11',
+  badgeSm: 'h-7',
+};
+
+export function RmedLogo({
+  variant = 'light',
+  size = 'md',
+  className = '',
+}: RmedLogoProps) {
+  const heightClass = SIZE_CLASSES[size];
+  const imgEl = (
+    <img
+      src={RMED_LOGO_SRC}
+      alt="RMED Joint Venture"
+      draggable={false}
+      className={`${heightClass} w-auto max-w-full object-contain select-none block`}
+    />
+  );
+
+  if (variant === 'dark') {
+    return (
+      <div
+        className={`inline-flex items-center justify-center bg-white rounded-lg px-2.5 py-1 shadow-xs select-none ${className}`}
+      >
+        {imgEl}
+      </div>
+    );
+  }
 
   return (
-    <div className="inline-flex items-center gap-2.5 select-none">
-      {/* Crisp vector emblem matching RMED Joint Venture identity */}
-      <svg
-        width="34"
-        height="26"
-        viewBox="0 0 34 26"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="shrink-0"
-        aria-hidden="true"
-      >
-        <path d="M2 20L10 6H20L12 20H2Z" fill="#B91C1C" />
-        <path d="M13 20L21 6H27L19 20H13Z" fill={variant === 'dark' ? '#F97316' : '#0F223D'} />
-        <path d="M23 20L28 11H32L27 20H23Z" fill="#D4AF37" />
-      </svg>
-
-      <div className="leading-none">
-        <div className={`text-xl font-extrabold tracking-tight ${wordColor}`} dir="ltr">
-          rmed
-        </div>
-        {showSubtext && (
-          <div className={`text-[9px] font-bold tracking-[0.18em] uppercase mt-0.5 ${subColor}`} dir="ltr">
-            Joint Venture
-          </div>
-        )}
-      </div>
+    <div className={`inline-flex items-center justify-center select-none ${className}`}>
+      {imgEl}
     </div>
   );
 }

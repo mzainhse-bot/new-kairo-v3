@@ -111,7 +111,8 @@ function AppContent() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#f4f6f9] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[#f4f6f9] flex flex-col items-center justify-center gap-4 p-6">
+        <RmedLogo variant="light" size="lg" />
         <div className="text-sm font-semibold text-slate-600">جاري تجهيز نظام RMED...</div>
       </div>
     );
@@ -149,7 +150,7 @@ function AppContent() {
       {/* Clean 3-zone top bar */}
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <RmedLogo variant="light" showSubtext />
+          <RmedLogo variant="light" size="md" />
 
           <nav className="hidden sm:flex items-center gap-6 text-sm font-semibold text-slate-600">
             <a href="#qr-lookup" className="hover:text-[#0f2a4d] whitespace-nowrap shrink-0">
@@ -274,8 +275,9 @@ function AppContent() {
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
-        RMED • HSE Management System
+      <footer className="border-t border-slate-200 bg-white py-5 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+        <RmedLogo variant="light" size="sm" />
+        <span>RMED • HSE Management System</span>
       </footer>
 
       {authModalOpen && (

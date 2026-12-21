@@ -829,12 +829,14 @@ export function AdminDashboard({
       >
         {/* Brand card */}
         <div className="p-4 border-b border-white/10">
-          <div className="bg-white rounded-xl px-4 py-3 flex items-center justify-between">
-            <RmedLogo variant="light" showSubtext />
+          <div className="bg-white rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+            <div className="flex-1 flex justify-center">
+              <RmedLogo variant="light" size="lg" />
+            </div>
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="lg:hidden p-1 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
               aria-label="إغلاق القائمة"
             >
               <X className="w-5 h-5" />
@@ -941,13 +943,22 @@ export function AdminDashboard({
             >
               <RefreshCw className="w-4 h-4" />
             </button>
-            <div className="hidden sm:block">
-              <RmedLogo variant="light" />
+            <div className="shrink-0">
+              <RmedLogo variant="light" size="md" />
             </div>
           </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+          {activeView !== 'badges' && (
+            <div className="hidden print:flex items-center justify-between border-b-2 border-[#0f223d] pb-3 mb-2">
+              <RmedLogo variant="light" size="lg" />
+              <div className="text-left text-[11px] font-bold text-[#0f223d]">
+                <div>HSE Management System</div>
+                <div className="text-slate-500 font-normal">Safety Today ... A Better Tomorrow</div>
+              </div>
+            </div>
+          )}
           <LegacyConnectionBanner />
           {actionBanner && (
             <div
