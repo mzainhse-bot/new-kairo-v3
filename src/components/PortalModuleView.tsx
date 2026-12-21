@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Car,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,11 +11,17 @@ import {
   Plus,
   Printer,
   QrCode,
+  RotateCcw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Trophy,
   Upload,
+  UserCheck,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -30,6 +37,7 @@ import {
   SCAFFOLD_LOADS,
   SCAFFOLD_TYPES,
   SEVERITY_LABELS,
+  type HseRecord,
   type MomActionItem,
   type Permit,
   type PortalEntry,
@@ -40,6 +48,7 @@ import {
   type Worker,
 } from '../types';
 import { deletePortalEntry, savePortalEntry, type PortalEntryInput } from '../lib/hseService';
+import { loadMigratedDashboardBundle } from '../lib/v3MigratedAdapter';
 import { getTodayIso } from '../lib/validation';
 import { RmedLogo } from './RmedLogo';
 
@@ -96,6 +105,249 @@ function extractEntryImages(entry: PortalEntry): string[] {
   return out;
 }
 
+const VEHICLE_TYPE_OPTIONS = [
+  'Double • دبل كابينة',
+  'Single • سنجل',
+  'Private • ملاكي',
+  'Mini Bus • ميني باص',
+  'Bus • باص',
+  'Pickup / Half Truck • نصف نقل',
+  'Van • فان',
+  'Heavy Truck • نقل ثقيل',
+];
+
+const LOCAL_VEHICLE_MEDIA_KEY = 'rmed_vehicle_media_v1';
+
+interface VehicleExtraData {
+  driverName: string;
+  vehicleType: string;
+  driverLicenseExpiry: string;
+  vehicleLicenseExpiry: string;
+  driverPhoto: string;
+  driverLicenseFront: string;
+  driverLicenseBack: string;
+  vehicleLicenseFront: string;
+  vehicleLicenseBack: string;
+  checklistPhotos: string[];
+}
+
+function isValidImageUrl(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (!s || s.startsWith('[OVERSIZED_BASE64') || s.startsWith('[base64 image')) return false;
+  return /^https?:\/\//i.test(s) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s);
+}
+
+function readLocalVehicleMediaMap(): Record<string, Partial<VehicleExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_VEHICLE_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, Partial<VehicleExtraData>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalVehicleMedia(keys: string[]): Partial<VehicleExtraData> {
+  const map = readLocalVehicleMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalVehicleMedia(keys: string[], media: VehicleExtraData): void {
+  try {
+    const map = readLocalVehicleMediaMap();
+    const compact: Partial<VehicleExtraData> = {
+      driverName: media.driverName,
+      vehicleType: media.vehicleType,
+      driverLicenseExpiry: media.driverLicenseExpiry,
+      vehicleLicenseExpiry: media.vehicleLicenseExpiry,
+      driverPhoto: media.driverPhoto,
+      driverLicenseFront: media.driverLicenseFront,
+      driverLicenseBack: media.driverLicenseBack,
+      vehicleLicenseFront: media.vehicleLicenseFront,
+      vehicleLicenseBack: media.vehicleLicenseBack,
+      checklistPhotos: media.checklistPhotos.slice(0, 5),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 60) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 60));
+      window.localStorage.setItem(LOCAL_VEHICLE_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_VEHICLE_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractVehicleData(entry: PortalEntry): VehicleExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalVehicleMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+  ]);
+
+  const pickImg = (...candidates: unknown[]): string => {
+    for (const c of candidates) {
+      if (isValidImageUrl(c)) return c.trim();
+    }
+    return '';
+  };
+
+  const checklistList: string[] = [];
+  const pushList = (arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (isValidImageUrl(item) && !checklistList.includes(item.trim())) {
+        checklistList.push(item.trim());
+      }
+    }
+  };
+  pushList(parsed.checklistPhotos);
+  pushList(local.checklistPhotos);
+  pushList(dyn.checklistPhotos);
+  pushList(dyn.checkImgs);
+  pushList(dyn.checklistImgs);
+  pushList(dyn.vehicleImgs);
+  pushList(parsed.images);
+
+  const legacyLicenseArr: string[] = [];
+  if (Array.isArray(dyn.licenseImgs)) {
+    for (const it of dyn.licenseImgs) {
+      if (isValidImageUrl(it)) legacyLicenseArr.push(it.trim());
+    }
+  }
+
+  return {
+    driverName:
+      String(parsed.driverName || local.driverName || entry.operator || entry.workerName || '').trim(),
+    vehicleType: String(parsed.vehicleType || local.vehicleType || entry.subType || '').trim(),
+    driverLicenseExpiry: String(
+      parsed.driverLicenseExpiry || local.driverLicenseExpiry || entry.calExpiry || '',
+    ).trim(),
+    vehicleLicenseExpiry: String(
+      parsed.vehicleLicenseExpiry || local.vehicleLicenseExpiry || entry.calExpiry || '',
+    ).trim(),
+    driverPhoto: pickImg(parsed.driverPhoto, local.driverPhoto, dyn.driverPhoto),
+    driverLicenseFront: pickImg(
+      parsed.driverLicenseFront,
+      local.driverLicenseFront,
+      dyn.driverLicenseFront,
+      legacyLicenseArr[0],
+    ),
+    driverLicenseBack: pickImg(
+      parsed.driverLicenseBack,
+      local.driverLicenseBack,
+      dyn.driverLicenseBack,
+      legacyLicenseArr[1],
+    ),
+    vehicleLicenseFront: pickImg(
+      parsed.vehicleLicenseFront,
+      local.vehicleLicenseFront,
+      dyn.vehicleLicenseFront,
+      legacyLicenseArr[2],
+    ),
+    vehicleLicenseBack: pickImg(
+      parsed.vehicleLicenseBack,
+      local.vehicleLicenseBack,
+      dyn.vehicleLicenseBack,
+      legacyLicenseArr[3],
+    ),
+    checklistPhotos: checklistList.slice(0, 5),
+  };
+}
+
+function buildSafeVehicleExtraJson(data: VehicleExtraData): string {
+  const base: Record<string, unknown> = {
+    driverName: data.driverName.trim(),
+    vehicleType: data.vehicleType.trim(),
+    driverLicenseExpiry: data.driverLicenseExpiry.trim(),
+    vehicleLicenseExpiry: data.vehicleLicenseExpiry.trim(),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.driverPhoto) tryAttach('driverPhoto', data.driverPhoto);
+  if (data.driverLicenseFront) tryAttach('driverLicenseFront', data.driverLicenseFront);
+  if (data.driverLicenseBack) tryAttach('driverLicenseBack', data.driverLicenseBack);
+  if (data.vehicleLicenseFront) tryAttach('vehicleLicenseFront', data.vehicleLicenseFront);
+  if (data.vehicleLicenseBack) tryAttach('vehicleLicenseBack', data.vehicleLicenseBack);
+  if (data.checklistPhotos.length > 0) tryAttach('checklistPhotos', data.checklistPhotos.slice(0, 5));
+  return JSON.stringify(base);
+}
+
+function getLicenseExpiryBadge(dateStr?: string, isDarkGlass = true): {
+  label: string;
+  days: number | null;
+  cls: string;
+} {
+  const d = daysUntil(dateStr);
+  if (d === null) {
+    return {
+      label: 'غير محدد',
+      days: null,
+      cls: isDarkGlass
+        ? 'bg-white/10 border border-white/20 text-slate-300'
+        : 'bg-slate-100 border border-slate-200 text-slate-500',
+    };
+  }
+  if (d < 0) {
+    return {
+      label: 'منتهي',
+      days: d,
+      cls: isDarkGlass
+        ? 'bg-rose-500/25 border border-rose-400/55 text-rose-200'
+        : 'bg-rose-100 border border-rose-300 text-rose-800',
+    };
+  }
+  if (d <= 30) {
+    return {
+      label: 'ينتهي قريباً',
+      days: d,
+      cls: isDarkGlass
+        ? 'bg-amber-500/25 border border-amber-400/55 text-amber-200'
+        : 'bg-amber-100 border border-amber-300 text-amber-800',
+    };
+  }
+  return {
+    label: 'ساري',
+    days: d,
+    cls: isDarkGlass
+      ? 'bg-emerald-500/25 border border-emerald-400/55 text-emerald-200'
+      : 'bg-emerald-100 border border-emerald-300 text-emerald-800',
+  };
+}
+
+function normalizeArabicLookup(text?: string): string {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
+function earliestIsoDate(a?: string, b?: string): string {
+  const list = [a, b].filter((x): x is string => Boolean(x && /^\d{4}-\d{2}-\d{2}$/.test(x)));
+  if (list.length === 0) return '';
+  return list.sort()[0];
+}
+
 async function compressImageToDataUrl(file: File, maxDim = 640, quality = 0.55): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -136,6 +388,8 @@ export function PortalModuleView({
   const meta = PORTAL_MODULES[moduleId];
   const isInspection = INSPECTION_MODULE_IDS.includes(moduleId);
   const isViolations = moduleId === 'contractor_violation';
+  const isVehicles = moduleId === 'vehicles';
+  const isDarkGlass = isViolations || isVehicles;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -143,8 +397,10 @@ export function PortalModuleView({
   const [editing, setEditing] = useState<PortalEntry | null>(null);
   const [printingNcw, setPrintingNcw] = useState<PortalEntry | null>(null);
   const [qrScaffold, setQrScaffold] = useState<PortalEntry | null>(null);
+  const [qrVehicleEntry, setQrVehicleEntry] = useState<PortalEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
 
   const [form, setForm] = useState<PortalEntryInput>({
     module: moduleId,
@@ -192,15 +448,58 @@ export function PortalModuleView({
   const [compressingImgs, setCompressingImgs] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     images: string[];
+    labels?: string[];
     index: number;
     title: string;
     refCode?: string;
   } | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const checklistInputRef = useRef<HTMLInputElement | null>(null);
+  const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Vehicle Inspection Dedicated State (In-Place)
+  const [vehicleData, setVehicleData] = useState<VehicleExtraData>({
+    driverName: '',
+    vehicleType: '',
+    driverLicenseExpiry: '',
+    vehicleLicenseExpiry: '',
+    driverPhoto: '',
+    driverLicenseFront: '',
+    driverLicenseBack: '',
+    vehicleLicenseFront: '',
+    vehicleLicenseBack: '',
+    checklistPhotos: [],
+  });
+  const [isDraggingChecklist, setIsDraggingChecklist] = useState(false);
+  const [checklistWarning, setChecklistWarning] = useState<string | null>(null);
+
+  // Read V3 induction records from existing 30-min cache ONLY (0 extra Firestore reads)
+  useEffect(() => {
+    if (!isVehicles) return;
+    let active = true;
+    void loadMigratedDashboardBundle({ includeClinic: true })
+      .then((bundle) => {
+        if (active && Array.isArray(bundle.records)) {
+          setCachedRecords(bundle.records);
+        }
+      })
+      .catch(() => {
+        // Ignore gracefully; induction lookup falls back to workers/entries
+      });
+    return () => {
+      active = false;
+    };
+  }, [isVehicles]);
+
+  // Reset lightbox zoom when changing slide or opening
+  useEffect(() => {
+    setLightboxZoom(1);
+  }, [lightboxState?.index, lightboxState?.title]);
 
   const moduleEntries = useMemo(() => entries.filter((e) => e.module === moduleId), [entries, moduleId]);
 
@@ -219,6 +518,7 @@ export function PortalModuleView({
     return moduleEntries.filter((e) => {
       if (statusFilter !== 'all' && e.status !== statusFilter) return false;
       if (!q) return true;
+      const vExtra = isVehicles ? extractVehicleData(e) : null;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.reference || '').toLowerCase().includes(q) ||
@@ -227,11 +527,14 @@ export function PortalModuleView({
         (e.location || '').toLowerCase().includes(q) ||
         (e.contractor || '').toLowerCase().includes(q) ||
         (e.owner || '').toLowerCase().includes(q) ||
+        (e.operator || '').toLowerCase().includes(q) ||
+        (e.subType || '').toLowerCase().includes(q) ||
         (e.workerCode || '').toLowerCase().includes(q) ||
-        (e.workerName || '').toLowerCase().includes(q)
+        (e.workerName || '').toLowerCase().includes(q) ||
+        (vExtra ? `${vExtra.driverName} ${vExtra.vehicleType}`.toLowerCase().includes(q) : false)
       );
     });
-  }, [moduleEntries, statusFilter, localSearch, globalSearch]);
+  }, [moduleEntries, statusFilter, localSearch, globalSearch, isVehicles]);
 
   // Module KPI summaries
   const kpis = useMemo(() => {
@@ -258,6 +561,117 @@ export function PortalModuleView({
 
     return { total, closed, open, fail, closePct, totalFines, totalAttendance, totalHours, expiringSoon, overdue };
   }, [moduleEntries, moduleId]);
+
+  // Cached Induction lookup index (uses 30-min cached V3 records + workers + entries)
+  const inductionIndex = useMemo(() => {
+    const codes = new Set<string>();
+    const names = new Set<string>();
+    const detailByKey = new Map<string, string>();
+
+    const register = (code?: string, name?: string, detail?: string) => {
+      const c = String(code || '').trim().toLowerCase();
+      const n = normalizeArabicLookup(name);
+      if (c && c !== 'site') {
+        codes.add(c);
+        if (detail && !detailByKey.has(`c:${c}`)) detailByKey.set(`c:${c}`, detail);
+      }
+      if (n && n.length >= 2) {
+        names.add(n);
+        if (detail && !detailByKey.has(`n:${n}`)) detailByKey.set(`n:${n}`, detail);
+      }
+    };
+
+    for (const r of cachedRecords) {
+      if (r.kind !== 'training') continue;
+      const isInduction =
+        r.id.startsWith('mig-induction-') ||
+        r.title.toLowerCase().includes('induction') ||
+        r.title.includes('توعية');
+      if (isInduction || r.workerCode || r.workerName) {
+        const label = `${r.title}${r.date ? ` · ${r.date}` : ''}`;
+        register(r.workerCode, r.workerName, label);
+      }
+    }
+
+    for (const e of entries) {
+      if (e.module === 'induction') {
+        const label = `${e.title}${e.date ? ` · ${e.date}` : ''}`;
+        register(e.workerCode, e.workerName || e.operator, label);
+      }
+    }
+
+    for (const w of workers) {
+      if ((w.trainingCount || 0) > 0) {
+        register(w.code, w.name, `مسجل بسجل تدريب العامل (${w.trainingCount})`);
+        if (w.nameEn) register(w.code, w.nameEn, `مسجل بسجل تدريب العامل (${w.trainingCount})`);
+      }
+    }
+
+    return { codes, names, detailByKey };
+  }, [cachedRecords, entries, workers]);
+
+  const checkDriverInduction = (
+    driverName?: string,
+    workerCode?: string,
+  ): { checked: boolean; attended: boolean; detail?: string } => {
+    const cleanCode = String(workerCode || '').trim().toLowerCase();
+    const cleanName = normalizeArabicLookup(driverName);
+    if (!cleanCode && !cleanName) {
+      return { checked: false, attended: false };
+    }
+    if (cleanCode && inductionIndex.codes.has(cleanCode)) {
+      return {
+        checked: true,
+        attended: true,
+        detail: inductionIndex.detailByKey.get(`c:${cleanCode}`),
+      };
+    }
+    if (cleanName) {
+      if (inductionIndex.names.has(cleanName)) {
+        return {
+          checked: true,
+          attended: true,
+          detail: inductionIndex.detailByKey.get(`n:${cleanName}`),
+        };
+      }
+      // Partial token match when full name matches stored induction workerName
+      for (const n of inductionIndex.names) {
+        if (n.length >= 4 && cleanName.length >= 4 && (n.includes(cleanName) || cleanName.includes(n))) {
+          return {
+            checked: true,
+            attended: true,
+            detail: inductionIndex.detailByKey.get(`n:${n}`),
+          };
+        }
+      }
+    }
+    return { checked: true, attended: false };
+  };
+
+  const vehicleStats = useMemo(() => {
+    if (!isVehicles) {
+      return {
+        expiringLicenses: 0,
+        inductionOk: 0,
+        inductionMissing: 0,
+      };
+    }
+    let expiringLicenses = 0;
+    let inductionOk = 0;
+    let inductionMissing = 0;
+    for (const e of moduleEntries) {
+      const vd = extractVehicleData(e);
+      const dDays = daysUntil(vd.driverLicenseExpiry);
+      const vDays = daysUntil(vd.vehicleLicenseExpiry);
+      if ((dDays !== null && dDays <= 30) || (vDays !== null && vDays <= 30)) {
+        expiringLicenses += 1;
+      }
+      const ind = checkDriverInduction(vd.driverName, e.workerCode);
+      if (ind.checked && ind.attended) inductionOk += 1;
+      else inductionMissing += 1;
+    }
+    return { expiringLicenses, inductionOk, inductionMissing };
+  }, [isVehicles, moduleEntries, inductionIndex]);
 
   const violationStats = useMemo(() => {
     if (!isViolations) {
@@ -318,10 +732,25 @@ export function PortalModuleView({
     setMomItems([]);
     setViolationImages([]);
     setIsDraggingImg(false);
+    setIsDraggingChecklist(false);
+    setChecklistWarning(null);
+    setVehicleData({
+      driverName: '',
+      vehicleType: VEHICLE_TYPE_OPTIONS[0],
+      driverLicenseExpiry: '',
+      vehicleLicenseExpiry: '',
+      driverPhoto: '',
+      driverLicenseFront: '',
+      driverLicenseBack: '',
+      vehicleLicenseFront: '',
+      vehicleLicenseBack: '',
+      checklistPhotos: [],
+    });
+    const refCode = generateRef();
     setForm({
       module: moduleId,
       title: '',
-      reference: generateRef(),
+      reference: refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -352,13 +781,15 @@ export function PortalModuleView({
       attendance: 10,
       hours: moduleId === 'weekly' ? 5 : 0,
       subType:
-        moduleId === 'scaffolds'
-          ? SCAFFOLD_TYPES[0]
-          : moduleId === 'employee_violation'
-            ? EMP_VIOLATION_ACTIONS[0]
-            : moduleId === 'first_aid'
-              ? FIRST_AID_ACTIONS[0]
-              : '',
+        moduleId === 'vehicles'
+          ? VEHICLE_TYPE_OPTIONS[0]
+          : moduleId === 'scaffolds'
+            ? SCAFFOLD_TYPES[0]
+            : moduleId === 'employee_violation'
+              ? EMP_VIOLATION_ACTIONS[0]
+              : moduleId === 'first_aid'
+                ? FIRST_AID_ACTIONS[0]
+                : '',
       extraJson: '',
     });
     setError(null);
@@ -373,6 +804,12 @@ export function PortalModuleView({
     setMomItems(Array.isArray(parsedExtra.momItems) ? (parsedExtra.momItems as MomActionItem[]) : []);
     setViolationImages(isViolations ? extractEntryImages(entry) : []);
     setIsDraggingImg(false);
+    setIsDraggingChecklist(false);
+    setChecklistWarning(null);
+    const extractedV = isVehicles ? extractVehicleData(entry) : null;
+    if (extractedV) {
+      setVehicleData(extractedV);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
@@ -394,7 +831,7 @@ export function PortalModuleView({
       itemCode: entry.itemCode || '',
       serial: entry.serial || '',
       calExpiry: entry.calExpiry || '',
-      operator: entry.operator || '',
+      operator: entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
       correctiveAction: entry.correctiveAction || '',
@@ -406,7 +843,7 @@ export function PortalModuleView({
       amount: entry.amount || 0,
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
-      subType: entry.subType || '',
+      subType: entry.subType || extractedV?.vehicleType || '',
       extraJson: entry.extraJson || '',
     });
     setError(null);
@@ -419,8 +856,12 @@ export function PortalModuleView({
       ...p,
       workerCode: selectedCode,
       workerName: found ? found.name : '',
+      operator: isVehicles && found ? found.name : p.operator,
       contractor: found && !p.contractor ? found.company || '' : p.contractor,
     }));
+    if (isVehicles && found) {
+      setVehicleData((v) => ({ ...v, driverName: found.name }));
+    }
   };
 
   const handleStatusSelect = (nextStatus: PortalEntryStatus) => {
@@ -452,10 +893,38 @@ export function PortalModuleView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!form.title.trim()) {
+    const resolvedTitle =
+      form.title.trim() ||
+      (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+        ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+        : '');
+
+    if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
     }
+
+    if (isVehicles) {
+      if (!vehicleData.driverName.trim()) {
+        setError('يرجى إدخال اسم السائق في الحقل المخصص.');
+        return;
+      }
+      if (!vehicleData.vehicleType.trim()) {
+        setError('يرجى إدخال نوع المركبة في الحقل المخصص.');
+        return;
+      }
+      if (vehicleData.checklistPhotos.length < 2) {
+        setChecklistWarning('يجب إرفاق صورتين على الأقل لقائمة الفحص (من 2 إلى 5 صور).');
+        setError('يجب إرفاق من 2 إلى 5 صور لقائمة الفحص قبل الحفظ.');
+        return;
+      }
+      if (vehicleData.checklistPhotos.length > 5) {
+        setChecklistWarning('الحد الأقصى لصور قائمة الفحص هو 5 صور فقط.');
+        setError('الحد الأقصى لصور قائمة الفحص هو 5 صور فقط.');
+        return;
+      }
+    }
+
     setSaving(true);
     setError(null);
 
@@ -483,18 +952,43 @@ export function PortalModuleView({
     const lockedColor: SafetyColorCode =
       isInspection && form.status === 'Fail' ? 'Red' : form.colorCode || '';
 
+    const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
+    const vehicleEarliestExpiry = isVehicles
+      ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
+      : form.calExpiry;
+
     try {
-      await savePortalEntry(
+      if (isVehicles) {
+        writeLocalVehicleMedia(
+          [editing?.id || '', form.reference || '', form.itemCode || ''],
+          vehicleData,
+        );
+      }
+      const savedId = await savePortalEntry(
         {
           ...form,
+          title: resolvedTitle,
+          operator: isVehicles ? vehicleData.driverName.trim() : form.operator,
+          subType: isVehicles ? vehicleData.vehicleType.trim() : form.subType,
+          calExpiry: vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
           colorCode: lockedColor,
-          extraJson: Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : form.extraJson || '',
+          extraJson: isVehicles
+            ? vehicleExtraJsonStr
+            : Object.keys(extraObj).length > 0
+              ? JSON.stringify(extraObj)
+              : form.extraJson || '',
         },
         editing?.id,
       );
+      if (isVehicles && savedId) {
+        writeLocalVehicleMedia(
+          [savedId, form.reference || '', form.itemCode || ''],
+          vehicleData,
+        );
+      }
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
@@ -502,6 +996,168 @@ export function PortalModuleView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleVehicleSinglePhoto = async (
+    field:
+      | 'driverPhoto'
+      | 'driverLicenseFront'
+      | 'driverLicenseBack'
+      | 'vehicleLicenseFront'
+      | 'vehicleLicenseBack',
+    file: File | undefined,
+  ) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('يرجى اختيار ملف صورة صالح (JPG / PNG / WebP).');
+      return;
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed = await compressImageToDataUrl(file, 560, 0.52);
+      setVehicleData((prev) => ({ ...prev, [field]: compressed }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر ضغط الصورة.');
+    } finally {
+      setCompressingImgs(false);
+    }
+  };
+
+  const handleChecklistFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط لقائمة الفحص.');
+      return;
+    }
+    const remainingSlots = Math.max(0, 5 - vehicleData.checklistPhotos.length);
+    if (remainingSlots === 0) {
+      setChecklistWarning('الحد الأقصى 5 صور لقائمة الفحص — احذف صورة أولاً لإضافة أخرى.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      setChecklistWarning(`تم اختيار ${accepted.length} صور فقط لأن الحد الأقصى لقائمة الفحص 5 صور.`);
+    } else {
+      setChecklistWarning(null);
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 560, 0.5);
+        compressed.push(dataUrl);
+      }
+      setVehicleData((prev) => ({
+        ...prev,
+        checklistPhotos: [...prev.checklistPhotos, ...compressed].slice(0, 5),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة صور قائمة الفحص.');
+    } finally {
+      setCompressingImgs(false);
+      if (checklistInputRef.current) checklistInputRef.current.value = '';
+    }
+  };
+
+  const handleChecklistDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingChecklist(false);
+    void handleChecklistFiles(e.dataTransfer.files);
+  };
+
+  const handleDownloadVehicleQrPng = (entry: PortalEntry, vData: VehicleExtraData) => {
+    const svgEl = vehicleQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '15px monospace';
+      ctx.fillText(
+        `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
+        240,
+        510,
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (entry.reference || entry.itemCode || 'vehicle').replace(/[^a-zA-Z0-9-_]/g, '_');
+      a.download = `rmed-vehicle-qr-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const openVehicleLightbox = (
+    entry: PortalEntry,
+    vData: VehicleExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    if (vData.driverPhoto) items.push({ src: vData.driverPhoto, label: 'صورة السائق' });
+    if (vData.driverLicenseFront) items.push({ src: vData.driverLicenseFront, label: 'رخصة القيادة (وش)' });
+    if (vData.driverLicenseBack) items.push({ src: vData.driverLicenseBack, label: 'رخصة القيادة (ظهر)' });
+    if (vData.vehicleLicenseFront) items.push({ src: vData.vehicleLicenseFront, label: 'رخصة المركبة (وش)' });
+    if (vData.vehicleLicenseBack) items.push({ src: vData.vehicleLicenseBack, label: 'رخصة المركبة (ظهر)' });
+    vData.checklistPhotos.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${vData.checklistPhotos.length})` });
+    });
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `${vData.driverName || entry.title} — ${vData.vehicleType || 'مركبة'}`,
+      refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
+    });
+  };
+
+  const openSingleOrGroupLightbox = (
+    images: string[],
+    labels: string[],
+    index: number,
+    title: string,
+    refCode?: string,
+  ) => {
+    if (images.length === 0) return;
+    setLightboxZoom(1);
+    setLightboxState({
+      images,
+      labels,
+      index: Math.max(0, Math.min(index, images.length - 1)),
+      title,
+      refCode,
+    });
   };
 
   const handleViolationFiles = async (fileList: FileList | null) => {
@@ -584,7 +1240,7 @@ export function PortalModuleView({
       {/* Header */}
       <div
         className={`no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4 ${
-          isViolations
+          isDarkGlass
             ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white shadow-xl'
             : ''
         }`}
@@ -592,14 +1248,17 @@ export function PortalModuleView({
         <div>
           <h1
             className={`text-2xl font-extrabold flex flex-wrap items-center gap-2 ${
-              isViolations ? 'text-white' : 'text-[#0f223d]'
+              isDarkGlass ? 'text-white' : 'text-[#0f223d]'
             }`}
           >
+            {isVehicles && <Car className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
-          <p className={`text-xs mt-1 ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
-            {meta.description}
+          <p className={`text-xs mt-1 ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
+            {isVehicles
+              ? 'NEWKAIRO • فحص المركبات والسائقين ورخص القيادة والمركبة وربط محاضرات التوعية وبطاقات QR'
+              : meta.description}
           </p>
         </div>
 
@@ -609,7 +1268,7 @@ export function PortalModuleView({
             onClick={handleExportCsv}
             disabled={filtered.length === 0}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer ${
-              isViolations
+              isDarkGlass
                 ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
                 : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
             }`}
@@ -621,7 +1280,7 @@ export function PortalModuleView({
             type="button"
             onClick={() => window.print()}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl cursor-pointer ${
-              isViolations
+              isDarkGlass
                 ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
                 : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
             }`}
@@ -635,7 +1294,7 @@ export function PortalModuleView({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] whitespace-nowrap cursor-pointer shadow-lg"
           >
             <Plus className="w-4 h-4" />
-            إضافة سجل جديد
+            {isVehicles ? 'تسجيل فحص مركبة جديدة' : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -644,15 +1303,15 @@ export function PortalModuleView({
       <section className="no-print grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div
           className={
-            isViolations
+            isDarkGlass
               ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl'
               : 'bg-white border border-slate-200 rounded-xl p-4'
           }
         >
-          <div className={`text-xs font-semibold ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
-            {isViolations ? 'إجمالي المخالفات' : 'إجمالي السجلات'}
+          <div className={`text-xs font-semibold ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
+            {isViolations ? 'إجمالي المخالفات' : isVehicles ? 'إجمالي المركبات المفحوصة' : 'إجمالي السجلات'}
           </div>
-          <div className={`text-2xl font-extrabold font-mono mt-1 ${isViolations ? 'text-white' : 'text-[#0f223d]'}`}>
+          <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
           </div>
         </div>
@@ -692,6 +1351,28 @@ export function PortalModuleView({
               <div className="text-xs font-semibold text-slate-300">إجمالي الصور المرفقة</div>
               <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
                 {violationStats.totalImages}
+              </div>
+            </div>
+          </>
+        ) : isVehicles ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول / مطابق</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">{kpis.closed}</div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">رخص منتهية أو ≤ 30 يوم</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {vehicleStats.expiringLicenses}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">بدون محاضرة توعية</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {vehicleStats.inductionMissing}
+              </div>
+              <div className="text-[11px] text-emerald-300 mt-0.5">
+                حضر التوعية: {vehicleStats.inductionOk}
               </div>
             </div>
           </>
@@ -832,7 +1513,7 @@ export function PortalModuleView({
       {error && (
         <div
           className={`no-print px-4 py-3 text-sm rounded-xl border ${
-            isViolations
+            isDarkGlass
               ? 'text-rose-100 bg-rose-500/20 backdrop-blur-md border-rose-400/40'
               : 'text-red-800 bg-red-50 border-red-200'
           }`}
@@ -861,29 +1542,33 @@ export function PortalModuleView({
       {/* Main Data Table */}
       <section
         className={`no-print overflow-hidden ${
-          isViolations
+          isDarkGlass
             ? 'bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl text-white shadow-xl'
             : 'bg-white border border-slate-200 rounded-xl'
         }`}
       >
         <div
           className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            isViolations ? 'border-b border-white/15' : 'border-b border-slate-200'
+            isDarkGlass ? 'border-b border-white/15' : 'border-b border-slate-200'
           }`}
         >
           <div className="relative flex-1 max-w-md">
             <Search
               className={`w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none ${
-                isViolations ? 'text-slate-300' : 'text-slate-400'
+                isDarkGlass ? 'text-slate-300' : 'text-slate-400'
               }`}
             />
             <input
               type="text"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="بحث بالعنوان، الكود، الموقع، المقاول، العامل..."
+              placeholder={
+                isVehicles
+                  ? 'بحث بالكود، اسم السائق، نوع المركبة، المقاول، الموقع...'
+                  : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+              }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
-                isViolations
+                isDarkGlass
                   ? 'bg-slate-950/45 border border-white/20 text-white placeholder:text-slate-400 focus:ring-amber-400/60'
                   : 'border border-slate-300 focus:ring-[#0f223d]'
               }`}
@@ -894,11 +1579,15 @@ export function PortalModuleView({
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | PortalEntryStatus)}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+              className={`px-3 py-2 text-xs rounded-xl ${
+                isDarkGlass
+                  ? 'bg-slate-950/55 border border-white/20 text-white'
+                  : 'border border-slate-300 bg-white text-slate-700'
+              }`}
             >
-              <option value="all">كل الحالات</option>
+              <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
               {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
-                <option key={st} value={st}>
+                <option key={st} value={st} className="bg-slate-900 text-white">
                   {PORTAL_STATUS_LABELS[st]}
                 </option>
               ))}
@@ -908,7 +1597,7 @@ export function PortalModuleView({
 
         {moduleEntries.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <div className={`text-sm font-bold ${isViolations ? 'text-white' : 'text-[#0f223d]'}`}>
+            <div className={`text-sm font-bold ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
               لا توجد سجلات في هذا القسم بعد
             </div>
             <button
@@ -921,8 +1610,251 @@ export function PortalModuleView({
             </button>
           </div>
         ) : filtered.length === 0 ? (
-          <div className={`p-10 text-center text-sm ${isViolations ? 'text-slate-300' : 'text-slate-500'}`}>
+          <div className={`p-10 text-center text-sm ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             لا توجد نتائج مطابقة للبحث.
+          </div>
+        ) : isVehicles ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-3 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-3 whitespace-nowrap">السائق وصورته</th>
+                  <th className="py-3 px-3 whitespace-nowrap">نوع المركبة</th>
+                  <th className="py-3 px-3 whitespace-nowrap">رخصة القيادة (وش / ظهر)</th>
+                  <th className="py-3 px-3 whitespace-nowrap">رخصة المركبة (وش / ظهر)</th>
+                  <th className="py-3 px-3 whitespace-nowrap">قائمة الفحص (مصغرات قابلة للفتح بملء الشاشة)</th>
+                  <th className="py-3 px-3 whitespace-nowrap">انتهاء الرخصتين</th>
+                  <th className="py-3 px-3 whitespace-nowrap">حالة التوعية (أخضر/أحمر)</th>
+                  <th className="py-3 px-3 text-left whitespace-nowrap">رمز QR وإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const vd = extractVehicleData(item);
+                  const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
+                  const driverBadge = getLicenseExpiryBadge(vd.driverLicenseExpiry, true);
+                  const vehicleBadge = getLicenseExpiryBadge(vd.vehicleLicenseExpiry, true);
+                  const induction = checkDriverInduction(vd.driverName, item.workerCode);
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {displayCode}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5" dir="ltr">
+                          {item.date || '—'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5">
+                          {vd.driverPhoto ? (
+                            <button
+                              type="button"
+                              onClick={() => openVehicleLightbox(item, vd, vd.driverPhoto)}
+                              className="w-11 h-11 rounded-full overflow-hidden border-2 border-amber-400/70 hover:scale-105 transition-transform cursor-pointer shrink-0 bg-slate-950/60"
+                              title="اضغط لعرض صورة السائق بملء الشاشة"
+                            >
+                              <img
+                                src={vd.driverPhoto}
+                                alt={vd.driverName || 'صورة السائق'}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <div className="w-11 h-11 rounded-full border border-white/20 bg-white/10 flex items-center justify-center text-slate-300 shrink-0">
+                              <UserCheck className="w-5 h-5 opacity-70" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-white truncate max-w-[150px]">
+                              {vd.driverName || 'غير محدد'}
+                            </div>
+                            {item.contractor && (
+                              <div className="text-[11px] text-slate-300 truncate max-w-[150px]">
+                                {item.contractor}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-xs font-bold text-white">
+                          <Car className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <span>{vd.vehicleType || '—'}</span>
+                        </div>
+                        {item.location && (
+                          <div className="text-[10px] text-slate-300 mt-1">{item.location}</div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          {vd.driverLicenseFront ? (
+                            <button
+                              type="button"
+                              onClick={() => openVehicleLightbox(item, vd, vd.driverLicenseFront)}
+                              className="relative w-12 h-9 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer bg-slate-950/60"
+                              title="رخصة القيادة (وش)"
+                            >
+                              <img src={vd.driverLicenseFront} alt="رخصة القيادة وش" className="w-full h-full object-cover" />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-[8px] text-center text-amber-200">وش</span>
+                            </button>
+                          ) : (
+                            <span className="w-12 h-9 rounded-lg border border-dashed border-white/20 bg-white/5 flex items-center justify-center text-[9px] text-slate-400">
+                              وش —
+                            </span>
+                          )}
+                          {vd.driverLicenseBack ? (
+                            <button
+                              type="button"
+                              onClick={() => openVehicleLightbox(item, vd, vd.driverLicenseBack)}
+                              className="relative w-12 h-9 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer bg-slate-950/60"
+                              title="رخصة القيادة (ظهر)"
+                            >
+                              <img src={vd.driverLicenseBack} alt="رخصة القيادة ظهر" className="w-full h-full object-cover" />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-[8px] text-center text-amber-200">ظهر</span>
+                            </button>
+                          ) : (
+                            <span className="w-12 h-9 rounded-lg border border-dashed border-white/20 bg-white/5 flex items-center justify-center text-[9px] text-slate-400">
+                              ظهر —
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          {vd.vehicleLicenseFront ? (
+                            <button
+                              type="button"
+                              onClick={() => openVehicleLightbox(item, vd, vd.vehicleLicenseFront)}
+                              className="relative w-12 h-9 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer bg-slate-950/60"
+                              title="رخصة المركبة (وش)"
+                            >
+                              <img src={vd.vehicleLicenseFront} alt="رخصة المركبة وش" className="w-full h-full object-cover" />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-[8px] text-center text-sky-200">وش</span>
+                            </button>
+                          ) : (
+                            <span className="w-12 h-9 rounded-lg border border-dashed border-white/20 bg-white/5 flex items-center justify-center text-[9px] text-slate-400">
+                              وش —
+                            </span>
+                          )}
+                          {vd.vehicleLicenseBack ? (
+                            <button
+                              type="button"
+                              onClick={() => openVehicleLightbox(item, vd, vd.vehicleLicenseBack)}
+                              className="relative w-12 h-9 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer bg-slate-950/60"
+                              title="رخصة المركبة (ظهر)"
+                            >
+                              <img src={vd.vehicleLicenseBack} alt="رخصة المركبة ظهر" className="w-full h-full object-cover" />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-[8px] text-center text-sky-200">ظهر</span>
+                            </button>
+                          ) : (
+                            <span className="w-12 h-9 rounded-lg border border-dashed border-white/20 bg-white/5 flex items-center justify-center text-[9px] text-slate-400">
+                              ظهر —
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3">
+                        {vd.checklistPhotos.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور فحص
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1 flex-wrap max-w-[190px]">
+                            {vd.checklistPhotos.map((src, idx) => (
+                              <button
+                                key={`${item.id}-chk-${idx}`}
+                                type="button"
+                                onClick={() => openVehicleLightbox(item, vd, src)}
+                                className="w-9 h-9 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`فتح صورة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex flex-col gap-1.5 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-slate-300">قيادة:</span>
+                            <span className="font-mono text-white" dir="ltr">
+                              {vd.driverLicenseExpiry || '—'}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${driverBadge.cls}`}>
+                              {driverBadge.label}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-slate-300">مركبة:</span>
+                            <span className="font-mono text-white" dir="ltr">
+                              {vd.vehicleLicenseExpiry || '—'}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${vehicleBadge.cls}`}>
+                              {vehicleBadge.label}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {induction.checked && induction.attended ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold">
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            تم حضور محاضرة التوعية
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-[11px] font-bold">
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                            السائق غير مسجل في محاضرة التوعية والسلامة
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setQrVehicleEntry(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer"
+                            title="عرض بطاقة التصريح ورمز QR"
+                          >
+                            <QrCode className="w-4 h-4" />
+                            QR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : isViolations ? (
           <div className="overflow-x-auto">
@@ -1320,48 +2252,617 @@ export function PortalModuleView({
         </div>
       )}
 
+      {/* Digital Vehicle & Driver QR Permit Card Modal (vehicles only) */}
+      {qrVehicleEntry && (() => {
+        const vd = extractVehicleData(qrVehicleEntry);
+        const displayCode = qrVehicleEntry.reference || qrVehicleEntry.itemCode || qrVehicleEntry.id.slice(0, 10);
+        const driverBadge = getLicenseExpiryBadge(vd.driverLicenseExpiry, true);
+        const vehicleBadge = getLicenseExpiryBadge(vd.vehicleLicenseExpiry, true);
+        const induction = checkDriverInduction(vd.driverName, qrVehicleEntry.workerCode);
+        const qrPayload = `${window.location.origin}/?vehicle=${encodeURIComponent(displayCode)}&driver=${encodeURIComponent(vd.driverName || '')}&type=${encodeURIComponent(vd.vehicleType || '')}&dlExp=${encodeURIComponent(vd.driverLicenseExpiry || '')}&vlExp=${encodeURIComponent(vd.vehicleLicenseExpiry || '')}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setQrVehicleEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-2xl w-full p-5 space-y-4 text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="no-print flex items-center justify-between border-b border-white/15 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-white">
+                    بطاقة تصريح المركبة والسائق الرقمية (QR)
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    {displayCode} · {vd.driverName || 'سائق'} · {vd.vehicleType || 'مركبة'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQrVehicleEntry(null)}
+                  className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Horizontal Digital Permit Card */}
+              <div
+                className="rmed-keep-light badge-print-card w-full rounded-2xl overflow-hidden border-2 border-[#e2bc4b] bg-[#0c2342] text-white shadow-xl"
+                style={{
+                  backgroundImage: 'linear-gradient(145deg, #102d54 0%, #0a1e39 60%, #08182e 100%)',
+                }}
+              >
+                <div className="px-4 py-2.5 flex items-center justify-between border-b border-[#e2bc4b]/35">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div className="text-left" dir="ltr">
+                    <div className="text-[10px] font-extrabold tracking-[0.18em] text-[#e8c65c] uppercase">
+                      NEWKAIRO • VEHICLE SAFETY PERMIT
+                    </div>
+                    <div className="text-[11px] font-mono font-bold text-white">
+                      CODE: {displayCode}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 flex flex-col sm:flex-row items-stretch gap-4">
+                  {/* Driver Photo + Scannable QR */}
+                  <div className="flex sm:flex-col items-center justify-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => vd.driverPhoto && openVehicleLightbox(qrVehicleEntry, vd, vd.driverPhoto)}
+                      className={`w-24 h-24 rounded-xl overflow-hidden border-2 border-[#e2bc4b] bg-[#123057] flex items-center justify-center ${
+                        vd.driverPhoto ? 'cursor-pointer hover:scale-105 transition-transform' : ''
+                      }`}
+                    >
+                      {vd.driverPhoto ? (
+                        <img
+                          src={vd.driverPhoto}
+                          alt={vd.driverName || 'صورة السائق'}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <UserCheck className="w-10 h-10 text-[#e8c65c]" />
+                      )}
+                    </button>
+
+                    <div
+                      ref={vehicleQrWrapRef}
+                      className="bg-white rounded-xl p-2 flex flex-col items-center justify-center border border-[#e2bc4b]"
+                    >
+                      <QRCodeSVG
+                        value={qrPayload}
+                        size={96}
+                        level="M"
+                        includeMargin={false}
+                        bgColor="#ffffff"
+                        fgColor="#0b1f3b"
+                      />
+                      <span className="text-[9px] font-mono font-extrabold text-[#0b1f3b] mt-1">
+                        {displayCode}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Separated Vehicle & License Details */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2.5">
+                    <div>
+                      <div className="text-[11px] text-[#e8c65c] font-bold">اسم السائق</div>
+                      <div className="text-lg font-extrabold text-white truncate">
+                        {vd.driverName || 'غير محدد'}
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 bg-[#e5be49] text-[#0a1f3c] text-xs font-extrabold">
+                        <Car className="w-3.5 h-3.5" />
+                        <span>{vd.vehicleType || 'غير محدد'}</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="rounded-xl border border-[#e2bc4b]/45 bg-[#123057]/75 p-2.5">
+                        <div className="text-[10px] text-[#e8c65c] font-bold">انتهاء رخصة القيادة</div>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="font-mono text-xs font-extrabold text-white" dir="ltr">
+                            {vd.driverLicenseExpiry || '—'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${driverBadge.cls}`}>
+                            {driverBadge.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-[#e2bc4b]/45 bg-[#123057]/75 p-2.5">
+                        <div className="text-[10px] text-[#e8c65c] font-bold">انتهاء رخصة المركبة</div>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="font-mono text-xs font-extrabold text-white" dir="ltr">
+                            {vd.vehicleLicenseExpiry || '—'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${vehicleBadge.cls}`}>
+                            {vehicleBadge.label}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {induction.checked && induction.attended ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          تم حضور محاضرة التوعية
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          السائق غير مسجل في محاضرة التوعية والسلامة
+                        </span>
+                      )}
+                      {qrVehicleEntry.contractor && (
+                        <span className="px-2.5 py-1 rounded-xl bg-white/10 border border-white/15 text-xs text-slate-100">
+                          {qrVehicleEntry.contractor}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="px-3 py-1.5 text-center text-[9px] font-extrabold tracking-wider text-[#0a1f3c] uppercase"
+                  style={{
+                    background: 'linear-gradient(90deg, #d8ab2f 0%, #f5d878 50%, #d8ab2f 100%)',
+                  }}
+                  dir="ltr"
+                >
+                  RMED V3 HSE MANAGEMENT SYSTEM • NEWKAIRO PROJECT
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadVehicleQrPng(qrVehicleEntry, vd)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  تحميل QR (PNG)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  طباعة بطاقة QR
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Add / Edit Modal */}
       {modalOpen && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4" onClick={() => setModalOpen(false)}>
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setModalOpen(false)}>
           <div
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden"
+            className={`w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden ${
+              isDarkGlass
+                ? 'bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl text-white shadow-2xl'
+                : 'bg-white border border-slate-200 rounded-xl'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-              <h2 className="text-lg font-bold text-[#0f223d]">
+            <div
+              className={`flex items-center justify-between px-6 py-4 border-b ${
+                isDarkGlass ? 'border-white/15' : 'border-slate-200'
+              }`}
+            >
+              <h2 className={`text-lg font-bold ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
                 {editing ? 'تعديل السجل' : `إضافة سجل — ${meta.titleAr}`}
               </h2>
-              <button type="button" onClick={() => setModalOpen(false)} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className={`p-2 rounded-lg cursor-pointer ${
+                  isDarkGlass ? 'text-slate-300 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">العنوان / الوصف *</label>
+                <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
+                  العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
+                </label>
                 <input
                   type="text"
-                  required
+                  required={!isVehicles}
                   value={form.title}
                   onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
                   placeholder={meta.placeholder}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
+                  className={`w-full px-3.5 py-2 text-sm rounded-xl focus:outline-none focus:ring-2 ${
+                    isDarkGlass
+                      ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400 focus:ring-amber-400/60'
+                      : 'border border-slate-300 focus:ring-[#0f223d]'
+                  }`}
                 />
               </div>
 
+              {/* Dedicated Separated Driver & Vehicle Boxes (vehicles only) */}
+              {isVehicles && (() => {
+                const formDriverBadge = getLicenseExpiryBadge(vehicleData.driverLicenseExpiry, true);
+                const formVehicleBadge = getLicenseExpiryBadge(vehicleData.vehicleLicenseExpiry, true);
+                const formInduction = checkDriverInduction(vehicleData.driverName, form.workerCode);
+                return (
+                  <div className="space-y-4">
+                    {/* Box Grid 1: Separated Driver & Vehicle Metadata */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                        <label className="block text-xs font-bold text-amber-300">
+                          اسم السائق (Driver Name) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={vehicleData.driverName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setVehicleData((v) => ({ ...v, driverName: val }));
+                            setForm((p) => ({ ...p, operator: val }));
+                          }}
+                          placeholder="اكتب اسم السائق رباعياً..."
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                        {formInduction.checked && (
+                          formInduction.attended ? (
+                            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold">
+                              <ShieldCheck className="w-4 h-4 shrink-0" />
+                              <span>تم حضور محاضرة التوعية</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                              <ShieldAlert className="w-4 h-4 shrink-0" />
+                              <span>السائق غير مسجل في محاضرة التوعية والسلامة</span>
+                            </div>
+                          )
+                        )}
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                        <label className="block text-xs font-bold text-amber-300">
+                          نوع المركبة (Vehicle Type) *
+                        </label>
+                        <input
+                          type="text"
+                          list="rmed-vehicle-types"
+                          required
+                          value={vehicleData.vehicleType}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setVehicleData((v) => ({ ...v, vehicleType: val }));
+                            setForm((p) => ({ ...p, subType: val }));
+                          }}
+                          placeholder="مثال: Double / Single / Mini Bus..."
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                        <datalist id="rmed-vehicle-types">
+                          {VEHICLE_TYPE_OPTIONS.map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-amber-300">
+                            انتهاء رخصة القيادة (لوحده)
+                          </label>
+                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${formDriverBadge.cls}`}>
+                            {formDriverBadge.label}
+                          </span>
+                        </div>
+                        <input
+                          type="date"
+                          value={vehicleData.driverLicenseExpiry}
+                          onChange={(e) =>
+                            setVehicleData((v) => ({ ...v, driverLicenseExpiry: e.target.value }))
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-amber-300">
+                            انتهاء رخصة المركبة (لوحده)
+                          </label>
+                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${formVehicleBadge.cls}`}>
+                            {formVehicleBadge.label}
+                          </span>
+                        </div>
+                        <input
+                          type="date"
+                          value={vehicleData.vehicleLicenseExpiry}
+                          onChange={(e) =>
+                            setVehicleData((v) => ({ ...v, vehicleLicenseExpiry: e.target.value }))
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 2: Driver Photo */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-amber-300">صورة السائق (Driver Photo)</label>
+                        {vehicleData.driverPhoto && (
+                          <button
+                            type="button"
+                            onClick={() => setVehicleData((v) => ({ ...v, driverPhoto: '' }))}
+                            className="text-[11px] text-rose-300 hover:underline cursor-pointer"
+                          >
+                            حذف الصورة
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {vehicleData.driverPhoto ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openSingleOrGroupLightbox(
+                                [vehicleData.driverPhoto],
+                                ['صورة السائق'],
+                                0,
+                                vehicleData.driverName || 'صورة السائق',
+                                form.reference,
+                              )
+                            }
+                            className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-400 shrink-0 cursor-pointer"
+                          >
+                            <img src={vehicleData.driverPhoto} alt="صورة السائق" className="w-full h-full object-cover" />
+                          </button>
+                        ) : (
+                          <div className="w-16 h-16 rounded-full border border-dashed border-white/25 bg-white/5 flex items-center justify-center text-slate-400 shrink-0">
+                            <UserCheck className="w-6 h-6" />
+                          </div>
+                        )}
+                        <label className="flex-1 cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 border border-white/20 hover:bg-white/15 text-xs font-bold text-white">
+                          <Upload className="w-4 h-4 text-amber-300" />
+                          <span>{vehicleData.driverPhoto ? 'تغيير صورة السائق' : 'رفع صورة السائق'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleVehicleSinglePhoto('driverPhoto', e.target.files?.[0])}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Box 3: Driver License Front & Back (2 separate boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(
+                        [
+                          { key: 'driverLicenseFront', title: 'رخصة القيادة — وش (أمام)' },
+                          { key: 'driverLicenseBack', title: 'رخصة القيادة — ظهر (خلف)' },
+                        ] as const
+                      ).map(({ key, title }) => {
+                        const imgSrc = vehicleData[key];
+                        return (
+                          <div key={key} className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-amber-300">{title}</span>
+                              {imgSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() => setVehicleData((v) => ({ ...v, [key]: '' }))}
+                                  className="text-[11px] text-rose-300 hover:underline cursor-pointer"
+                                >
+                                  حذف
+                                </button>
+                              )}
+                            </div>
+                            {imgSrc && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox([imgSrc], [title], 0, vehicleData.driverName || title, form.reference)
+                                }
+                                className="w-full h-24 rounded-xl overflow-hidden border border-white/20 block cursor-pointer bg-slate-900"
+                              >
+                                <img src={imgSrc} alt={title} className="w-full h-full object-cover" />
+                              </button>
+                            )}
+                            <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 border border-white/20 hover:bg-white/15 text-xs font-bold text-white">
+                              <Upload className="w-3.5 h-3.5 text-amber-300" />
+                              <span>{imgSrc ? 'تغيير الصورة' : 'رفع الصورة'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => void handleVehicleSinglePhoto(key, e.target.files?.[0])}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Box 4: Vehicle License Front & Back (2 separate boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(
+                        [
+                          { key: 'vehicleLicenseFront', title: 'رخصة المركبة — وش (أمام)' },
+                          { key: 'vehicleLicenseBack', title: 'رخصة المركبة — ظهر (خلف)' },
+                        ] as const
+                      ).map(({ key, title }) => {
+                        const imgSrc = vehicleData[key];
+                        return (
+                          <div key={key} className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-sky-300">{title}</span>
+                              {imgSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() => setVehicleData((v) => ({ ...v, [key]: '' }))}
+                                  className="text-[11px] text-rose-300 hover:underline cursor-pointer"
+                                >
+                                  حذف
+                                </button>
+                              )}
+                            </div>
+                            {imgSrc && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox([imgSrc], [title], 0, vehicleData.vehicleType || title, form.reference)
+                                }
+                                className="w-full h-24 rounded-xl overflow-hidden border border-white/20 block cursor-pointer bg-slate-900"
+                              >
+                                <img src={imgSrc} alt={title} className="w-full h-full object-cover" />
+                              </button>
+                            )}
+                            <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 border border-white/20 hover:bg-white/15 text-xs font-bold text-white">
+                              <Upload className="w-3.5 h-3.5 text-sky-300" />
+                              <span>{imgSrc ? 'تغيير الصورة' : 'رفع الصورة'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => void handleVehicleSinglePhoto(key, e.target.files?.[0])}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Box 5: Checklist Photos (Strict 2 to 5 images) */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-300">
+                          صور قائمة الفحص (من 2 إلى 5 صور) *
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                            vehicleData.checklistPhotos.length >= 2 && vehicleData.checklistPhotos.length <= 5
+                              ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200'
+                              : 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                          }`}
+                        >
+                          {vehicleData.checklistPhotos.length} / 5 صور
+                        </span>
+                      </div>
+
+                      {checklistWarning && (
+                        <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                          {checklistWarning}
+                        </div>
+                      )}
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingChecklist(true);
+                        }}
+                        onDragLeave={() => setIsDraggingChecklist(false)}
+                        onDrop={handleChecklistDrop}
+                        onClick={() => checklistInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingChecklist
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-amber-400'
+                        }`}
+                      >
+                        <input
+                          ref={checklistInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => void handleChecklistFiles(e.target.files)}
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs
+                            ? 'جاري ضغط وتجهيز الصور...'
+                            : 'اضغط لاختيار 2 إلى 5 صور لقائمة الفحص أو اسحبها هنا'}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          الحد الأدنى صورتان والحد الأقصى 5 صور
+                        </div>
+                      </div>
+
+                      {vehicleData.checklistPhotos.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
+                          {vehicleData.checklistPhotos.map((src, idx) => (
+                            <div
+                              key={`vchk-prev-${idx}`}
+                              className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    vehicleData.checklistPhotos,
+                                    vehicleData.checklistPhotos.map((_, i) => `صورة قائمة الفحص (${i + 1})`),
+                                    idx,
+                                    vehicleData.driverName || 'صور قائمة الفحص',
+                                    form.reference,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setChecklistWarning(null);
+                                  setVehicleData((v) => ({
+                                    ...v,
+                                    checklistPhotos: v.checklistPhotos.filter((_, i) => i !== idx),
+                                  }));
+                                }}
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Worker selector linking to QR */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
-                <label className="block text-xs font-bold text-[#0f223d]">
+              <div
+                className={`rounded-xl p-3 space-y-1.5 border ${
+                  isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className={`block text-xs font-bold ${isDarkGlass ? 'text-amber-300' : 'text-[#0f223d]'}`}>
                   ربط بعامل (اختياري — يظهر تلقائياً على كود الـ QR الخاص به)
                 </label>
                 <select
                   value={form.workerCode || ''}
                   onChange={(e) => handleWorkerSelect(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  className={`w-full px-3.5 py-2 text-sm rounded-lg ${
+                    isDarkGlass
+                      ? 'bg-slate-900/75 border border-white/20 text-white'
+                      : 'border border-slate-300 bg-white'
+                  }`}
                 >
-                  <option value="">بدون ربط بعامل محدد</option>
+                  <option value="" className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>بدون ربط بعامل محدد</option>
                   {workers.map((w) => (
-                    <option key={w.code} value={w.code}>
+                    <option key={w.code} value={w.code} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
                       {w.name} ({w.code}) — {w.job}
                     </option>
                   ))}
@@ -1371,78 +2872,106 @@ export function PortalModuleView({
               {/* Core Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">رقم مرجعي</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
                   <input
                     type="text"
                     dir="ltr"
                     value={form.reference}
                     onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white'
+                        : 'border border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">التاريخ *</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>التاريخ *</label>
                   <input
                     type="date"
                     required
                     value={form.date}
                     onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white'
+                        : 'border border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">الموقع / Zone</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الموقع / Zone</label>
                   <input
                     type="text"
                     value={form.location}
                     onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))}
                     placeholder="Zone 08 / B11"
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                        : 'border border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">الشركة / المقاول</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الشركة / المقاول</label>
                   <input
                     type="text"
                     value={form.contractor}
                     onChange={(e) => setForm((p) => ({ ...p, contractor: e.target.value }))}
                     placeholder="السلام / المغربل"
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                        : 'border border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">المسؤول / المُبلّغ / الفاحص</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>المسؤول / المُبلّغ / الفاحص</label>
                   <input
                     type="text"
                     value={form.owner}
                     onChange={(e) => setForm((p) => ({ ...p, owner: e.target.value }))}
                     placeholder="اسم المسؤول"
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                        : 'border border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">الحالة</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الحالة</label>
                   <select
                     value={form.status}
                     onChange={(e) => handleStatusSelect(e.target.value as PortalEntryStatus)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white'
+                        : 'border border-slate-300 bg-white'
+                    }`}
                   >
                     {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
-                      <option key={st} value={st}>
+                      <option key={st} value={st} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
                         {PORTAL_STATUS_LABELS[st]}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">الأهمية</label>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الأهمية</label>
                   <select
                     value={form.severity}
                     onChange={(e) => setForm((p) => ({ ...p, severity: e.target.value as PortalSeverity }))}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white'
+                        : 'border border-slate-300 bg-white'
+                    }`}
                   >
                     {(Object.keys(SEVERITY_LABELS) as PortalSeverity[]).map((sv) => (
-                      <option key={sv} value={sv}>
+                      <option key={sv} value={sv} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
                         {SEVERITY_LABELS[sv]}
                       </option>
                     ))}
@@ -1472,14 +3001,18 @@ export function PortalModuleView({
                   </div>
                 ) : (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">{meta.quantityLabel}</label>
+                    <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>{meta.quantityLabel}</label>
                     <input
                       type="number"
                       min={0}
                       max={100000}
                       value={form.quantity}
                       onChange={(e) => setForm((p) => ({ ...p, quantity: Number(e.target.value) }))}
-                      className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl ${
+                        isDarkGlass
+                          ? 'bg-slate-950/55 border border-white/20 text-white'
+                          : 'border border-slate-300'
+                      }`}
                     />
                   </div>
                 )}
@@ -1527,25 +3060,25 @@ export function PortalModuleView({
 
               {moduleId === 'contractor_violation' && (
                 <div className="space-y-4">
-                  <div className="p-4 bg-red-50/50 border border-red-200 rounded-lg">
-                    <label className="block text-xs font-bold text-red-900 mb-1.5">قيمة الغرامة المالية (ج.م)</label>
+                  <div className="p-4 bg-rose-500/15 border border-rose-400/35 rounded-2xl">
+                    <label className="block text-xs font-bold text-rose-200 mb-1.5">قيمة الغرامة المالية (ج.م)</label>
                     <input
                       type="number"
                       min={0}
                       max={10000000}
                       value={form.amount || 0}
                       onChange={(e) => setForm((p) => ({ ...p, amount: Number(e.target.value) }))}
-                      className="w-full px-3.5 py-2 text-sm font-mono border border-red-300 rounded-lg bg-white"
+                      className="w-full px-3.5 py-2 text-sm font-mono border border-rose-400/40 rounded-xl bg-slate-950/60 text-white"
                     />
                   </div>
 
                   {/* Multi-image evidence uploader — saved as images: string[] inside extraJson */}
-                  <div className="p-4 bg-slate-900/5 border border-slate-300 rounded-xl space-y-3">
+                  <div className="p-4 bg-slate-950/45 border border-white/20 rounded-2xl space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="block text-xs font-bold text-[#0f223d]">
+                      <label className="block text-xs font-bold text-amber-300">
                         إرفاق صورة أو أكثر للمخالفة (أدلة المصداقية)
                       </label>
-                      <span className="text-[11px] font-semibold text-slate-500">
+                      <span className="text-[11px] font-semibold text-slate-300">
                         {violationImages.length} / 6 صور
                       </span>
                     </div>
@@ -1560,8 +3093,8 @@ export function PortalModuleView({
                       onClick={() => imageInputRef.current?.click()}
                       className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
                         isDraggingImg
-                          ? 'border-[#f97316] bg-orange-50'
-                          : 'border-slate-300 bg-white hover:border-[#f97316]'
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
                       }`}
                     >
                       <input
@@ -1572,13 +3105,13 @@ export function PortalModuleView({
                         onChange={(e) => void handleViolationFiles(e.target.files)}
                         className="hidden"
                       />
-                      <Upload className="w-5 h-5 mx-auto text-[#f97316] mb-1.5" />
-                      <div className="text-xs font-bold text-[#0f223d]">
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
                         {compressingImgs
                           ? 'جاري ضغط وتجهيز الصور...'
                           : 'اضغط لاختيار الصور أو اسحبها وأفلتها هنا'}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[11px] text-slate-300 mt-0.5">
                         يدعم اختيار عدة صور معاً (JPG / PNG / WebP) وتُضغط تلقائياً قبل الحفظ
                       </div>
                     </div>
@@ -1588,9 +3121,23 @@ export function PortalModuleView({
                         {violationImages.map((src, idx) => (
                           <div
                             key={`preview-${idx}`}
-                            className="relative group aspect-square rounded-lg overflow-hidden border border-slate-300 bg-slate-100"
+                            className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
                           >
-                            <img src={src} alt={`معاينة ${idx + 1}`} className="w-full h-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  violationImages,
+                                  violationImages.map((_, i) => `دليل مخالفة ${i + 1}`),
+                                  idx,
+                                  form.title || 'صور المخالفة',
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`معاينة ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -1828,7 +3375,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {isInspection && (
+              {isInspection && !isVehicles && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -1887,28 +3434,82 @@ export function PortalModuleView({
                 </div>
               )}
 
+              {isVehicles && (
+                <div className="p-4 bg-slate-950/45 border border-white/20 rounded-2xl grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-200 mb-1">كود المركبة / اللوحة</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={form.itemCode || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, itemCode: e.target.value }))}
+                      className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-200 mb-1">رقم الشاسيه (Chassis)</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={form.serial || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, serial: e.target.value }))}
+                      className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-200 mb-1">
+                      كود الألوان الشهري {form.status === 'Fail' && '(أحمر تلقائي)'}
+                    </label>
+                    <select
+                      disabled={form.status === 'Fail'}
+                      value={form.status === 'Fail' ? 'Red' : form.colorCode || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, colorCode: e.target.value as SafetyColorCode }))}
+                      className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white disabled:opacity-70"
+                    >
+                      {SAFETY_COLOR_CODES.map((c) => (
+                        <option key={c.value} value={c.value} className="bg-slate-900 text-white">
+                          {c.labelAr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">ملاحظات وتوصيات</label>
+                <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
+                  ملاحظات وتوصيات
+                </label>
                 <textarea
                   rows={2}
                   value={form.notes}
                   onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                    isDarkGlass
+                      ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                      : 'border border-slate-300'
+                  }`}
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className={`flex items-center justify-end gap-3 pt-3 border-t ${isDarkGlass ? 'border-white/15' : 'border-slate-200'}`}>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className={`px-4 py-2 text-sm font-medium rounded-xl cursor-pointer ${
+                    isDarkGlass
+                      ? 'text-slate-200 border border-white/20 bg-white/10 hover:bg-white/15'
+                      : 'text-slate-700 border border-slate-300 hover:bg-slate-50'
+                  }`}
                 >
                   إلغاء
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-60 cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
+                    isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {saving ? 'جاري الحفظ...' : 'حفظ السجل'}
@@ -1919,101 +3520,147 @@ export function PortalModuleView({
         </div>
       )}
 
-      {/* Lightbox Modal for reviewing violation evidence images */}
+      {/* Fullscreen Zoomable Lightbox Modal (Vehicles & Violations) */}
       {lightboxState && (
         <div
-          className="no-print fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          className="no-print fixed inset-0 z-[70] w-screen h-screen bg-slate-950/95 backdrop-blur-md flex flex-col text-white"
           onClick={() => setLightboxState(null)}
         >
+          {/* Top Fullscreen Bar with Zoom Controls & Close */}
           <div
-            className="bg-slate-900/90 border border-white/20 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl text-white"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/15 bg-slate-900/80"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/15">
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-white truncate">{lightboxState.title}</div>
-                <div className="text-[11px] font-mono text-amber-200">
-                  {lightboxState.refCode ? `${lightboxState.refCode} · ` : ''}
-                  صورة {lightboxState.index + 1} من {lightboxState.images.length}
-                </div>
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-white truncate">{lightboxState.title}</div>
+              <div className="text-[11px] font-mono text-amber-300 truncate">
+                {lightboxState.labels?.[lightboxState.index]
+                  ? `${lightboxState.labels[lightboxState.index]} · `
+                  : ''}
+                {lightboxState.refCode ? `${lightboxState.refCode} · ` : ''}
+                صورة {lightboxState.index + 1} من {lightboxState.images.length}
               </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 hover:bg-white/20 text-xs font-bold cursor-pointer"
+                title="تصغير"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-950/70 border border-white/15 font-mono text-xs font-bold text-amber-200 min-w-[54px] text-center">
+                {Math.round(lightboxZoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 hover:bg-white/20 text-xs font-bold cursor-pointer"
+                title="تكبير"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom(1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 hover:bg-white/20 text-xs font-bold cursor-pointer"
+                title="إعادة الحجم الافتراضي"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setLightboxState(null)}
-                className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/25 border border-rose-400/50 text-rose-100 hover:bg-rose-500/40 text-xs font-bold cursor-pointer"
                 title="إغلاق"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
+                إغلاق
               </button>
             </div>
+          </div>
 
-            <div className="relative bg-slate-950/80 flex items-center justify-center min-h-[300px] max-h-[72vh] p-4">
-              <img
-                src={lightboxState.images[lightboxState.index]}
-                alt={`صورة مخالفة ${lightboxState.index + 1}`}
-                className="max-h-[66vh] max-w-full object-contain rounded-xl"
-              />
-              {lightboxState.images.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLightboxState((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              index: (prev.index - 1 + prev.images.length) % prev.images.length,
-                            }
-                          : null,
-                      )
-                    }
-                    className="absolute right-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-900/80 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer"
-                    title="السابقة"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLightboxState((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              index: (prev.index + 1) % prev.images.length,
-                            }
-                          : null,
-                      )
-                    }
-                    className="absolute left-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-900/80 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer"
-                    title="التالية"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                </>
-              )}
-            </div>
+          {/* Center Scrollable Stage */}
+          <div
+            className="relative flex-1 overflow-auto flex items-center justify-center p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightboxState.images[lightboxState.index]}
+              alt={lightboxState.labels?.[lightboxState.index] || `صورة ${lightboxState.index + 1}`}
+              style={{
+                transform: `scale(${lightboxZoom})`,
+                transformOrigin: 'center center',
+              }}
+              className="max-h-[80vh] max-w-full object-contain rounded-xl transition-transform duration-150 shadow-2xl"
+            />
 
             {lightboxState.images.length > 1 && (
-              <div className="flex items-center justify-center gap-2 px-4 py-3 border-t border-white/15 overflow-x-auto">
-                {lightboxState.images.map((src, idx) => (
-                  <button
-                    key={`lb-thumb-${idx}`}
-                    type="button"
-                    onClick={() =>
-                      setLightboxState((prev) => (prev ? { ...prev, index: idx } : null))
-                    }
-                    className={`w-12 h-12 rounded-lg overflow-hidden border-2 cursor-pointer shrink-0 ${
-                      idx === lightboxState.index
-                        ? 'border-amber-400'
-                        : 'border-white/20 opacity-60 hover:opacity-100'
-                    }`}
-                  >
-                    <img src={src} alt={`مصغّر ${idx + 1}`} className="w-full h-full object-cover" />
-                  </button>
-                ))}
-              </div>
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxState((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                          }
+                        : null,
+                    )
+                  }
+                  className="fixed right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/85 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer shadow-xl"
+                  title="السابقة"
+                >
+                  <ChevronRight className="w-6 h-6" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxState((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            index: (prev.index + 1) % prev.images.length,
+                          }
+                        : null,
+                    )
+                  }
+                  className="fixed left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/85 border border-white/25 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer shadow-xl"
+                  title="التالية"
+                >
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+              </>
             )}
           </div>
+
+          {lightboxState.images.length > 1 && (
+            <div
+              className="flex items-center justify-center gap-2 px-4 py-3 border-t border-white/15 bg-slate-900/80 overflow-x-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxState.images.map((src, idx) => (
+                <button
+                  key={`lb-thumb-${idx}`}
+                  type="button"
+                  onClick={() =>
+                    setLightboxState((prev) => (prev ? { ...prev, index: idx } : null))
+                  }
+                  className={`relative w-14 h-14 rounded-lg overflow-hidden border-2 cursor-pointer shrink-0 ${
+                    idx === lightboxState.index
+                      ? 'border-amber-400'
+                      : 'border-white/20 opacity-65 hover:opacity-100'
+                  }`}
+                  title={lightboxState.labels?.[idx] || `صورة ${idx + 1}`}
+                >
+                  <img src={src} alt={`مصغّر ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
