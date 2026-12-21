@@ -82,7 +82,7 @@ export function VisitorPendingScreen({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 rounded-lg cursor-pointer"
               >
                 <Activity className="w-4 h-4" />
-                نشاط اليوم
+                لوحة المشرفين (اليوم)
               </button>
             )}
             <button

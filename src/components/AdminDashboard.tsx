@@ -15,7 +15,6 @@ import {
   Flame,
   GraduationCap,
   HardHat,
-  Home,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -86,7 +85,6 @@ import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { UsersRolesView } from './UsersRolesView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
-import { TodayActivityView } from './TodayActivityView';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
 import { loadPublicPortalStats } from '../lib/publicStatsService';
@@ -107,10 +105,8 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
   {
     title: 'MAIN',
     items: [
-      { id: 'home', label: 'الرئيسية', icon: Home },
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'supervisors', label: 'لوحة المشرفين', icon: UserCheck },
-      { id: 'activity_today', label: 'نشاط اليوم للمشرفين', icon: Activity },
+      { id: 'supervisors', label: 'لوحة المشرفين ونشاط اليوم', icon: UserCheck },
       { id: 'reports', label: 'التقارير', icon: BarChart3 },
       { id: 'profile', label: 'الملف الشخصي', icon: UserIcon },
     ],
@@ -165,7 +161,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'contractor_violation', label: 'مخالفات المقاولين', icon: AlertTriangle },
       { id: 'employee_violation', label: 'مخالفات العاملين (NCW)', icon: ShieldAlert },
       { id: 'contractor_eval', label: 'تقييم المقاولين', icon: ClipboardCheck },
-      { id: 'users_roles', label: 'إدارة واعتماد المستخدمين', icon: ShieldCheck },
+      { id: 'users_roles', label: 'المستخدمون ونقاط النشاط والصلاحيات', icon: ShieldCheck },
       { id: 'legacy_analytics', label: 'الإحصائيات التاريخية (COUNT)', icon: BarChart3 },
       { id: 'legacy_explorer', label: 'مستكشف البيانات التاريخية', icon: Database },
       { id: 'legacy_migration', label: 'ترحيل البيانات التاريخية (Path A)', icon: FileSpreadsheet },
@@ -268,8 +264,9 @@ export function AdminDashboard({
     };
   }, []);
 
-  const isExecutiveDashboard = activeView === 'home' || activeView === 'dashboard';
-  const isDarkGlassView = isExecutiveDashboard || activeView === 'activity_today';
+  const isExecutiveDashboard = activeView === 'dashboard';
+  const isDarkGlassView =
+    isExecutiveDashboard || activeView === 'supervisors' || activeView === 'users_roles';
   const accidentsCount = useMemo(
     () => portalEntries.filter((e) => e.module === 'accident').length,
     [portalEntries],
@@ -434,7 +431,16 @@ export function AdminDashboard({
     }
 
     if (activeView === 'users_roles') {
-      return <UsersRolesView currentUser={user} />;
+      return (
+        <UsersRolesView
+          currentUser={user}
+          permits={permits}
+          records={records}
+          portalEntries={portalEntries}
+          globalSearch={globalSearch}
+          onNavigate={navigate}
+        />
+      );
     }
 
     if (activeView === 'profile') {
@@ -463,17 +469,7 @@ export function AdminDashboard({
       );
     }
 
-    if (activeView === 'activity_today') {
-      return (
-        <TodayActivityView
-          currentUser={user}
-          currentRole="ADMIN"
-          onNavigate={navigate}
-        />
-      );
-    }
-
-    if (activeView === 'home' || activeView === 'dashboard') {
+    if (activeView === 'dashboard') {
       return (
         <div className="space-y-5">
           <ExecutiveDashboardView
@@ -514,6 +510,7 @@ export function AdminDashboard({
       return (
         <OverviewReportsView
           mode={activeView}
+          currentUser={user}
           workers={workers}
           records={records}
           permits={permits}
@@ -1051,10 +1048,19 @@ export function AdminDashboard({
                   NEWKAIRO - حي الأعمال والتجزئة • G Developments
                 </div>
               </div>
-            ) : activeView === 'activity_today' ? (
+            ) : activeView === 'supervisors' ? (
               <div className="min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-white truncate">
-                  نشاط اليوم للمشرفين • RMED V3
+                  لوحة المشرفين ونشاط اليوم • RMED V3
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEWKAIRO - حي الأعمال والتجزئة • G Developments
+                </div>
+              </div>
+            ) : activeView === 'users_roles' ? (
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-white truncate">
+                  RMED V3 • المستخدمون ونقاط النشاط والصلاحيات
                 </div>
                 <div className="text-[11px] text-slate-300 truncate">
                   NEWKAIRO - حي الأعمال والتجزئة • G Developments

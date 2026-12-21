@@ -34,7 +34,6 @@ export type PortalModuleId =
   | 'contractor_eval';
 
 export type NavViewId =
-  | 'home'
   | 'dashboard'
   | 'supervisors'
   | 'reports'
@@ -51,7 +50,6 @@ export type NavViewId =
   | 'legacy_migration'
   | 'users_roles'
   | 'profile'
-  | 'activity_today'
   | 'permits'
   | PortalModuleId;
 

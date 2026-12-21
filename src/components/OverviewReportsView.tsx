@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { Download, Moon, Printer } from 'lucide-react';
 import {
   PORTAL_MODULES,
@@ -12,9 +13,11 @@ import {
 } from '../types';
 import { getTodayIso } from '../lib/validation';
 import type { DashboardSummaryCounts } from '../lib/hseService';
+import { TodayActivityView } from './TodayActivityView';
 
 interface OverviewReportsViewProps {
-  mode: 'home' | 'dashboard' | 'supervisors' | 'reports';
+  mode: 'supervisors' | 'reports';
+  currentUser: User;
   workers: Worker[];
   records: HseRecord[];
   permits: Permit[];
@@ -42,6 +45,7 @@ function isWithinPeriod(dateStr: string | undefined, period: PeriodId, today: st
 
 export function OverviewReportsView({
   mode,
+  currentUser,
   workers,
   records,
   permits,
@@ -150,18 +154,18 @@ export function OverviewReportsView({
 
   if (mode === 'supervisors') {
     return (
-      <div className="space-y-5 text-white">
+      <div className="space-y-6 text-white">
         <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-5">
           <h1 className="text-2xl font-extrabold text-white">
-            لوحة المشرفين <span className="text-[#f97316] text-lg">· Supervisor Dashboard</span>
+            لوحة المشرفين ونشاط اليوم <span className="text-[#f97316] text-lg">· Supervisor Dashboard</span>
           </h1>
           <p className="text-xs text-slate-200 mt-1">
-            توزيع تصاريح العمل والعمالة اليوم ({today}) لكل مشرف موقع.
+            توزيع تصاريح العمل والعمالة اليوم ({today}) لكل مشرف موقع، مع سجل تغييرات اليوم المباشر في نفس الصفحة.
           </p>
         </div>
 
         {stats.supervisors.length === 0 ? (
-          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-12 text-center space-y-2">
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-8 text-center space-y-2">
             <div className="text-base font-bold text-white">لا توجد تصاريح نشطة اليوم بعد.</div>
             <p className="text-xs text-slate-200">
               أضف تصاريح من صفحة «عدد عمال اليوم» لعرض توزيع المشرفين.
@@ -183,6 +187,13 @@ export function OverviewReportsView({
             ))}
           </div>
         )}
+
+        {/* Merged Today-Only Supervisor Activity Log (In-Place) */}
+        <TodayActivityView
+          currentUser={currentUser}
+          currentRole="ADMIN"
+          onNavigate={onNavigate}
+        />
       </div>
     );
   }
@@ -192,11 +203,7 @@ export function OverviewReportsView({
       <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 shadow-xl rounded-2xl p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
-            {mode === 'reports'
-              ? 'الإحصائيات والتقارير'
-              : mode === 'home'
-                ? 'الرئيسية — بوابة RMED للسلامة'
-                : 'لوحة المتابعة العامة'}
+            الإحصائيات والتقارير
             <span className="text-[#f97316] text-lg mr-2">· RMED HSE</span>
           </h1>
           <p className="text-xs text-slate-200 mt-1">
