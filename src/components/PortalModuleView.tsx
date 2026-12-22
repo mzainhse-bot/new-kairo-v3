@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Calendar,
   Car,
   CheckCircle2,
@@ -24,6 +25,8 @@ import {
   Trophy,
   Upload,
   UserCheck,
+  Volume2,
+  VolumeX,
   Warehouse,
   Wrench,
   X,
@@ -1194,6 +1197,281 @@ function buildSafeHarnessExtraJson(data: SafetyHarnessExtraData): string {
   return JSON.stringify(base);
 }
 
+const LIFTING_ACCESSORY_TYPES = [
+  'واير قماش',
+  'واير صلب',
+  'سلسلة',
+  'قفل (Shackle)',
+] as const;
+
+type LiftingAccessoryType = (typeof LIFTING_ACCESSORY_TYPES)[number];
+
+interface LiftingAccessoryExtraData {
+  toolCode: string;
+  inspectorName: string;
+  accessoryType: LiftingAccessoryType;
+  serialNumber: string;
+  calibrationCertificateNumber: string;
+  calibrationDate: string;
+  calibrationExpiryDate: string;
+  toolImages: string[];
+  checklistImages: string[];
+}
+
+const LOCAL_LIFTING_ACC_MEDIA_KEY = 'rmed_lifting_accessories_media_v1';
+const LIFTING_ACC_AUDIO_MUTED_KEY = 'rmed_lifting_acc_audio_muted_v1';
+
+function normalizeLiftingAccType(raw?: unknown): LiftingAccessoryType {
+  const s = String(raw || '').trim();
+  if (s === 'واير صلب' || s.toLowerCase().includes('steel') || s.includes('صلب')) {
+    return 'واير صلب';
+  }
+  if (s === 'سلسلة' || s.toLowerCase().includes('chain')) {
+    return 'سلسلة';
+  }
+  if (s === 'قفل (Shackle)' || s.toLowerCase().includes('shackle') || s.includes('قفل')) {
+    return 'قفل (Shackle)';
+  }
+  return 'واير قماش';
+}
+
+function normalizeToolCodeKey(raw?: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}
+
+function playCalibrationAlertTone(): boolean {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return false;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+
+    const scheduleNote = (freq: number, startOffset: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + startOffset + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+
+    scheduleNote(587.33, 0, 0.16);
+    scheduleNote(880, 0.17, 0.24);
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 900);
+    return ctx.state === 'running';
+  } catch {
+    return false;
+  }
+}
+
+function readLocalLiftingAccMediaMap(): Record<string, Partial<LiftingAccessoryExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_LIFTING_ACC_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<LiftingAccessoryExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalLiftingAccMedia(keys: string[]): Partial<LiftingAccessoryExtraData> {
+  const map = readLocalLiftingAccMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalLiftingAccMedia(keys: string[], data: LiftingAccessoryExtraData): void {
+  try {
+    const map = readLocalLiftingAccMediaMap();
+    const compact: Partial<LiftingAccessoryExtraData> = {
+      toolCode: data.toolCode,
+      inspectorName: data.inspectorName,
+      accessoryType: data.accessoryType,
+      serialNumber: data.serialNumber,
+      calibrationCertificateNumber: data.calibrationCertificateNumber,
+      calibrationDate: data.calibrationDate,
+      calibrationExpiryDate: data.calibrationExpiryDate,
+      toolImages: data.toolImages.slice(0, 6),
+      checklistImages: data.checklistImages.slice(0, 6),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_LIFTING_ACC_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_LIFTING_ACC_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractLiftingAccData(entry: PortalEntry): LiftingAccessoryExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalLiftingAccMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+    entry.serial || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const toolCode = String(
+    local.toolCode ||
+      parsed.toolCode ||
+      dyn.toolCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#LA-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const inspectorName = String(
+    local.inspectorName ||
+      parsed.inspectorName ||
+      dyn.inspectorName ||
+      entry.owner ||
+      '',
+  ).trim();
+
+  const accessoryType = normalizeLiftingAccType(
+    local.accessoryType || parsed.accessoryType || dyn.accessoryType || entry.subType,
+  );
+
+  const serialNumber = String(
+    local.serialNumber ||
+      parsed.serialNumber ||
+      dyn.serialNumber ||
+      entry.serial ||
+      '',
+  ).trim();
+
+  const calibrationCertificateNumber = String(
+    local.calibrationCertificateNumber ||
+      parsed.calibrationCertificateNumber ||
+      dyn.calibrationCertificateNumber ||
+      dyn.certificateNumber ||
+      entry.classification ||
+      '',
+  ).trim();
+
+  const calibrationDate = String(
+    local.calibrationDate ||
+      parsed.calibrationDate ||
+      dyn.calibrationDate ||
+      entry.date ||
+      '',
+  )
+    .trim()
+    .slice(0, 10);
+
+  const calibrationExpiryDate = String(
+    local.calibrationExpiryDate ||
+      parsed.calibrationExpiryDate ||
+      dyn.calibrationExpiryDate ||
+      entry.calExpiry ||
+      '',
+  )
+    .trim()
+    .slice(0, 10);
+
+  const toolImages = collect(
+    [
+      local.toolImages,
+      parsed.toolImages,
+      dyn.toolImages,
+      parsed.images,
+      dyn.images,
+    ],
+    6,
+  );
+
+  const checklistImages = collect(
+    [
+      local.checklistImages,
+      parsed.checklistImages,
+      dyn.checklistImages,
+      dyn.checklistImgs,
+    ],
+    6,
+  );
+
+  return {
+    toolCode,
+    inspectorName,
+    accessoryType,
+    serialNumber,
+    calibrationCertificateNumber,
+    calibrationDate,
+    calibrationExpiryDate,
+    toolImages,
+    checklistImages,
+  };
+}
+
+function buildSafeLiftingAccExtraJson(data: LiftingAccessoryExtraData): string {
+  const base: Record<string, unknown> = {
+    toolCode: data.toolCode,
+    inspectorName: data.inspectorName,
+    accessoryType: data.accessoryType,
+    serialNumber: data.serialNumber,
+    calibrationCertificateNumber: data.calibrationCertificateNumber,
+    calibrationDate: data.calibrationDate,
+    calibrationExpiryDate: data.calibrationExpiryDate,
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.toolImages.length > 0) {
+    tryAttach('toolImages', data.toolImages.slice(0, 6));
+  }
+  if (data.checklistImages.length > 0) {
+    tryAttach('checklistImages', data.checklistImages.slice(0, 6));
+  }
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -1255,13 +1533,15 @@ export function PortalModuleView({
   const isFireExtinguisher = moduleId === 'fire_extinguishers';
   const isElectricPanel = moduleId === 'electric_panels';
   const isSafetyHarness = moduleId === 'safety_harness';
+  const isLiftingAcc = moduleId === 'lifting_accessories';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
     isStoreInspection ||
     isFireExtinguisher ||
     isElectricPanel ||
-    isSafetyHarness;
+    isSafetyHarness ||
+    isLiftingAcc;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -1274,9 +1554,18 @@ export function PortalModuleView({
   const [viewingFireEntry, setViewingFireEntry] = useState<PortalEntry | null>(null);
   const [viewingElectricEntry, setViewingElectricEntry] = useState<PortalEntry | null>(null);
   const [viewingHarnessEntry, setViewingHarnessEntry] = useState<PortalEntry | null>(null);
+  const [viewingLiftingAccEntry, setViewingLiftingAccEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
+  const [liftingAccLocalVersion, setLiftingAccLocalVersion] = useState(0);
+  const [liftingAccAudioMuted, setLiftingAccAudioMuted] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(LIFTING_ACC_AUDIO_MUTED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
@@ -1343,6 +1632,9 @@ export function PortalModuleView({
   const electricChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const harnessImgInputRef = useRef<HTMLInputElement | null>(null);
   const harnessChecklistInputRef = useRef<HTMLInputElement | null>(null);
+  const liftingToolImgInputRef = useRef<HTMLInputElement | null>(null);
+  const liftingChecklistInputRef = useRef<HTMLInputElement | null>(null);
+  const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
   const harnessQrWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1350,6 +1642,21 @@ export function PortalModuleView({
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Lifting Accessories Inspection Dedicated State (In-Place)
+  const [liftingAccData, setLiftingAccData] = useState<LiftingAccessoryExtraData>({
+    toolCode: '',
+    inspectorName: '',
+    accessoryType: LIFTING_ACCESSORY_TYPES[0],
+    serialNumber: '',
+    calibrationCertificateNumber: '',
+    calibrationDate: getTodayIso(),
+    calibrationExpiryDate: '',
+    toolImages: [],
+    checklistImages: [],
+  });
+  const [isDraggingLiftingTool, setIsDraggingLiftingTool] = useState(false);
+  const [isDraggingLiftingChk, setIsDraggingLiftingChk] = useState(false);
 
   // Store Inspection Dedicated State (In-Place)
   const [storeData, setStoreData] = useState<StoreInspectionExtraData>({
@@ -1479,10 +1786,14 @@ export function PortalModuleView({
       const fExtra = isFireExtinguisher ? extractFireExtinguisherData(e) : null;
       const eExtra = isElectricPanel ? extractElectricPanelData(e) : null;
       const hExtra = isSafetyHarness ? extractSafetyHarnessData(e) : null;
+      const laExtra = isLiftingAcc ? extractLiftingAccData(e) : null;
       if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
-      } else if ((isStoreInspection || isElectricPanel || isSafetyHarness) && statusFilter !== 'all') {
+      } else if (
+        (isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc) &&
+        statusFilter !== 'all'
+      ) {
         const normalizedBinaryStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
         if (normalizedBinaryStatus !== statusFilter) return false;
       } else if (statusFilter !== 'all' && e.status !== statusFilter) {
@@ -1512,7 +1823,12 @@ export function PortalModuleView({
               .includes(q)
           : false) ||
         (eExtra ? `${eExtra.panelType}`.toLowerCase().includes(q) : false) ||
-        (hExtra ? `${hExtra.harnessCode} ${hExtra.company} ${hExtra.inspectionDate}`.toLowerCase().includes(q) : false)
+        (hExtra ? `${hExtra.harnessCode} ${hExtra.company} ${hExtra.inspectionDate}`.toLowerCase().includes(q) : false) ||
+        (laExtra
+          ? `${laExtra.toolCode} ${laExtra.inspectorName} ${laExtra.accessoryType} ${laExtra.serialNumber} ${laExtra.calibrationCertificateNumber} ${laExtra.calibrationDate} ${laExtra.calibrationExpiryDate}`
+              .toLowerCase()
+              .includes(q)
+          : false)
       );
     });
   }, [
@@ -1525,9 +1841,11 @@ export function PortalModuleView({
     isFireExtinguisher,
     isElectricPanel,
     isSafetyHarness,
+    isLiftingAcc,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
+    liftingAccLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -1815,6 +2133,151 @@ export function PortalModuleView({
     return findDuplicateHarnessEntry(harnessData.harnessCode, editing?.id);
   }, [isSafetyHarness, modalOpen, harnessData.harnessCode, editing?.id, moduleEntries, harnessLocalVersion]);
 
+  const liftingAccStats = useMemo(() => {
+    if (!isLiftingAcc) {
+      return {
+        accepted: 0,
+        rejected: 0,
+        expiringSoonItems: [] as Array<{
+          entryId: string;
+          toolCode: string;
+          expiryDate: string;
+          daysLeft: number;
+          accessoryType: LiftingAccessoryType;
+        }>,
+        totalPhotos: 0,
+      };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let totalPhotos = 0;
+    const expiringSoonItems: Array<{
+      entryId: string;
+      toolCode: string;
+      expiryDate: string;
+      daysLeft: number;
+      accessoryType: LiftingAccessoryType;
+    }> = [];
+    for (const e of moduleEntries) {
+      if (e.status === 'Fail') rejected += 1;
+      else accepted += 1;
+      const ld = extractLiftingAccData(e);
+      totalPhotos += ld.toolImages.length + ld.checklistImages.length;
+      const daysLeft = daysUntil(ld.calibrationExpiryDate);
+      if (daysLeft !== null && daysLeft <= 7) {
+        expiringSoonItems.push({
+          entryId: e.id,
+          toolCode: ld.toolCode,
+          expiryDate: ld.calibrationExpiryDate,
+          daysLeft,
+          accessoryType: ld.accessoryType,
+        });
+      }
+    }
+    expiringSoonItems.sort((a, b) => a.daysLeft - b.daysLeft);
+    return { accepted, rejected, expiringSoonItems, totalPhotos };
+  }, [isLiftingAcc, moduleEntries, liftingAccLocalVersion]);
+
+  // Trigger subtle Web Audio API chime when lifting accessories calibration expires within <= 7 days (cached data, 0 extra reads)
+  useEffect(() => {
+    if (!isLiftingAcc || liftingAccAudioMuted) return;
+    if (liftingAccStats.expiringSoonItems.length === 0) {
+      liftingAccAlertPlayedKeyRef.current = '';
+      return;
+    }
+    const signature = liftingAccStats.expiringSoonItems
+      .map((item) => `${item.entryId}:${item.expiryDate}`)
+      .join('|');
+    if (liftingAccAlertPlayedKeyRef.current === signature) return;
+    liftingAccAlertPlayedKeyRef.current = signature;
+
+    const playedImmediately = playCalibrationAlertTone();
+    if (playedImmediately) return;
+
+    const unlockAndPlay = () => {
+      if (!liftingAccAudioMuted) {
+        playCalibrationAlertTone();
+      }
+      window.removeEventListener('pointerdown', unlockAndPlay);
+      window.removeEventListener('keydown', unlockAndPlay);
+    };
+    window.addEventListener('pointerdown', unlockAndPlay, { once: true });
+    window.addEventListener('keydown', unlockAndPlay, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAndPlay);
+      window.removeEventListener('keydown', unlockAndPlay);
+    };
+  }, [isLiftingAcc, liftingAccAudioMuted, liftingAccStats.expiringSoonItems]);
+
+  const toggleLiftingAccMute = () => {
+    setLiftingAccAudioMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(LIFTING_ACC_AUDIO_MUTED_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage failure
+      }
+      if (!next && liftingAccStats.expiringSoonItems.length > 0) {
+        playCalibrationAlertTone();
+      }
+      return next;
+    });
+  };
+
+  const findDuplicateLiftingToolEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeToolCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const ld = extractLiftingAccData(item);
+      const itemKeys = [
+        normalizeToolCodeKey(ld.toolCode),
+        normalizeToolCodeKey(item.reference),
+        normalizeToolCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Inspect 30-min localStorage snapshot cache (0 extra Firestore reads)
+    try {
+      const rawCache = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { data?: { portalEntries?: PortalEntry[] } };
+        const cachedPortal = parsed?.data?.portalEntries;
+        if (Array.isArray(cachedPortal)) {
+          for (const ce of cachedPortal) {
+            if (ce.module !== 'lifting_accessories') continue;
+            if (excludeId && ce.id === excludeId) continue;
+            const ld = extractLiftingAccData(ce);
+            const ceKeys = [
+              normalizeToolCodeKey(ld.toolCode),
+              normalizeToolCodeKey(ce.reference),
+              normalizeToolCodeKey(ce.itemCode),
+            ].filter(Boolean);
+            if (ceKeys.includes(key)) {
+              return ce;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateLiftingToolMatch = useMemo(() => {
+    if (!isLiftingAcc || !modalOpen) return null;
+    return findDuplicateLiftingToolEntry(liftingAccData.toolCode, editing?.id);
+  }, [isLiftingAcc, modalOpen, liftingAccData.toolCode, editing?.id, moduleEntries, liftingAccLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -1890,6 +2353,8 @@ export function PortalModuleView({
     setIsDraggingHarnessChk(false);
     setHarnessImgWarning(null);
     setHarnessChkWarning(null);
+    setIsDraggingLiftingTool(false);
+    setIsDraggingLiftingChk(false);
     setStoreData({
       storekeeperName: '',
       nextInspectionDate: '',
@@ -1917,6 +2382,26 @@ export function PortalModuleView({
       harnessImages: [],
       checklistImages: [],
       timeline: [],
+    });
+    // Generate non-colliding unique default code for lifting_accessories
+    let nextToolCode = `#LA-${String(101 + moduleEntries.length).padStart(4, '0')}`;
+    if (isLiftingAcc) {
+      let seq = 101 + moduleEntries.length;
+      while (findDuplicateLiftingToolEntry(`#LA-${String(seq).padStart(4, '0')}`)) {
+        seq += 1;
+      }
+      nextToolCode = `#LA-${String(seq).padStart(4, '0')}`;
+    }
+    setLiftingAccData({
+      toolCode: nextToolCode,
+      inspectorName: '',
+      accessoryType: LIFTING_ACCESSORY_TYPES[0],
+      serialNumber: '',
+      calibrationCertificateNumber: '',
+      calibrationDate: getTodayIso(),
+      calibrationExpiryDate: '',
+      toolImages: [],
+      checklistImages: [],
     });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
@@ -1951,14 +2436,16 @@ export function PortalModuleView({
           ? `EP-${String(101 + moduleEntries.length).padStart(3, '0')}`
           : isSafetyHarness
             ? nextHarnessCode
-            : refCode,
+            : isLiftingAcc
+              ? nextToolCode
+              : refCode,
       location: '',
       contractor: '',
       owner: '',
       workerCode: '',
       workerName: '',
       status:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
           ? 'Pass'
           : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
@@ -1969,11 +2456,21 @@ export function PortalModuleView({
       closeDate: '',
       closedByCompany: '',
       colorCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness
+        isInspection &&
+        !isStoreInspection &&
+        !isFireExtinguisher &&
+        !isElectricPanel &&
+        !isSafetyHarness &&
+        !isLiftingAcc
           ? 'Green'
           : '',
       itemCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness
+        isInspection &&
+        !isStoreInspection &&
+        !isFireExtinguisher &&
+        !isElectricPanel &&
+        !isSafetyHarness &&
+        !isLiftingAcc
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -2003,7 +2500,9 @@ export function PortalModuleView({
                   ? FIRE_EXTINGUISHER_TYPES[0]
                   : isElectricPanel
                     ? ELECTRIC_PANEL_TYPES[0]
-                    : '',
+                    : isLiftingAcc
+                      ? LIFTING_ACCESSORY_TYPES[0]
+                      : '',
       extraJson: '',
     });
     setError(null);
@@ -2034,6 +2533,8 @@ export function PortalModuleView({
     setIsDraggingHarnessChk(false);
     setHarnessImgWarning(null);
     setHarnessChkWarning(null);
+    setIsDraggingLiftingTool(false);
+    setIsDraggingLiftingChk(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -2054,35 +2555,48 @@ export function PortalModuleView({
     if (extractedH) {
       setHarnessData(extractedH);
     }
+    const extractedL = isLiftingAcc ? extractLiftingAccData(entry) : null;
+    if (extractedL) {
+      setLiftingAccData(extractedL);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
-      reference: extractedH?.harnessCode || entry.reference || entry.itemCode || '',
-      location: extractedF ? extractedF.location : isSafetyHarness ? '' : entry.location || '',
-      contractor: extractedH ? extractedH.company : extractedF ? extractedF.company : entry.contractor || '',
-      owner: isSafetyHarness ? '' : entry.owner || '',
-      workerCode: isElectricPanel || isSafetyHarness ? '' : entry.workerCode || '',
-      workerName: isElectricPanel || isSafetyHarness ? '' : entry.workerName || '',
+      reference: extractedL?.toolCode || extractedH?.harnessCode || entry.reference || entry.itemCode || '',
+      location: extractedF ? extractedF.location : isSafetyHarness || isLiftingAcc ? '' : entry.location || '',
+      contractor: extractedH ? extractedH.company : extractedF ? extractedF.company : isLiftingAcc ? '' : entry.contractor || '',
+      owner: isSafetyHarness ? '' : extractedL?.inspectorName || entry.owner || '',
+      workerCode: isElectricPanel || isSafetyHarness || isLiftingAcc ? '' : entry.workerCode || '',
+      workerName: isElectricPanel || isSafetyHarness || isLiftingAcc ? '' : entry.workerName || '',
       status: isFireExtinguisher
         ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
-        : isStoreInspection || isElectricPanel || isSafetyHarness
+        : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
           ? entry.status === 'Fail'
             ? 'Fail'
             : 'Pass'
           : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
-      date: extractedH?.inspectionDate || entry.date,
-      notes: isSafetyHarness ? '' : entry.notes || '',
+      date: extractedL?.calibrationDate || extractedH?.inspectionDate || entry.date,
+      notes: isSafetyHarness || isLiftingAcc ? '' : entry.notes || '',
       dueDate: entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
-      colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : entry.colorCode || '',
-      itemCode: extractedH?.harnessCode || entry.itemCode || '',
-      serial: isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : entry.serial || '',
-      calExpiry: isElectricPanel || isSafetyHarness ? '' : extractedS?.nextInspectionDate || entry.calExpiry || '',
-      operator:
+      colorCode:
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+          ? ''
+          : entry.colorCode || '',
+      itemCode: extractedL?.toolCode || extractedH?.harnessCode || entry.itemCode || '',
+      serial:
         isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+          ? ''
+          : extractedL?.serialNumber || entry.serial || '',
+      calExpiry:
+        isElectricPanel || isSafetyHarness
+          ? ''
+          : extractedL?.calibrationExpiryDate || extractedS?.nextInspectionDate || entry.calExpiry || '',
+      operator:
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
           ? ''
           : entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
@@ -2091,12 +2605,14 @@ export function PortalModuleView({
       preventiveAction: entry.preventiveAction || '',
       bodyPart: entry.bodyPart || '',
       injuryNature: entry.injuryNature || '',
-      classification: extractedF?.size || entry.classification || '',
+      classification:
+        extractedL?.calibrationCertificateNumber || extractedF?.size || entry.classification || '',
       warningNo: entry.warningNo || 'إنذار #1',
       amount: entry.amount || 0,
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
       subType:
+        extractedL?.accessoryType ||
         extractedE?.panelType ||
         extractedF?.extinguisherType ||
         entry.subType ||
@@ -2133,6 +2649,7 @@ export function PortalModuleView({
         !isFireExtinguisher &&
         !isElectricPanel &&
         !isSafetyHarness &&
+        !isLiftingAcc &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -2168,10 +2685,12 @@ export function PortalModuleView({
             ? `لوحة كهرباء (${electricData.panelType}) — ${form.reference.trim() || 'EP'}`
             : isSafetyHarness
               ? `حزام أمان (${harnessData.harnessCode.trim() || 'SH'})${harnessData.company.trim() ? ` — ${harnessData.company.trim()}` : ''}`
-              : form.title.trim() ||
-                (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                  ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                  : '');
+              : isLiftingAcc
+                ? `ملحق رفع (${liftingAccData.accessoryType}) — ${liftingAccData.toolCode.trim() || 'LA'}`
+                : form.title.trim() ||
+                  (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                    ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                    : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
@@ -2181,6 +2700,43 @@ export function PortalModuleView({
     if (isElectricPanel) {
       if (electricData.panelType !== 'رئيسية' && electricData.panelType !== 'فرعية') {
         setError('يرجى اختيار نوع اللوحة (رئيسية / فرعية).');
+        return;
+      }
+    }
+
+    if (isLiftingAcc) {
+      const cleanToolCode = liftingAccData.toolCode.trim();
+      if (!cleanToolCode) {
+        setError('يرجى إدخال كود الأداة.');
+        return;
+      }
+      const dupTool = findDuplicateLiftingToolEntry(cleanToolCode, editing?.id);
+      if (dupTool) {
+        setError('هذا الكود مسجّل بالفعل لأداة أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!liftingAccData.inspectorName.trim()) {
+        setError('يرجى إدخال اسم الفاحص.');
+        return;
+      }
+      if (!LIFTING_ACCESSORY_TYPES.includes(liftingAccData.accessoryType)) {
+        setError('يرجى اختيار نوع ملحق الرفع.');
+        return;
+      }
+      if (!liftingAccData.serialNumber.trim()) {
+        setError('يرجى إدخال الرقم المتسلسل للمصنع.');
+        return;
+      }
+      if (!liftingAccData.calibrationCertificateNumber.trim()) {
+        setError('يرجى إدخال رقم شهادة المعايرة.');
+        return;
+      }
+      if (!liftingAccData.calibrationDate.trim()) {
+        setError('يرجى تحديد تاريخ المعايرة.');
+        return;
+      }
+      if (!liftingAccData.calibrationExpiryDate.trim()) {
+        setError('يرجى تحديد تاريخ انتهاء المعايرة.');
         return;
       }
     }
@@ -2298,7 +2854,7 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : isFireExtinguisher || isElectricPanel || isSafetyHarness
+          : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
             ? 1
             : form.quantity;
 
@@ -2313,13 +2869,14 @@ export function PortalModuleView({
       !isFireExtinguisher &&
       !isElectricPanel &&
       !isSafetyHarness &&
+      !isLiftingAcc &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
     const finalStatus: PortalEntryStatus = isFireExtinguisher
       ? normalizeFireStatus(form.status)
-      : isStoreInspection || isElectricPanel || isSafetyHarness
+      : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
         ? form.status === 'Fail'
           ? 'Fail'
           : 'Pass'
@@ -2455,11 +3012,24 @@ export function PortalModuleView({
       timeline: normalizedHarnessTimeline,
     };
 
+    const liftingAccPayloadData: LiftingAccessoryExtraData = {
+      toolCode: liftingAccData.toolCode.trim(),
+      inspectorName: liftingAccData.inspectorName.trim(),
+      accessoryType: liftingAccData.accessoryType,
+      serialNumber: liftingAccData.serialNumber.trim(),
+      calibrationCertificateNumber: liftingAccData.calibrationCertificateNumber.trim(),
+      calibrationDate: liftingAccData.calibrationDate.trim(),
+      calibrationExpiryDate: liftingAccData.calibrationExpiryDate.trim(),
+      toolImages: liftingAccData.toolImages.slice(0, 6),
+      checklistImages: liftingAccData.checklistImages.slice(0, 6),
+    };
+
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
     const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
     const fireExtraJsonStr = isFireExtinguisher ? buildSafeFireExtraJson(firePayloadData) : '';
     const electricExtraJsonStr = isElectricPanel ? buildSafeElectricExtraJson(electricData) : '';
     const harnessExtraJsonStr = isSafetyHarness ? buildSafeHarnessExtraJson(harnessPayloadData) : '';
+    const liftingAccExtraJsonStr = isLiftingAcc ? buildSafeLiftingAccExtraJson(liftingAccPayloadData) : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
@@ -2500,45 +3070,74 @@ export function PortalModuleView({
         );
         setHarnessLocalVersion((v) => v + 1);
       }
+      if (isLiftingAcc) {
+        writeLocalLiftingAccMedia(
+          [editing?.id || '', liftingAccPayloadData.toolCode],
+          liftingAccPayloadData,
+        );
+        setLiftingAccLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
-          reference: isSafetyHarness ? harnessPayloadData.harnessCode : form.reference,
-          itemCode: isSafetyHarness ? harnessPayloadData.harnessCode : form.itemCode,
-          date: isSafetyHarness ? harnessPayloadData.inspectionDate : form.date,
+          reference: isSafetyHarness
+            ? harnessPayloadData.harnessCode
+            : isLiftingAcc
+              ? liftingAccPayloadData.toolCode
+              : form.reference,
+          itemCode: isSafetyHarness
+            ? harnessPayloadData.harnessCode
+            : isLiftingAcc
+              ? liftingAccPayloadData.toolCode
+              : form.itemCode,
+          date: isSafetyHarness
+            ? harnessPayloadData.inspectionDate
+            : isLiftingAcc
+              ? liftingAccPayloadData.calibrationDate || getTodayIso()
+              : form.date,
           location: isFireExtinguisher
             ? fireData.location.trim()
-            : isElectricPanel || isSafetyHarness
+            : isElectricPanel || isSafetyHarness || isLiftingAcc
               ? ''
               : form.location,
           contractor: isSafetyHarness
             ? harnessPayloadData.company
             : isFireExtinguisher
               ? fireData.company.trim()
-              : isElectricPanel
+              : isElectricPanel || isLiftingAcc
                 ? ''
                 : form.contractor,
-          owner: isSafetyHarness ? '' : form.owner,
+          owner: isSafetyHarness
+            ? ''
+            : isLiftingAcc
+              ? liftingAccPayloadData.inspectorName
+              : form.owner,
           status: finalStatus,
           severity:
-            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
               ? 'Medium'
               : form.severity,
           serial:
             isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
               ? ''
-              : form.serial,
+              : isLiftingAcc
+                ? liftingAccPayloadData.serialNumber
+                : form.serial,
           workerCode:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : form.workerCode,
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+              ? ''
+              : form.workerCode,
           workerName:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : form.workerName,
-          notes: isSafetyHarness ? '' : form.notes,
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+              ? ''
+              : form.workerName,
+          notes: isSafetyHarness || isLiftingAcc ? '' : form.notes,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
               ? storeData.storekeeperName.trim()
-              : isFireExtinguisher || isElectricPanel || isSafetyHarness
+              : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
                 ? ''
                 : form.operator,
           subType: isVehicles
@@ -2549,15 +3148,25 @@ export function PortalModuleView({
                 ? electricData.panelType
                 : isSafetyHarness
                   ? ''
-                  : form.subType,
-          classification: isFireExtinguisher ? fireData.size : form.classification,
+                  : isLiftingAcc
+                    ? liftingAccPayloadData.accessoryType
+                    : form.subType,
+          classification: isFireExtinguisher
+            ? fireData.size
+            : isLiftingAcc
+              ? liftingAccPayloadData.calibrationCertificateNumber
+              : form.classification,
           calExpiry:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : vehicleEarliestExpiry,
+            isFireExtinguisher || isElectricPanel || isSafetyHarness
+              ? ''
+              : isLiftingAcc
+                ? liftingAccPayloadData.calibrationExpiryDate
+                : vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
           colorCode:
-            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
               ? ''
               : lockedColor,
           extraJson: isVehicles
@@ -2570,9 +3179,11 @@ export function PortalModuleView({
                   ? electricExtraJsonStr
                   : isSafetyHarness
                     ? harnessExtraJsonStr
-                    : Object.keys(extraObj).length > 0
-                      ? JSON.stringify(extraObj)
-                      : form.extraJson || '',
+                    : isLiftingAcc
+                      ? liftingAccExtraJsonStr
+                      : Object.keys(extraObj).length > 0
+                        ? JSON.stringify(extraObj)
+                        : form.extraJson || '',
         },
         editing?.id,
       );
@@ -2605,6 +3216,10 @@ export function PortalModuleView({
       if (isSafetyHarness && savedId) {
         writeLocalHarnessMedia([savedId, harnessPayloadData.harnessCode], harnessPayloadData);
         setHarnessLocalVersion((v) => v + 1);
+      }
+      if (isLiftingAcc && savedId) {
+        writeLocalLiftingAccMedia([savedId, liftingAccPayloadData.toolCode], liftingAccPayloadData);
+        setLiftingAccLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -2749,6 +3364,71 @@ export function PortalModuleView({
       index: idx,
       title: `حزام أمان ${hData.harnessCode}${hData.company ? ` — ${hData.company}` : ''}`,
       refCode: hData.harnessCode,
+    });
+  };
+
+  const handleLiftingAccFiles = async (
+    target: 'toolImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 6 - liftingAccData[target].length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setLiftingAccData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'toolImages' && liftingToolImgInputRef.current) {
+        liftingToolImgInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && liftingChecklistInputRef.current) {
+        liftingChecklistInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openLiftingAccLightbox = (
+    entry: PortalEntry,
+    laData: LiftingAccessoryExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    laData.toolImages.forEach((src, i) => {
+      items.push({ src, label: `صورة الأداة (${i + 1} / ${laData.toolImages.length})` });
+    });
+    laData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${laData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `ملحق رفع ${laData.toolCode} — ${laData.accessoryType}`,
+      refCode: laData.toolCode || entry.reference || entry.id.slice(0, 10),
     });
   };
 
@@ -3460,6 +4140,7 @@ export function PortalModuleView({
             {isFireExtinguisher && <Flame className="w-6 h-6 text-[#f97316]" />}
             {isElectricPanel && <Zap className="w-6 h-6 text-[#f97316]" />}
             {isSafetyHarness && <HardHat className="w-6 h-6 text-[#f97316]" />}
+            {isLiftingAcc && <Wrench className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -3474,7 +4155,9 @@ export function PortalModuleView({
                     ? 'NEWKAIRO • فحص لوحات الكهرباء: نوع اللوحة (رئيسية / فرعية)، الحالة (مقبول / مرفوض)، صور اللوحة وصور قائمة الفحص'
                     : isSafetyHarness
                       ? 'NEWKAIRO • فحص أحزمة الأمان: كود فريد غير مكرر، اسم الشركة، تاريخ الفحص، الحالة (مقبول / مرفوض)، الصور، والمخطط الزمني وQR'
-                      : meta.description}
+                      : isLiftingAcc
+                        ? 'NEWKAIRO • فحص ملحقات الرفع: كود فريد، اسم الفاحص، النوع، الرقم المتسلسل، شهادة المعايرة، تنبيهات الانتهاء ≤ 7 أيام، والصور'
+                        : meta.description}
           </p>
         </div>
 
@@ -3520,7 +4203,9 @@ export function PortalModuleView({
                     ? 'تسجيل فحص لوحة كهرباء'
                     : isSafetyHarness
                       ? 'تسجيل حزام أمان جديد'
-                      : 'إضافة سجل جديد'}
+                      : isLiftingAcc
+                        ? 'تسجيل ملحق رفع جديد'
+                        : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -3551,7 +4236,9 @@ export function PortalModuleView({
                       ? 'إجمالي لوحات الكهرباء'
                       : isSafetyHarness
                         ? 'إجمالي أحزمة الأمان'
-                        : 'إجمالي السجلات'}
+                        : isLiftingAcc
+                          ? 'إجمالي ملحقات الرفع'
+                          : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -3712,6 +4399,33 @@ export function PortalModuleView({
               </div>
             </div>
           </>
+        ) : isLiftingAcc ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {liftingAccStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {liftingAccStats.rejected}
+              </div>
+            </div>
+            <div
+              className={`backdrop-blur-md border rounded-2xl p-4 text-white shadow-xl ${
+                liftingAccStats.expiringSoonItems.length > 0
+                  ? 'bg-rose-950/55 border-amber-400/60'
+                  : 'bg-slate-900/55 border-white/20'
+              }`}
+            >
+              <div className="text-xs font-semibold text-amber-200">معايرة تنتهي ≤ 7 أيام</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {liftingAccStats.expiringSoonItems.length}
+              </div>
+            </div>
+          </>
         ) : isInspection ? (
           <>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -3744,6 +4458,95 @@ export function PortalModuleView({
           </>
         )}
       </section>
+
+      {/* Lifting Accessories Calibration Expiry Alert Banner (≤ 7 days + Web Audio API chime + Mute toggle) */}
+      {isLiftingAcc && liftingAccStats.expiringSoonItems.length > 0 && (
+        <section className="no-print bg-gradient-to-l from-rose-950/70 via-amber-950/60 to-slate-900/75 backdrop-blur-md border border-amber-400/60 rounded-2xl p-5 text-white shadow-xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/25 border border-amber-400/55 flex items-center justify-center text-amber-300 shrink-0 animate-pulse">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-amber-200">
+                  تنبيهات انتهاء شهادات المعايرة (7 أيام فأقل)
+                </h2>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  يتم فحص تواريخ الانتهاء من السجلات المحمّلة فورياً مع تنبيه صوتي خفيف قابل للكتم.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => playCalibrationAlertTone()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                إعادة تشغيل التنبيه الصوتي
+              </button>
+              <button
+                type="button"
+                onClick={toggleLiftingAccMute}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                  liftingAccAudioMuted
+                    ? 'bg-slate-800/80 border-white/25 text-slate-200 hover:bg-white/10'
+                    : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+                }`}
+              >
+                {liftingAccAudioMuted ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5 text-rose-300" />
+                    تفعيل الصوت (مكتوم حالياً)
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
+                    كتم التنبيه الصوتي
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {liftingAccStats.expiringSoonItems.map((item) => (
+              <div
+                key={`la-exp-banner-${item.entryId}`}
+                className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border ${
+                  item.daysLeft < 0
+                    ? 'bg-rose-500/25 border-rose-400/60 text-rose-100'
+                    : 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+                  <span className="text-xs font-extrabold">
+                    تنبيه: شهادة المعايرة للأداة {item.toolCode} ستنتهي قريباً
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono shrink-0" dir="ltr">
+                  <span className="text-slate-200">{item.expiryDate}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-bold ${
+                      item.daysLeft < 0
+                        ? 'bg-rose-600/60 text-white'
+                        : 'bg-amber-400/30 text-amber-200'
+                    }`}
+                  >
+                    {item.daysLeft < 0
+                      ? `منتهي منذ ${Math.abs(item.daysLeft)} يوم`
+                      : item.daysLeft === 0
+                        ? 'ينتهي اليوم'
+                        : `متبقي ${item.daysLeft} يوم`}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Top 3 Deducted Subcontractors (contractor_violation only) */}
       {isViolations && (
@@ -3909,7 +4712,9 @@ export function PortalModuleView({
                         ? 'بحث بكود اللوحة، النوع (رئيسية / فرعية)، التاريخ...'
                         : isSafetyHarness
                           ? 'بحث بكود الحزام، اسم الشركة، تاريخ الفحص...'
-                          : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                          : isLiftingAcc
+                            ? 'بحث بكود الأداة، اسم الفاحص، النوع، الرقم المتسلسل، رقم شهادة المعايرة...'
+                            : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -3936,7 +4741,7 @@ export function PortalModuleView({
                   <option value="InProgress" className="bg-slate-900 text-white">صيانة</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
                 </>
-              ) : isStoreInspection || isElectricPanel || isSafetyHarness ? (
+              ) : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
@@ -4077,6 +4882,192 @@ export function PortalModuleView({
                           >
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isLiftingAcc ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الفاحص</th>
+                  <th className="py-3 px-4 whitespace-nowrap">النوع</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الرقم المتسلسل</th>
+                  <th className="py-3 px-4 whitespace-nowrap">رقم شهادة المعايرة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ انتهاء المعايرة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الأداة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const ld = extractLiftingAccData(item);
+                  const isRejected = item.status === 'Fail';
+                  const daysLeft = daysUntil(ld.calibrationExpiryDate);
+                  const isExpiringOrExpired = daysLeft !== null && daysLeft <= 7;
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {ld.toolCode}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-bold text-white max-w-[160px] truncate" title={ld.inspectorName}>
+                          {ld.inspectorName || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/45 text-sky-200 text-xs font-bold">
+                          {ld.accessoryType}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-slate-200" dir="ltr">
+                          {ld.serialNumber || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-amber-200" dir="ltr">
+                          {ld.calibrationCertificateNumber || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`font-mono text-xs font-bold ${
+                              isExpiringOrExpired ? 'text-rose-300' : 'text-slate-200'
+                            }`}
+                            dir="ltr"
+                          >
+                            {ld.calibrationExpiryDate || '—'}
+                          </span>
+                          {isExpiringOrExpired && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/25 border border-amber-400/55 text-amber-100 text-[10px] font-extrabold whitespace-normal max-w-[240px]">
+                              <AlertTriangle className="w-3 h-3 shrink-0 text-amber-300" />
+                              تنبيه: شهادة المعايرة للأداة {ld.toolCode} ستنتهي قريباً
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ld.toolImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[180px]">
+                            {ld.toolImages.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-la-tool-${idx}`}
+                                type="button"
+                                onClick={() => openLiftingAccLightbox(item, ld, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة الأداة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`صورة الأداة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {ld.toolImages.length > 4 && (
+                              <button
+                                type="button"
+                                onClick={() => openLiftingAccLightbox(item, ld, ld.toolImages[4])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{ld.toolImages.length - 4}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ld.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[180px]">
+                            {ld.checklistImages.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-la-chk-${idx}`}
+                                type="button"
+                                onClick={() => openLiftingAccLightbox(item, ld, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {ld.checklistImages.length > 4 && (
+                              <button
+                                type="button"
+                                onClick={() => openLiftingAccLightbox(item, ld, ld.checklistImages[4])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-sky-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{ld.checklistImages.length - 4}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingLiftingAccEntry(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض تفاصيل الفحص والشهادة"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض
                           </button>
                           <button
                             type="button"
@@ -6047,6 +7038,197 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Lifting Accessories View / Print Modal (lifting_accessories only — In-Place) */}
+      {viewingLiftingAccEntry && (() => {
+        const ld = extractLiftingAccData(viewingLiftingAccEntry);
+        const isRejected = viewingLiftingAccEntry.status === 'Fail';
+        const daysLeft = daysUntil(ld.calibrationExpiryDate);
+        const isExpiringOrExpired = daysLeft !== null && daysLeft <= 7;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingLiftingAccEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Wrench className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        تقرير فحص ملحق الرفع ومعايرته
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {ld.toolCode} · {ld.accessoryType}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingLiftingAccEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {isExpiringOrExpired && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-amber-500/25 border border-amber-400/60 text-amber-100 text-xs font-extrabold">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+                      <span>تنبيه: شهادة المعايرة للأداة {ld.toolCode} ستنتهي قريباً</span>
+                    </div>
+                    <span className="font-mono" dir="ltr">
+                      {daysLeft !== null && daysLeft < 0
+                        ? `منتهي منذ ${Math.abs(daysLeft)} يوم`
+                        : daysLeft === 0
+                          ? 'ينتهي اليوم'
+                          : `متبقي ${daysLeft} يوم`}
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">كود الأداة</div>
+                    <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                      {ld.toolCode}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">اسم الفاحص</div>
+                    <div className="text-sm font-extrabold text-white mt-1">
+                      {ld.inspectorName || 'غير محدد'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">النوع</div>
+                    <div className="text-sm font-extrabold text-sky-200 mt-1">
+                      {ld.accessoryType}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الحالة</div>
+                    <div className="mt-1.5">
+                      {isRejected ? (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                          مرفوض
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                          مقبول
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الرقم المتسلسل للمصنع</div>
+                    <div className="text-sm font-extrabold font-mono text-white mt-1" dir="ltr">
+                      {ld.serialNumber || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">رقم شهادة المعايرة</div>
+                    <div className="text-sm font-extrabold font-mono text-amber-200 mt-1" dir="ltr">
+                      {ld.calibrationCertificateNumber || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">تاريخ المعايرة</div>
+                    <div className="text-sm font-extrabold font-mono text-slate-200 mt-1" dir="ltr">
+                      {ld.calibrationDate || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">تاريخ انتهاء المعايرة</div>
+                    <div
+                      className={`text-sm font-extrabold font-mono mt-1 ${
+                        isExpiringOrExpired ? 'text-rose-300' : 'text-emerald-200'
+                      }`}
+                      dir="ltr"
+                    >
+                      {ld.calibrationExpiryDate || '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">صور الأداة</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {ld.toolImages.length} صور
+                      </span>
+                    </div>
+                    {ld.toolImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة للأداة</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {ld.toolImages.map((src, idx) => (
+                          <button
+                            key={`la-view-tool-${idx}`}
+                            type="button"
+                            onClick={() => openLiftingAccLightbox(viewingLiftingAccEntry, ld, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة الأداة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {ld.checklistImages.length} صور
+                      </span>
+                    </div>
+                    {ld.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {ld.checklistImages.map((src, idx) => (
+                          <button
+                            key={`la-view-chk-${idx}`}
+                            type="button"
+                            onClick={() => openLiftingAccLightbox(viewingLiftingAccEntry, ld, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -6510,7 +7692,7 @@ export function PortalModuleView({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && !isLiftingAcc && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -6527,6 +7709,395 @@ export function PortalModuleView({
                         : 'border border-slate-300 focus:ring-[#0f223d]'
                     }`}
                   />
+                </div>
+              )}
+
+              {/* Dedicated Approved Lifting Accessories Boxes ONLY (lifting_accessories) */}
+              {isLiftingAcc && (
+                <div className="space-y-4">
+                  {/* Box 1: Unique Tool Code */}
+                  <div
+                    className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                      duplicateLiftingToolMatch ? 'border-rose-400/75' : 'border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        كود الأداة (فريد وغير مكرر — Unique) *
+                      </label>
+                      {liftingAccData.toolCode.trim() && !duplicateLiftingToolMatch && (
+                        <span className="text-[11px] font-bold text-emerald-300">
+                          كود متاح وفريد ✓
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={liftingAccData.toolCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setLiftingAccData((prev) => ({ ...prev, toolCode: val }));
+                        setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                      }}
+                      placeholder="#LA-0101"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                        duplicateLiftingToolMatch
+                          ? 'border-rose-400 focus:ring-rose-400/60'
+                          : 'border-white/20 focus:ring-amber-400/60'
+                      }`}
+                    />
+                    {duplicateLiftingToolMatch && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-extrabold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+                        <span>هذا الكود مسجّل بالفعل لأداة أخرى — لا يمكن تكرار الكود</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 2 & 3: Inspector Name + Factory Serial Number (each in independent box) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        اسم الفاحص *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={liftingAccData.inspectorName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLiftingAccData((prev) => ({ ...prev, inspectorName: val }));
+                          setForm((p) => ({ ...p, owner: val }));
+                        }}
+                        placeholder="أدخل اسم الفاحص المسؤول..."
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        الرقم المتسلسل للمصنع *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        dir="ltr"
+                        value={liftingAccData.serialNumber}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLiftingAccData((prev) => ({ ...prev, serialNumber: val }));
+                          setForm((p) => ({ ...p, serial: val }));
+                        }}
+                        placeholder="SN-2026-8842"
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Box 4: Accessory Type (4 choices) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      النوع (اختيار من متعدد) *
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {LIFTING_ACCESSORY_TYPES.map((accType) => {
+                        const active = liftingAccData.accessoryType === accType;
+                        return (
+                          <button
+                            key={accType}
+                            type="button"
+                            onClick={() => {
+                              setLiftingAccData((prev) => ({ ...prev, accessoryType: accType }));
+                              setForm((p) => ({ ...p, subType: accType }));
+                            }}
+                            className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md shadow-amber-950/40'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {accType}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Box 5, 6, 7: Calibration Certificate + Calibration Date + Expiry Date (each in independent box) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        رقم شهادة المعايرة *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        dir="ltr"
+                        value={liftingAccData.calibrationCertificateNumber}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLiftingAccData((prev) => ({ ...prev, calibrationCertificateNumber: val }));
+                          setForm((p) => ({ ...p, classification: val }));
+                        }}
+                        placeholder="CAL-CERT-2026-091"
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ المعايرة *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={liftingAccData.calibrationDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLiftingAccData((prev) => ({ ...prev, calibrationDate: val }));
+                          setForm((p) => ({ ...p, date: val }));
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ انتهاء المعايرة *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={liftingAccData.calibrationExpiryDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLiftingAccData((prev) => ({ ...prev, calibrationExpiryDate: val }));
+                          setForm((p) => ({ ...p, calExpiry: val }));
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                      {(() => {
+                        const dLeft = daysUntil(liftingAccData.calibrationExpiryDate);
+                        if (dLeft !== null && dLeft <= 7) {
+                          return (
+                            <div className="text-[10px] font-bold text-amber-300 mt-1">
+                              تنبيه: ستنتهي خلال 7 أيام أو منتهية ({dLeft < 0 ? `منتهي منذ ${Math.abs(dLeft)} يوم` : `${dLeft} يوم`})
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Box 8: Status (strictly 2 choices ONLY: مقبول / مرفوض) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الحالة (اختيار من اثنين فقط) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Pass')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status !== 'Fail'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Fail')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Box 9: Tool Images Uploader */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صور الأداة (رفع متعدد)
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-amber-500/20 border border-amber-400/45 text-amber-200">
+                        {liftingAccData.toolImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingLiftingTool(true);
+                      }}
+                      onDragLeave={() => setIsDraggingLiftingTool(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingLiftingTool(false);
+                        void handleLiftingAccFiles('toolImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => liftingToolImgInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingLiftingTool
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={liftingToolImgInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleLiftingAccFiles('toolImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور الأداة أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {liftingAccData.toolImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                        {liftingAccData.toolImages.map((src, idx) => (
+                          <div
+                            key={`la-tool-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  liftingAccData.toolImages,
+                                  liftingAccData.toolImages.map(
+                                    (_, i) => `صورة الأداة (${i + 1} / ${liftingAccData.toolImages.length})`,
+                                  ),
+                                  idx,
+                                  liftingAccData.toolCode || 'ملحق رفع',
+                                  liftingAccData.toolCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة الأداة ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLiftingAccData((prev) => ({
+                                  ...prev,
+                                  toolImages: prev.toolImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 10: Checklist Images Uploader */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-300">
+                        صور قائمة الفحص (رفع متعدد)
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-sky-500/20 border border-sky-400/45 text-sky-200">
+                        {liftingAccData.checklistImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingLiftingChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingLiftingChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingLiftingChk(false);
+                        void handleLiftingAccFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => liftingChecklistInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingLiftingChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={liftingChecklistInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleLiftingAccFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {liftingAccData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                        {liftingAccData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`la-chk-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  liftingAccData.checklistImages,
+                                  liftingAccData.checklistImages.map(
+                                    (_, i) => `صورة قائمة الفحص (${i + 1} / ${liftingAccData.checklistImages.length})`,
+                                  ),
+                                  idx,
+                                  liftingAccData.toolCode || 'قائمة فحص ملحق رفع',
+                                  liftingAccData.toolCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLiftingAccData((prev) => ({
+                                  ...prev,
+                                  checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -8196,7 +9767,7 @@ export function PortalModuleView({
               })()}
 
               {/* Worker selector linking to QR */}
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && !isLiftingAcc && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -8224,8 +9795,8 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, and safety_harness where obsolete fields were removed) */}
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, and lifting_accessories) */}
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && !isLiftingAcc && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -8737,7 +10308,8 @@ export function PortalModuleView({
                 !isStoreInspection &&
                 !isFireExtinguisher &&
                 !isElectricPanel &&
-                !isSafetyHarness && (
+                !isSafetyHarness &&
+                !isLiftingAcc && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -8838,7 +10410,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && !isLiftingAcc && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
@@ -8883,7 +10455,11 @@ export function PortalModuleView({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || (isSafetyHarness && Boolean(duplicateHarnessMatch))}
+                  disabled={
+                    saving ||
+                    (isSafetyHarness && Boolean(duplicateHarnessMatch)) ||
+                    (isLiftingAcc && Boolean(duplicateLiftingToolMatch))
+                  }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
                   }`}
