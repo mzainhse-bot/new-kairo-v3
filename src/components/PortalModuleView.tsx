@@ -2390,6 +2390,287 @@ function buildSafeHeavyEquipExtraJson(data: HeavyEquipmentExtraData): string {
   return JSON.stringify(base);
 }
 
+const POWER_TOOL_TYPES = [
+  'صاروخ تقطيع',
+  'هيلتي تكسير وتخريم',
+  'شنيور كهربائي',
+  'منشار كهربائي',
+  'دريل شحن',
+  'ماكينة لحام',
+  'صاروخ جلخ',
+  'كمبريسور هواء',
+] as const;
+
+type PowerToolStatus = 'Pass' | 'Fail' | 'InProgress';
+type PowerToolTimelineEventType = 'entry' | 'inspection' | 'maintenance';
+
+interface PowerToolTimelineEvent {
+  id: string;
+  date: string;
+  type: PowerToolTimelineEventType;
+  title: string;
+  status?: PowerToolStatus;
+  partReplaced?: string;
+  performedBy?: string;
+  notes?: string;
+}
+
+const POWER_TOOL_TIMELINE_LABELS: Record<PowerToolTimelineEventType, string> = {
+  entry: 'دخول الموقع',
+  inspection: 'فحص دوري',
+  maintenance: 'صيانة / تغيير قطع',
+};
+
+interface PowerToolExtraData {
+  toolCode: string;
+  serialNumber: string;
+  toolType: string;
+  inspectorName: string;
+  toolStatus: PowerToolStatus;
+  toolImages: string[];
+  checklistImages: string[];
+  timeline: PowerToolTimelineEvent[];
+}
+
+const LOCAL_POWER_TOOLS_MEDIA_KEY = 'rmed_power_tools_media_v1';
+
+function normalizePowerToolStatus(raw?: unknown): PowerToolStatus {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (s === 'Fail' || low === 'fail' || s.includes('مرفوض')) return 'Fail';
+  if (
+    s === 'InProgress' ||
+    low === 'inprogress' ||
+    low === 'maintenance' ||
+    s.includes('صيانة')
+  ) {
+    return 'InProgress';
+  }
+  return 'Pass';
+}
+
+function readLocalPowerToolMediaMap(): Record<string, Partial<PowerToolExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_POWER_TOOLS_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<PowerToolExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalPowerToolMedia(keys: string[]): Partial<PowerToolExtraData> {
+  const map = readLocalPowerToolMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalPowerToolMedia(keys: string[], data: PowerToolExtraData): void {
+  try {
+    const map = readLocalPowerToolMediaMap();
+    const compact: Partial<PowerToolExtraData> = {
+      toolCode: data.toolCode,
+      serialNumber: data.serialNumber,
+      toolType: data.toolType,
+      inspectorName: data.inspectorName,
+      toolStatus: data.toolStatus,
+      toolImages: data.toolImages.slice(0, 6),
+      checklistImages: data.checklistImages.slice(0, 6),
+      timeline: data.timeline.slice(-25),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_POWER_TOOLS_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_POWER_TOOLS_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalPowerToolMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+    entry.serial || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const toolCode = String(
+    local.toolCode ||
+      parsed.toolCode ||
+      dyn.toolCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#PT-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const serialNumber = String(
+    local.serialNumber ||
+      parsed.serialNumber ||
+      dyn.serialNumber ||
+      entry.serial ||
+      '',
+  ).trim();
+
+  const toolType = String(
+    local.toolType ||
+      parsed.toolType ||
+      dyn.toolType ||
+      entry.subType ||
+      entry.title ||
+      POWER_TOOL_TYPES[0],
+  ).trim();
+
+  const inspectorName = String(
+    local.inspectorName ||
+      parsed.inspectorName ||
+      dyn.inspectorName ||
+      entry.owner ||
+      '',
+  ).trim();
+
+  const toolStatus = normalizePowerToolStatus(
+    local.toolStatus || parsed.toolStatus || parsed.status || entry.status,
+  );
+
+  const toolImages = collect(
+    [local.toolImages, parsed.toolImages, dyn.toolImages, parsed.images, dyn.images],
+    6,
+  );
+
+  const checklistImages = collect(
+    [local.checklistImages, parsed.checklistImages, dyn.checklistImages],
+    6,
+  );
+
+  const rawTimeline =
+    (Array.isArray(local.timeline) && local.timeline.length > 0
+      ? local.timeline
+      : Array.isArray(parsed.timeline)
+        ? parsed.timeline
+        : []) as unknown[];
+
+  const timeline: PowerToolTimelineEvent[] = [];
+  for (let i = 0; i < rawTimeline.length; i += 1) {
+    const item = rawTimeline[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const evType = String(obj.type || 'inspection') as PowerToolTimelineEventType;
+    const validType: PowerToolTimelineEventType =
+      evType === 'entry' || evType === 'maintenance' ? evType : 'inspection';
+    const evDate = String(obj.date || entry.date || getTodayIso()).slice(0, 10);
+    const evTitle = String(obj.title || POWER_TOOL_TIMELINE_LABELS[validType]).trim();
+    timeline.push({
+      id: String(obj.id || `pt-ev-${i}-${evDate}`),
+      date: evDate,
+      type: validType,
+      title: evTitle,
+      status: obj.status ? normalizePowerToolStatus(obj.status) : undefined,
+      partReplaced: obj.partReplaced ? String(obj.partReplaced).trim() : undefined,
+      performedBy: obj.performedBy ? String(obj.performedBy).trim() : undefined,
+      notes: obj.notes ? String(obj.notes).trim() : undefined,
+    });
+  }
+
+  if (timeline.length === 0) {
+    const baseDate = entry.date || getTodayIso();
+    timeline.push({
+      id: `pt-entry-${entry.id}`,
+      date: baseDate,
+      type: 'entry',
+      title: 'دخول الأداة الكهربائية إلى الموقع',
+      status: toolStatus,
+      performedBy: inspectorName || undefined,
+      notes: [toolType, serialNumber ? `سيريال: ${serialNumber}` : ''].filter(Boolean).join(' — '),
+    });
+    timeline.push(
+      toolStatus === 'InProgress'
+        ? {
+            id: `pt-maint-${entry.id}`,
+            date: baseDate,
+            type: 'maintenance',
+            title: 'تحويل الأداة إلى تحت الصيانة',
+            status: 'InProgress',
+            performedBy: inspectorName || undefined,
+            notes: 'الأداة قيد الصيانة وإيقاف التشغيل لحين الإصلاح وإعادة الفحص.',
+          }
+        : {
+            id: `pt-check-${entry.id}`,
+            date: baseDate,
+            type: 'inspection',
+            title: 'الفحص الدوري المسجّل للأداة',
+            status: toolStatus,
+            performedBy: inspectorName || undefined,
+            notes:
+              toolStatus === 'Fail'
+                ? 'نتيجة الفحص: مرفوض — يُمنع استخدام الأداة بالموقع'
+                : 'نتيجة الفحص: مقبول — الأداة صالحة وآمنة للتشغيل',
+          },
+    );
+  }
+
+  timeline.sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    toolCode,
+    serialNumber,
+    toolType,
+    inspectorName,
+    toolStatus,
+    toolImages,
+    checklistImages,
+    timeline,
+  };
+}
+
+function buildSafePowerToolExtraJson(data: PowerToolExtraData): string {
+  const base: Record<string, unknown> = {
+    toolCode: data.toolCode,
+    serialNumber: data.serialNumber,
+    toolType: data.toolType,
+    inspectorName: data.inspectorName,
+    toolStatus: data.toolStatus,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.toolImages.length > 0) tryAttach('toolImages', data.toolImages.slice(0, 4));
+  if (data.checklistImages.length > 0) tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -2454,6 +2735,7 @@ export function PortalModuleView({
   const isLiftingAcc = moduleId === 'lifting_accessories';
   const isLiftingEquip = moduleId === 'lifting_equipment';
   const isHeavyEquip = moduleId === 'heavy_equipment';
+  const isPowerTool = moduleId === 'power_tools';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -2463,7 +2745,8 @@ export function PortalModuleView({
     isSafetyHarness ||
     isLiftingAcc ||
     isLiftingEquip ||
-    isHeavyEquip;
+    isHeavyEquip ||
+    isPowerTool;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -2479,12 +2762,14 @@ export function PortalModuleView({
   const [viewingLiftingAccEntry, setViewingLiftingAccEntry] = useState<PortalEntry | null>(null);
   const [viewingLiftingEquipEntry, setViewingLiftingEquipEntry] = useState<PortalEntry | null>(null);
   const [viewingHeavyEquipEntry, setViewingHeavyEquipEntry] = useState<PortalEntry | null>(null);
+  const [viewingPowerToolEntry, setViewingPowerToolEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
   const [liftingAccLocalVersion, setLiftingAccLocalVersion] = useState(0);
   const [liftingEquipLocalVersion, setLiftingEquipLocalVersion] = useState(0);
   const [heavyEquipLocalVersion, setHeavyEquipLocalVersion] = useState(0);
+  const [powerToolLocalVersion, setPowerToolLocalVersion] = useState(0);
   const [liftingAccAudioMuted, setLiftingAccAudioMuted] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(LIFTING_ACC_AUDIO_MUTED_KEY) === '1';
@@ -2570,16 +2855,43 @@ export function PortalModuleView({
   const heavyOpLicInputRef = useRef<HTMLInputElement | null>(null);
   const heavyCalCertInputRef = useRef<HTMLInputElement | null>(null);
   const heavyEquipChkInputRef = useRef<HTMLInputElement | null>(null);
+  const powerToolImgInputRef = useRef<HTMLInputElement | null>(null);
+  const powerToolChkInputRef = useRef<HTMLInputElement | null>(null);
   const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
   const harnessQrWrapRef = useRef<HTMLDivElement | null>(null);
   const liftingEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
   const heavyEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const powerToolQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Power Tools Inspection Dedicated State (In-Place)
+  const [powerToolData, setPowerToolData] = useState<PowerToolExtraData>({
+    toolCode: '',
+    serialNumber: '',
+    toolType: POWER_TOOL_TYPES[0],
+    inspectorName: '',
+    toolStatus: 'Pass',
+    toolImages: [],
+    checklistImages: [],
+    timeline: [],
+  });
+  const [isDraggingPowerTool, setIsDraggingPowerTool] = useState(false);
+  const [isDraggingPowerChk, setIsDraggingPowerChk] = useState(false);
+  const [newPtTimelineType, setNewPtTimelineType] =
+    useState<PowerToolTimelineEventType>('inspection');
+  const [newPtTimelineDate, setNewPtTimelineDate] = useState<string>(getTodayIso());
+  const [newPtTimelineStatus, setNewPtTimelineStatus] = useState<PowerToolStatus>('Pass');
+  const [newPtTimelinePart, setNewPtTimelinePart] = useState<string>('');
+  const [newPtTimelineTitle, setNewPtTimelineTitle] = useState<string>('');
+  const [newPtTimelineBy, setNewPtTimelineBy] = useState<string>('');
+  const [newPtTimelineNotes, setNewPtTimelineNotes] = useState<string>('');
+  const [savingPtTimeline, setSavingPtTimeline] = useState(false);
+  const [ptTimelineMsg, setPtTimelineMsg] = useState<string | null>(null);
 
   // Heavy Equipment Inspection Dedicated State (In-Place)
   const [heavyEquipData, setHeavyEquipData] = useState<HeavyEquipmentExtraData>({
@@ -2801,6 +3113,7 @@ export function PortalModuleView({
       const laExtra = isLiftingAcc ? extractLiftingAccData(e) : null;
       const leExtra = isLiftingEquip ? extractLiftingEquipData(e) : null;
       const heExtra = isHeavyEquip ? extractHeavyEquipData(e) : null;
+      const ptExtra = isPowerTool ? extractPowerToolData(e) : null;
       if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
@@ -2810,6 +3123,9 @@ export function PortalModuleView({
       } else if (isHeavyEquip && statusFilter !== 'all') {
         const effectiveHeavyStatus = heExtra?.equipStatus || normalizeHeavyEquipStatus(e.status);
         if (effectiveHeavyStatus !== statusFilter) return false;
+      } else if (isPowerTool && statusFilter !== 'all') {
+        const effectivePtStatus = ptExtra?.toolStatus || normalizePowerToolStatus(e.status);
+        if (effectivePtStatus !== statusFilter) return false;
       } else if (
         (isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc) &&
         statusFilter !== 'all'
@@ -2858,6 +3174,11 @@ export function PortalModuleView({
           ? `${heExtra.equipmentCode} ${heExtra.serialNumber} ${heExtra.companyName} ${heExtra.inspectorName} ${heExtra.equipmentType} ${heExtra.manufacturer} ${heExtra.model} ${heExtra.brand} ${heExtra.operatorLicenseNumber} ${heExtra.calibrationCertNumber} ${heExtra.calibrationExpiryDate}`
               .toLowerCase()
               .includes(q)
+          : false) ||
+        (ptExtra
+          ? `${ptExtra.toolCode} ${ptExtra.serialNumber} ${ptExtra.toolType} ${ptExtra.inspectorName}`
+              .toLowerCase()
+              .includes(q)
           : false)
       );
     });
@@ -2874,12 +3195,14 @@ export function PortalModuleView({
     isLiftingAcc,
     isLiftingEquip,
     isHeavyEquip,
+    isPowerTool,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
     liftingAccLocalVersion,
     liftingEquipLocalVersion,
     heavyEquipLocalVersion,
+    powerToolLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -3514,6 +3837,77 @@ export function PortalModuleView({
     return findDuplicateHeavyEquipEntry(heavyEquipData.equipmentCode, editing?.id);
   }, [isHeavyEquip, modalOpen, heavyEquipData.equipmentCode, editing?.id, moduleEntries, heavyEquipLocalVersion]);
 
+  const powerToolStats = useMemo(() => {
+    if (!isPowerTool) {
+      return { accepted: 0, rejected: 0, maintenance: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let maintenance = 0;
+    for (const e of moduleEntries) {
+      const pd = extractPowerToolData(e);
+      const st = pd.toolStatus || normalizePowerToolStatus(e.status);
+      if (st === 'Fail') rejected += 1;
+      else if (st === 'InProgress') maintenance += 1;
+      else accepted += 1;
+    }
+    return { accepted, rejected, maintenance };
+  }, [isPowerTool, moduleEntries, powerToolLocalVersion]);
+
+  const findDuplicatePowerToolEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeToolCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const pd = extractPowerToolData(item);
+      const itemKeys = [
+        normalizeToolCodeKey(pd.toolCode),
+        normalizeToolCodeKey(item.reference),
+        normalizeToolCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Inspect 30-min localStorage snapshot cache (0 extra Firestore reads)
+    try {
+      const rawCache = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { data?: { portalEntries?: PortalEntry[] } };
+        const cachedPortal = parsed?.data?.portalEntries;
+        if (Array.isArray(cachedPortal)) {
+          for (const ce of cachedPortal) {
+            if (ce.module !== 'power_tools') continue;
+            if (excludeId && ce.id === excludeId) continue;
+            const pd = extractPowerToolData(ce);
+            const ceKeys = [
+              normalizeToolCodeKey(pd.toolCode),
+              normalizeToolCodeKey(ce.reference),
+              normalizeToolCodeKey(ce.itemCode),
+            ].filter(Boolean);
+            if (ceKeys.includes(key)) {
+              return ce;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicatePowerToolMatch = useMemo(() => {
+    if (!isPowerTool || !modalOpen) return null;
+    return findDuplicatePowerToolEntry(powerToolData.toolCode, editing?.id);
+  }, [isPowerTool, modalOpen, powerToolData.toolCode, editing?.id, moduleEntries, powerToolLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -3709,6 +4103,27 @@ export function PortalModuleView({
       checklistImages: [],
       timeline: [],
     });
+    // Generate non-colliding unique default code for power_tools
+    let nextPowerToolCode = `#PT-${String(101 + moduleEntries.length).padStart(4, '0')}`;
+    if (isPowerTool) {
+      let seq = 101 + moduleEntries.length;
+      while (findDuplicatePowerToolEntry(`#PT-${String(seq).padStart(4, '0')}`)) {
+        seq += 1;
+      }
+      nextPowerToolCode = `#PT-${String(seq).padStart(4, '0')}`;
+    }
+    setPowerToolData({
+      toolCode: nextPowerToolCode,
+      serialNumber: '',
+      toolType: POWER_TOOL_TYPES[0],
+      inspectorName: '',
+      toolStatus: 'Pass',
+      toolImages: [],
+      checklistImages: [],
+      timeline: [],
+    });
+    setIsDraggingPowerTool(false);
+    setIsDraggingPowerChk(false);
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
       size: FIRE_EXTINGUISHER_SIZES[1],
@@ -3748,7 +4163,9 @@ export function PortalModuleView({
                 ? nextEquipCode
                 : isHeavyEquip
                   ? nextHeavyCode
-                  : refCode,
+                  : isPowerTool
+                    ? nextPowerToolCode
+                    : refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -3761,7 +4178,8 @@ export function PortalModuleView({
         isSafetyHarness ||
         isLiftingAcc ||
         isLiftingEquip ||
-        isHeavyEquip
+        isHeavyEquip ||
+        isPowerTool
           ? 'Pass'
           : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
@@ -3779,7 +4197,8 @@ export function PortalModuleView({
         !isSafetyHarness &&
         !isLiftingAcc &&
         !isLiftingEquip &&
-        !isHeavyEquip
+        !isHeavyEquip &&
+        !isPowerTool
           ? 'Green'
           : '',
       itemCode:
@@ -3790,7 +4209,8 @@ export function PortalModuleView({
         !isSafetyHarness &&
         !isLiftingAcc &&
         !isLiftingEquip &&
-        !isHeavyEquip
+        !isHeavyEquip &&
+        !isPowerTool
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -3826,7 +4246,9 @@ export function PortalModuleView({
                         ? LIFTING_EQUIP_TYPES[0]
                         : isHeavyEquip
                           ? HEAVY_EQUIP_TYPES[0]
-                          : '',
+                          : isPowerTool
+                            ? POWER_TOOL_TYPES[0]
+                            : '',
       extraJson: '',
     });
     setError(null);
@@ -3867,6 +4289,8 @@ export function PortalModuleView({
     setIsDraggingHeavyLic(false);
     setIsDraggingHeavyCal(false);
     setIsDraggingHeavyChk(false);
+    setIsDraggingPowerTool(false);
+    setIsDraggingPowerChk(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -3899,10 +4323,15 @@ export function PortalModuleView({
     if (extractedHE) {
       setHeavyEquipData(extractedHE);
     }
+    const extractedPT = isPowerTool ? extractPowerToolData(entry) : null;
+    if (extractedPT) {
+      setPowerToolData(extractedPT);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
       reference:
+        extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
         extractedL?.toolCode ||
@@ -3912,7 +4341,7 @@ export function PortalModuleView({
         '',
       location: extractedF
         ? extractedF.location
-        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
           : entry.location || '',
       contractor: extractedHE
@@ -3923,18 +4352,23 @@ export function PortalModuleView({
             ? extractedH.company
             : extractedF
               ? extractedF.company
-              : isLiftingAcc
+              : isLiftingAcc || isPowerTool
                 ? ''
                 : entry.contractor || '',
       owner: isSafetyHarness
         ? ''
-        : extractedHE?.inspectorName || extractedLE?.inspectorName || extractedL?.inspectorName || entry.owner || '',
+        : extractedPT?.inspectorName ||
+          extractedHE?.inspectorName ||
+          extractedLE?.inspectorName ||
+          extractedL?.inspectorName ||
+          entry.owner ||
+          '',
       workerCode:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
           : entry.workerCode || '',
       workerName:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
           : entry.workerName || '',
       status: isFireExtinguisher
@@ -3943,11 +4377,13 @@ export function PortalModuleView({
           ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
           : isHeavyEquip
             ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
-            : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-              ? entry.status === 'Fail'
-                ? 'Fail'
-                : 'Pass'
-              : entry.status,
+            : isPowerTool
+              ? extractedPT?.toolStatus || normalizePowerToolStatus(entry.status)
+              : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+                ? entry.status === 'Fail'
+                  ? 'Fail'
+                  : 'Pass'
+                : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
@@ -3956,7 +4392,10 @@ export function PortalModuleView({
         extractedL?.calibrationDate ||
         extractedH?.inspectionDate ||
         entry.date,
-      notes: isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip ? '' : entry.notes || '',
+      notes:
+        isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
+          ? ''
+          : entry.notes || '',
       dueDate:
         extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
       closeDate: entry.closeDate || '',
@@ -3968,10 +4407,12 @@ export function PortalModuleView({
         isSafetyHarness ||
         isLiftingAcc ||
         isLiftingEquip ||
-        isHeavyEquip
+        isHeavyEquip ||
+        isPowerTool
           ? ''
           : entry.colorCode || '',
       itemCode:
+        extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
         extractedL?.toolCode ||
@@ -3981,9 +4422,13 @@ export function PortalModuleView({
       serial:
         isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingEquip
           ? ''
-          : extractedHE?.serialNumber || extractedL?.serialNumber || entry.serial || '',
+          : extractedPT?.serialNumber ||
+            extractedHE?.serialNumber ||
+            extractedL?.serialNumber ||
+            entry.serial ||
+            '',
       calExpiry:
-        isElectricPanel || isSafetyHarness
+        isElectricPanel || isSafetyHarness || isPowerTool
           ? ''
           : extractedHE?.calibrationExpiryDate ||
             extractedLE?.calibrationExpiryDate ||
@@ -3992,7 +4437,7 @@ export function PortalModuleView({
             entry.calExpiry ||
             '',
       operator:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isPowerTool
           ? ''
           : extractedHE?.operatorLicenseNumber ||
             extractedLE?.operatorLicenseNumber ||
@@ -4017,6 +4462,7 @@ export function PortalModuleView({
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
       subType:
+        extractedPT?.toolType ||
         extractedHE?.equipmentType ||
         extractedLE?.equipmentType ||
         extractedL?.accessoryType ||
@@ -4059,6 +4505,7 @@ export function PortalModuleView({
         !isLiftingAcc &&
         !isLiftingEquip &&
         !isHeavyEquip &&
+        !isPowerTool &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -4100,10 +4547,12 @@ export function PortalModuleView({
               ? `معدة رفع (${liftingEquipData.equipmentType}) — ${liftingEquipData.equipmentCode.trim() || 'LE'}`
               : isHeavyEquip
                 ? `معدة ثقيلة (${heavyEquipData.equipmentType}) — ${heavyEquipData.equipmentCode.trim() || 'HE'}`
-                : form.title.trim() ||
-                  (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                    ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                    : '');
+                : isPowerTool
+                  ? `أداة كهربائية (${powerToolData.toolType.trim() || 'أداة'}) — ${powerToolData.toolCode.trim() || 'PT'}`
+                  : form.title.trim() ||
+                    (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                      ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                      : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
@@ -4113,6 +4562,31 @@ export function PortalModuleView({
     if (isElectricPanel) {
       if (electricData.panelType !== 'رئيسية' && electricData.panelType !== 'فرعية') {
         setError('يرجى اختيار نوع اللوحة (رئيسية / فرعية).');
+        return;
+      }
+    }
+
+    if (isPowerTool) {
+      const cleanPtCode = powerToolData.toolCode.trim();
+      if (!cleanPtCode) {
+        setError('يرجى إدخال كود الأداة.');
+        return;
+      }
+      const dupPt = findDuplicatePowerToolEntry(cleanPtCode, editing?.id);
+      if (dupPt) {
+        setError('هذا الكود مسجّل بالفعل لأداة أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!powerToolData.serialNumber.trim()) {
+        setError('يرجى إدخال الرقم المتسلسل للأداة.');
+        return;
+      }
+      if (!powerToolData.toolType.trim()) {
+        setError('يرجى اختيار أو إدخال نوع المعدة / الأداة.');
+        return;
+      }
+      if (!powerToolData.inspectorName.trim()) {
+        setError('يرجى إدخال اسم الفاحص.');
         return;
       }
     }
@@ -4365,7 +4839,12 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isHeavyEquip
+          : isFireExtinguisher ||
+              isElectricPanel ||
+              isSafetyHarness ||
+              isLiftingAcc ||
+              isHeavyEquip ||
+              isPowerTool
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
@@ -4385,6 +4864,7 @@ export function PortalModuleView({
       !isLiftingAcc &&
       !isLiftingEquip &&
       !isHeavyEquip &&
+      !isPowerTool &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
@@ -4395,11 +4875,13 @@ export function PortalModuleView({
         ? normalizeLiftingEquipStatus(form.status)
         : isHeavyEquip
           ? normalizeHeavyEquipStatus(form.status)
-          : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-            ? form.status === 'Fail'
-              ? 'Fail'
-              : 'Pass'
-            : form.status;
+          : isPowerTool
+            ? normalizePowerToolStatus(form.status)
+            : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+              ? form.status === 'Fail'
+                ? 'Fail'
+                : 'Pass'
+              : form.status;
 
     const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
     const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
@@ -4755,6 +5237,87 @@ export function PortalModuleView({
     const heavyEquipExtraJsonStr = isHeavyEquip
       ? buildSafeHeavyEquipExtraJson(heavyEquipPayloadData)
       : '';
+
+    const ptStatusNormalized = normalizePowerToolStatus(finalStatus);
+    let normalizedPowerToolTimeline: PowerToolTimelineEvent[] = [];
+    if (isPowerTool) {
+      const evToday = getTodayIso();
+      if (powerToolData.timeline.length > 0) {
+        normalizedPowerToolTimeline = [...powerToolData.timeline];
+        if (ptStatusNormalized === 'InProgress') {
+          const lastEv = normalizedPowerToolTimeline[normalizedPowerToolTimeline.length - 1];
+          const alreadyLogged =
+            lastEv && lastEv.type === 'maintenance' && lastEv.date === evToday;
+          if (!alreadyLogged) {
+            normalizedPowerToolTimeline.push({
+              id: `pt-maint-${Date.now()}`,
+              date: evToday,
+              type: 'maintenance',
+              title: 'تحويل الأداة إلى تحت الصيانة',
+              status: 'InProgress',
+              performedBy: powerToolData.inspectorName.trim() || undefined,
+              notes: `${powerToolData.toolType.trim()} — الأداة قيد الصيانة وإيقاف التشغيل لحين الإصلاح.`,
+            });
+          }
+        }
+      } else {
+        normalizedPowerToolTimeline = [
+          {
+            id: `pt-entry-${Date.now()}`,
+            date: evToday,
+            type: 'entry',
+            title: 'دخول الأداة الكهربائية إلى الموقع',
+            status: ptStatusNormalized,
+            performedBy: powerToolData.inspectorName.trim() || undefined,
+            notes: [
+              powerToolData.toolType.trim(),
+              powerToolData.serialNumber.trim()
+                ? `سيريال: ${powerToolData.serialNumber.trim()}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+          ptStatusNormalized === 'InProgress'
+            ? {
+                id: `pt-maint-${Date.now() + 1}`,
+                date: evToday,
+                type: 'maintenance',
+                title: 'تسجيل الأداة تحت الصيانة',
+                status: 'InProgress',
+                performedBy: powerToolData.inspectorName.trim() || undefined,
+                notes: 'الحالة: تحت الصيانة — متوقفة عن الاستخدام لحين الصيانة واعتماد الفحص.',
+              }
+            : {
+                id: `pt-check-${Date.now() + 1}`,
+                date: evToday,
+                type: 'inspection',
+                title: 'الفحص الدوري الأولي للأداة',
+                status: ptStatusNormalized,
+                performedBy: powerToolData.inspectorName.trim() || undefined,
+                notes:
+                  ptStatusNormalized === 'Fail'
+                    ? 'نتيجة الفحص: مرفوض — يُمنع الاستخدام'
+                    : 'نتيجة الفحص: مقبول — الأداة صالحة للتشغيل',
+              },
+        ];
+      }
+    }
+
+    const powerToolPayloadData: PowerToolExtraData = {
+      toolCode: powerToolData.toolCode.trim(),
+      serialNumber: powerToolData.serialNumber.trim(),
+      toolType: powerToolData.toolType.trim(),
+      inspectorName: powerToolData.inspectorName.trim(),
+      toolStatus: ptStatusNormalized,
+      toolImages: powerToolData.toolImages.slice(0, 6),
+      checklistImages: powerToolData.checklistImages.slice(0, 6),
+      timeline: normalizedPowerToolTimeline,
+    };
+    const powerToolExtraJsonStr = isPowerTool
+      ? buildSafePowerToolExtraJson(powerToolPayloadData)
+      : '';
+
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
@@ -4816,6 +5379,13 @@ export function PortalModuleView({
         );
         setHeavyEquipLocalVersion((v) => v + 1);
       }
+      if (isPowerTool) {
+        writeLocalPowerToolMedia(
+          [editing?.id || '', powerToolPayloadData.toolCode],
+          powerToolPayloadData,
+        );
+        setPowerToolLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
@@ -4828,7 +5398,9 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.equipmentCode
                 : isHeavyEquip
                   ? heavyEquipPayloadData.equipmentCode
-                  : form.reference,
+                  : isPowerTool
+                    ? powerToolPayloadData.toolCode
+                    : form.reference,
           itemCode: isSafetyHarness
             ? harnessPayloadData.harnessCode
             : isLiftingAcc
@@ -4837,7 +5409,9 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.equipmentCode
                 : isHeavyEquip
                   ? heavyEquipPayloadData.equipmentCode
-                  : form.itemCode,
+                  : isPowerTool
+                    ? powerToolPayloadData.toolCode
+                    : form.itemCode,
           date: isSafetyHarness
             ? harnessPayloadData.inspectionDate
             : isLiftingAcc
@@ -4846,10 +5420,17 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.calibrationDate || getTodayIso()
                 : isHeavyEquip
                   ? heavyEquipPayloadData.calibrationDate || getTodayIso()
-                  : form.date,
+                  : isPowerTool
+                    ? getTodayIso()
+                    : form.date,
           location: isFireExtinguisher
             ? fireData.location.trim()
-            : isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+            : isElectricPanel ||
+                isSafetyHarness ||
+                isLiftingAcc ||
+                isLiftingEquip ||
+                isHeavyEquip ||
+                isPowerTool
               ? ''
               : form.location,
           contractor: isSafetyHarness
@@ -4860,7 +5441,7 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.companyName
                 : isHeavyEquip
                   ? heavyEquipPayloadData.companyName
-                  : isElectricPanel || isLiftingAcc
+                  : isElectricPanel || isLiftingAcc || isPowerTool
                     ? ''
                     : form.contractor,
           owner: isSafetyHarness
@@ -4871,7 +5452,9 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.inspectorName
                 : isHeavyEquip
                   ? heavyEquipPayloadData.inspectorName
-                  : form.owner,
+                  : isPowerTool
+                    ? powerToolPayloadData.inspectorName
+                    : form.owner,
           status: finalStatus,
           severity:
             isStoreInspection ||
@@ -4880,7 +5463,8 @@ export function PortalModuleView({
             isSafetyHarness ||
             isLiftingAcc ||
             isLiftingEquip ||
-            isHeavyEquip
+            isHeavyEquip ||
+            isPowerTool
               ? 'Medium'
               : form.severity,
           serial:
@@ -4894,14 +5478,17 @@ export function PortalModuleView({
                 ? liftingAccPayloadData.serialNumber
                 : isHeavyEquip
                   ? heavyEquipPayloadData.serialNumber
-                  : form.serial,
+                  : isPowerTool
+                    ? powerToolPayloadData.serialNumber
+                    : form.serial,
           workerCode:
             isFireExtinguisher ||
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingAcc ||
             isLiftingEquip ||
-            isHeavyEquip
+            isHeavyEquip ||
+            isPowerTool
               ? ''
               : form.workerCode,
           workerName:
@@ -4910,11 +5497,18 @@ export function PortalModuleView({
             isSafetyHarness ||
             isLiftingAcc ||
             isLiftingEquip ||
-            isHeavyEquip
+            isHeavyEquip ||
+            isPowerTool
               ? ''
               : form.workerName,
           notes:
-            isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip ? '' : form.notes,
+            isSafetyHarness ||
+            isLiftingAcc ||
+            isLiftingEquip ||
+            isHeavyEquip ||
+            isPowerTool
+              ? ''
+              : form.notes,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
@@ -4923,7 +5517,11 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.operatorLicenseNumber
                 : isHeavyEquip
                   ? heavyEquipPayloadData.operatorLicenseNumber
-                  : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+                  : isFireExtinguisher ||
+                      isElectricPanel ||
+                      isSafetyHarness ||
+                      isLiftingAcc ||
+                      isPowerTool
                     ? ''
                     : form.operator,
           dueDate: isLiftingEquip
@@ -4945,7 +5543,9 @@ export function PortalModuleView({
                       ? liftingEquipPayloadData.equipmentType
                       : isHeavyEquip
                         ? heavyEquipPayloadData.equipmentType
-                        : form.subType,
+                        : isPowerTool
+                          ? powerToolPayloadData.toolType
+                          : form.subType,
           classification: isFireExtinguisher
             ? fireData.size
             : isLiftingAcc
@@ -4956,7 +5556,7 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.calibrationCertNumber
                   : form.classification,
           calExpiry:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.calibrationExpiryDate
@@ -4975,7 +5575,8 @@ export function PortalModuleView({
             isSafetyHarness ||
             isLiftingAcc ||
             isLiftingEquip ||
-            isHeavyEquip
+            isHeavyEquip ||
+            isPowerTool
               ? ''
               : lockedColor,
           extraJson: isVehicles
@@ -4994,9 +5595,11 @@ export function PortalModuleView({
                         ? liftingEquipExtraJsonStr
                         : isHeavyEquip
                           ? heavyEquipExtraJsonStr
-                          : Object.keys(extraObj).length > 0
-                            ? JSON.stringify(extraObj)
-                            : form.extraJson || '',
+                          : isPowerTool
+                            ? powerToolExtraJsonStr
+                            : Object.keys(extraObj).length > 0
+                              ? JSON.stringify(extraObj)
+                              : form.extraJson || '',
         },
         editing?.id,
       );
@@ -5047,6 +5650,13 @@ export function PortalModuleView({
           heavyEquipPayloadData,
         );
         setHeavyEquipLocalVersion((v) => v + 1);
+      }
+      if (isPowerTool && savedId) {
+        writeLocalPowerToolMedia(
+          [savedId, powerToolPayloadData.toolCode],
+          powerToolPayloadData,
+        );
+        setPowerToolLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -5257,6 +5867,222 @@ export function PortalModuleView({
       title: `ملحق رفع ${laData.toolCode} — ${laData.accessoryType}`,
       refCode: laData.toolCode || entry.reference || entry.id.slice(0, 10),
     });
+  };
+
+  const handlePowerToolFiles = async (
+    target: 'toolImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 6 - powerToolData[target].length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setPowerToolData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'toolImages' && powerToolImgInputRef.current) {
+        powerToolImgInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && powerToolChkInputRef.current) {
+        powerToolChkInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openPowerToolLightbox = (
+    entry: PortalEntry,
+    ptData: PowerToolExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    ptData.toolImages.forEach((src, i) => {
+      items.push({ src, label: `صورة المعدة / الأداة (${i + 1} / ${ptData.toolImages.length})` });
+    });
+    ptData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${ptData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `أداة كهربائية ${ptData.toolCode} — ${ptData.toolType}`,
+      refCode: ptData.toolCode || entry.reference || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleOpenPowerToolProfile = (entry: PortalEntry) => {
+    const pd = extractPowerToolData(entry);
+    const currentStatus = pd.toolStatus || normalizePowerToolStatus(entry.status);
+    setPtTimelineMsg(null);
+    setNewPtTimelineType(currentStatus === 'InProgress' ? 'maintenance' : 'inspection');
+    setNewPtTimelineDate(getTodayIso());
+    setNewPtTimelineStatus(currentStatus);
+    setNewPtTimelinePart('');
+    setNewPtTimelineTitle('');
+    setNewPtTimelineBy(pd.inspectorName || '');
+    setNewPtTimelineNotes('');
+    setViewingPowerToolEntry(entry);
+  };
+
+  const handleAddPowerToolTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractPowerToolData(targetEntry);
+    const partText = newPtTimelinePart.trim();
+    const resolvedTitle =
+      newPtTimelineTitle.trim() ||
+      (partText
+        ? `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]}: ${partText}`
+        : `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]} — ${currentData.toolCode}`);
+
+    const newEv: PowerToolTimelineEvent = {
+      id: `pt-ev-${Date.now()}`,
+      date: newPtTimelineDate || getTodayIso(),
+      type: newPtTimelineType,
+      title: resolvedTitle,
+      status: newPtTimelineStatus,
+      partReplaced: partText || undefined,
+      performedBy: newPtTimelineBy.trim() || undefined,
+      notes: newPtTimelineNotes.trim() || undefined,
+    };
+
+    const updatedData: PowerToolExtraData = {
+      ...currentData,
+      toolStatus: newPtTimelineStatus,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingPtTimeline(true);
+    setPtTimelineMsg(null);
+
+    const keys = [targetEntry.id, currentData.toolCode, targetEntry.reference || ''];
+    writeLocalPowerToolMedia(keys, updatedData);
+    setPowerToolLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafePowerToolExtraJson(updatedData);
+    setViewingPowerToolEntry({
+      ...targetEntry,
+      status: newPtTimelineStatus,
+      extraJson: nextExtraJson,
+    });
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'power_tools',
+            title: targetEntry.title,
+            reference: currentData.toolCode,
+            itemCode: currentData.toolCode,
+            location: '',
+            contractor: '',
+            owner: currentData.inspectorName,
+            workerCode: '',
+            workerName: '',
+            status: newPtTimelineStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: newPtTimelineDate || targetEntry.date || getTodayIso(),
+            notes: '',
+            dueDate: '',
+            closeDate: '',
+            closedByCompany: '',
+            colorCode: '',
+            serial: currentData.serialNumber,
+            calExpiry: '',
+            operator: '',
+            subType: currentData.toolType,
+            classification: '',
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setPtTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني للأداة بنجاح.');
+    } catch {
+      setPtTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewPtTimelinePart('');
+      setNewPtTimelineTitle('');
+      setNewPtTimelineNotes('');
+      setSavingPtTimeline(false);
+    }
+  };
+
+  const handleDownloadPowerToolQrPng = (entry: PortalEntry, ptData: PowerToolExtraData) => {
+    const svgEl = powerToolQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(ptData.toolCode || entry.reference || '#PT', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(
+        `${ptData.toolType}${ptData.serialNumber ? ` · SN: ${ptData.serialNumber}` : ''}`,
+        240,
+        510,
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO POWER TOOLS QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (ptData.toolCode || entry.reference || 'power-tool').replace(
+        /[^a-zA-Z0-9-_]/g,
+        '_',
+      );
+      a.download = `rmed-power-tool-qr-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
   };
 
   const handleLiftingEquipMultiFiles = async (
@@ -6440,7 +7266,13 @@ export function PortalModuleView({
         e.owner || '',
         e.date,
         e.dueDate || '',
-        PORTAL_STATUS_LABELS[e.status],
+        isPowerTool
+          ? e.status === 'InProgress'
+            ? 'تحت الصيانة'
+            : e.status === 'Fail'
+              ? 'مرفوض'
+              : 'مقبول'
+          : PORTAL_STATUS_LABELS[e.status],
         SEVERITY_LABELS[e.severity],
         e.colorCode || '',
         e.amount || 0,
@@ -6483,7 +7315,7 @@ export function PortalModuleView({
             {isFireExtinguisher && <Flame className="w-6 h-6 text-[#f97316]" />}
             {isElectricPanel && <Zap className="w-6 h-6 text-[#f97316]" />}
             {isSafetyHarness && <HardHat className="w-6 h-6 text-[#f97316]" />}
-            {isLiftingAcc && <Wrench className="w-6 h-6 text-[#f97316]" />}
+            {(isLiftingAcc || isPowerTool) && <Wrench className="w-6 h-6 text-[#f97316]" />}
             {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
@@ -6505,7 +7337,9 @@ export function PortalModuleView({
                           ? 'NEWKAIRO • فحص معدات الرفع: كود فريد، المواصفات، شهادة المعايرة ورخصة المشغل، 5 أقسام صور، الحالة (مقبول / مرفوض / صيانة)، الخط الزمني وQR'
                           : isHeavyEquip
                             ? 'NEWKAIRO • فحص المعدات الثقيلة: كود فريد، 13 نوع معدة، التحقق من التوعية، شهادة المعايرة ورخصة المشغل، 5 أقسام صور، الحالة (مقبول / مرفوض / صيانة)، الخط الزمني وQR'
-                            : meta.description}
+                            : isPowerTool
+                              ? 'NEWKAIRO • فحص العدد والأدوات الكهربائية: كود فريد، الرقم المتسلسل، النوع، اسم الفاحص، الحالة (مقبول / مرفوض / تحت الصيانة)، صور المعدة وقائمة الفحص، والخط الزمني وQR'
+                              : meta.description}
           </p>
         </div>
 
@@ -6557,7 +7391,9 @@ export function PortalModuleView({
                           ? 'تسجيل معدة رفع جديدة'
                           : isHeavyEquip
                             ? 'تسجيل معدة ثقيلة جديدة'
-                            : 'إضافة سجل جديد'}
+                            : isPowerTool
+                              ? 'تسجيل أداة كهربائية جديدة'
+                              : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -6594,7 +7430,9 @@ export function PortalModuleView({
                             ? 'إجمالي معدات الرفع'
                             : isHeavyEquip
                               ? 'إجمالي المعدات الثقيلة'
-                              : 'إجمالي السجلات'}
+                              : isPowerTool
+                                ? 'إجمالي العدد والأدوات الكهربائية'
+                                : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -6836,6 +7674,27 @@ export function PortalModuleView({
               </div>
               <div className="text-[11px] text-emerald-300 mt-0.5">
                 تم الحضور: {heavyEquipStats.inductionOk}
+              </div>
+            </div>
+          </>
+        ) : isPowerTool ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {powerToolStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">تحت الصيانة</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {powerToolStats.maintenance}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {powerToolStats.rejected}
               </div>
             </div>
           </>
@@ -7131,7 +7990,9 @@ export function PortalModuleView({
                               ? 'بحث بكود المعدة، الشركة، الفاحص، النوع، الماركة، الموديل، شهادة المعايرة...'
                               : isHeavyEquip
                                 ? 'بحث بكود المعدة، السيريال، الشركة، الفاحص، النوع، الماركة، الموديل، رخصة المشغل...'
-                                : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                                : isPowerTool
+                                  ? 'بحث بكود الأداة، الرقم المتسلسل، نوع المعدة، اسم الفاحص...'
+                                  : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -7152,10 +8013,12 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isFireExtinguisher || isLiftingEquip || isHeavyEquip ? (
+              {isFireExtinguisher || isLiftingEquip || isHeavyEquip || isPowerTool ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
-                  <option value="InProgress" className="bg-slate-900 text-white">صيانة</option>
+                  <option value="InProgress" className="bg-slate-900 text-white">
+                    {isPowerTool ? 'تحت الصيانة' : 'صيانة'}
+                  </option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
                 </>
               ) : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc ? (
@@ -7903,6 +8766,164 @@ export function PortalModuleView({
                           >
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني وQR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isPowerTool ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الرقم المتسلسل</th>
+                  <th className="py-3 px-4 whitespace-nowrap">نوع المعدة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الفاحص</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور المعدة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const pd = extractPowerToolData(item);
+                  const ptStatus = pd.toolStatus || normalizePowerToolStatus(item.status);
+                  const isRejected = ptStatus === 'Fail';
+                  const isMaintenance = ptStatus === 'InProgress';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {pd.toolCode}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-slate-200" dir="ltr">
+                          {pd.serialNumber || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-400/35 bg-sky-500/15 text-sky-100 text-xs font-bold">
+                          <Wrench className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                          <span>{pd.toolType}</span>
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-white">
+                        {pd.inspectorName || 'غير محدد'}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : isMaintenance ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 text-xs font-bold">
+                            تحت الصيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {pd.toolImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">لا توجد صور</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {pd.toolImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`pt-tbl-img-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openPowerToolLightbox(item, pd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة المعدة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`صورة المعدة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {pd.toolImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openPowerToolLightbox(item, pd, pd.toolImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي الصور بملء الشاشة"
+                              >
+                                +{pd.toolImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {pd.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">لا توجد صور</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {pd.checklistImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`pt-tbl-chk-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openPowerToolLightbox(item, pd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {pd.checklistImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openPowerToolLightbox(item, pd, pd.checklistImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-sky-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي الصور بملء الشاشة"
+                              >
+                                +{pd.checklistImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPowerToolProfile(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض الملف والخط الزمني"
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            عرض الملف والخط الزمني
                           </button>
                           <button
                             type="button"
@@ -11051,6 +12072,402 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Power Tools Profile & Vertical Timeline Modal (power_tools only — In-Place) */}
+      {viewingPowerToolEntry && (() => {
+        const pd = extractPowerToolData(viewingPowerToolEntry);
+        const ptStatus = pd.toolStatus || normalizePowerToolStatus(viewingPowerToolEntry.status);
+        const qrPayload = `${window.location.origin}/?powerTool=${encodeURIComponent(pd.toolCode)}&serial=${encodeURIComponent(pd.serialNumber)}&type=${encodeURIComponent(pd.toolType)}&insp=${encodeURIComponent(pd.inspectorName)}&status=${ptStatus}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingPowerToolEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Header Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Wrench className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف الأداة الكهربائية والمخطط الزمني وبطاقة QR
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {pd.toolCode} · {pd.toolType} · SN: {pd.serialNumber || '—'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPowerToolQrPng(viewingPowerToolEntry, pd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingPowerToolEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Boxes + QR Card */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود الأداة والرقم المتسلسل</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {pd.toolCode}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-300 mt-1" dir="ltr">
+                        SN: {pd.serialNumber || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">نوع المعدة والفاحص</div>
+                      <div className="text-xs font-extrabold text-sky-200 mt-1">{pd.toolType}</div>
+                      <div className="text-xs text-slate-200 mt-1.5">
+                        اسم الفاحص: {pd.inspectorName || 'غير محدد'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">حالة الأداة الحالية</div>
+                      <div className="mt-2">
+                        {ptStatus === 'Fail' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : ptStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            تحت الصيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-300 mt-2" dir="ltr">
+                        {viewingPowerToolEntry.date || getTodayIso()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Card */}
+                  <div
+                    ref={powerToolQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {pd.toolCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600 text-center">
+                      NEWKAIRO · {pd.toolType}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Both Photo Galleries (Clickable to Fullscreen Lightbox) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">صور المعدة / الأداة</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {pd.toolImages.length} صور
+                      </span>
+                    </div>
+                    {pd.toolImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور للأداة</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {pd.toolImages.map((src, idx) => (
+                          <button
+                            key={`pt-prof-img-${idx}`}
+                            type="button"
+                            onClick={() => openPowerToolLightbox(viewingPowerToolEntry, pd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة المعدة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {pd.checklistImages.length} صور
+                      </span>
+                    </div>
+                    {pd.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {pd.checklistImages.map((src, idx) => (
+                          <button
+                            key={`pt-prof-chk-${idx}`}
+                            type="button"
+                            onClick={() => openPowerToolLightbox(viewingPowerToolEntry, pd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        المخطط الزمني للأداة (دخول الموقع ← الفحوصات الدورية ← صيانة / تغيير قطع ← آخر فحص)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {pd.timeline.length} أحداث
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {pd.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-400 border-sky-200'
+                          : ev.status === 'Fail'
+                            ? 'bg-rose-500 border-rose-200'
+                            : ev.status === 'InProgress' || ev.type === 'maintenance'
+                              ? 'bg-amber-400 border-amber-200'
+                              : 'bg-emerald-400 border-emerald-200';
+                      const labelBadgeCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          : ev.type === 'maintenance'
+                            ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                            : 'bg-white/10 border-white/20 text-slate-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {POWER_TOOL_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Fail'
+                                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                        : ev.status === 'InProgress'
+                                          ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                    }`}
+                                  >
+                                    {ev.status === 'Fail'
+                                      ? 'مرفوض'
+                                      : ev.status === 'InProgress'
+                                        ? 'تحت الصيانة'
+                                        : 'مقبول'}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.partReplaced || ev.performedBy || ev.notes) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.partReplaced && (
+                                  <span className="text-amber-200 font-bold">
+                                    القطعة المستبدلة / الإصلاح: {ev.partReplaced}
+                                  </span>
+                                )}
+                                {ev.performedBy && <span>الفاحص / الفني: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add New Event to Power Tool Timeline */}
+                <form
+                  onSubmit={(ev) => void handleAddPowerToolTimelineEvent(ev, viewingPowerToolEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <Wrench className="w-4 h-4" />
+                    <span>إضافة فحص دوري أو صيانة / تغيير قطع إلى الخط الزمني للأداة</span>
+                  </div>
+
+                  {ptTimelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {ptTimelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الحدث</label>
+                      <select
+                        value={newPtTimelineType}
+                        onChange={(e) =>
+                          setNewPtTimelineType(e.target.value as PowerToolTimelineEventType)
+                        }
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="inspection" className="bg-slate-900">فحص دوري</option>
+                        <option value="maintenance" className="bg-slate-900">صيانة / تغيير قطع</option>
+                        <option value="entry" className="bg-slate-900">دخول الموقع</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newPtTimelineDate}
+                        onChange={(e) => setNewPtTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الحالة الناتجة</label>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setNewPtTimelineStatus('Pass')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newPtTimelineStatus === 'Pass'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewPtTimelineStatus('InProgress')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newPtTimelineStatus === 'InProgress'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          تحت الصيانة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewPtTimelineStatus('Fail')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newPtTimelineStatus === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="text"
+                      value={newPtTimelineTitle}
+                      onChange={(e) => setNewPtTimelineTitle(e.target.value)}
+                      placeholder="عنوان الحدث (مثال: فحص الكابل والواقي)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newPtTimelinePart}
+                      onChange={(e) => setNewPtTimelinePart(e.target.value)}
+                      placeholder="القطعة المستبدلة (اختياري: شربون / كابل / مفتاح...)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newPtTimelineBy}
+                      onChange={(e) => setNewPtTimelineBy(e.target.value)}
+                      placeholder="اسم الفاحص / الفني"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newPtTimelineNotes}
+                      onChange={(e) => setNewPtTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات وتوصيات الفحص أو الصيانة..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingPtTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingPtTimeline ? 'جاري الإضافة...' : 'إضافة للخط الزمني'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -11520,7 +12937,8 @@ export function PortalModuleView({
                 !isSafetyHarness &&
                 !isLiftingAcc &&
                 !isLiftingEquip &&
-                !isHeavyEquip && (
+                !isHeavyEquip &&
+                !isPowerTool && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -13091,6 +14509,377 @@ export function PortalModuleView({
                   </div>
                 );
               })()}
+
+              {/* Dedicated Approved Power Tools Boxes ONLY (power_tools) */}
+              {isPowerTool && (
+                <div className="space-y-4">
+                  {/* Box 1: Unique Tool Code */}
+                  <div
+                    className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                      duplicatePowerToolMatch ? 'border-rose-400/75' : 'border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        كود الأداة (فريد وغير مكرر — Unique) *
+                      </label>
+                      {powerToolData.toolCode.trim() && !duplicatePowerToolMatch && (
+                        <span className="text-[11px] font-bold text-emerald-300">
+                          كود متاح وفريد ✓
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={powerToolData.toolCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPowerToolData((prev) => ({ ...prev, toolCode: val }));
+                        setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                      }}
+                      placeholder="#PT-0101"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                        duplicatePowerToolMatch
+                          ? 'border-rose-400 focus:ring-rose-400/60'
+                          : 'border-white/20 focus:ring-amber-400/60'
+                      }`}
+                    />
+                    {duplicatePowerToolMatch && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-extrabold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+                        <span>هذا الكود مسجّل بالفعل لأداة أخرى — لا يمكن تكرار الكود</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 2: Serial Number */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الرقم المتسلسل (Serial Number) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={powerToolData.serialNumber}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPowerToolData((prev) => ({ ...prev, serialNumber: val }));
+                        setForm((p) => ({ ...p, serial: val }));
+                      }}
+                      placeholder="SN-PT-2026-001"
+                      className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                  </div>
+
+                  {/* Box 3: Tool Type (Multi-select Preset Buttons + Free Text Entry) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        نوع المعدة / الأداة *
+                      </label>
+                      <span className="text-[11px] font-bold text-sky-300">
+                        المحدد: {powerToolData.toolType || '—'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {POWER_TOOL_TYPES.map((tType) => {
+                        const active = powerToolData.toolType === tType;
+                        return (
+                          <button
+                            key={tType}
+                            type="button"
+                            onClick={() => {
+                              setPowerToolData((prev) => ({ ...prev, toolType: tType }));
+                              setForm((p) => ({ ...p, subType: tType }));
+                            }}
+                            className={`px-2.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer text-center ${
+                              active
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-100 shadow-sm'
+                                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {tType}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={powerToolData.toolType}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPowerToolData((prev) => ({ ...prev, toolType: val }));
+                        setForm((p) => ({ ...p, subType: val }));
+                      }}
+                      placeholder="أو اكتب نوع المعدة / الأداة يدوياً..."
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                  </div>
+
+                  {/* Box 4: Inspector Name */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      اسم الفاحص *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={powerToolData.inspectorName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPowerToolData((prev) => ({ ...prev, inspectorName: val }));
+                        setForm((p) => ({ ...p, owner: val }));
+                      }}
+                      placeholder="اسم مهندس أو مشرف السلامة الفاحص"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                  </div>
+
+                  {/* Box 5: Tool Status (3 Choices: مقبول / تحت الصيانة / مرفوض) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      حالة الأداة *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPowerToolData((prev) => ({ ...prev, toolStatus: 'Pass' }));
+                          setForm((p) => ({ ...p, status: 'Pass' }));
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          powerToolData.toolStatus === 'Pass'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPowerToolData((prev) => ({ ...prev, toolStatus: 'InProgress' }));
+                          setForm((p) => ({ ...p, status: 'InProgress' }));
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          powerToolData.toolStatus === 'InProgress'
+                            ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        تحت الصيانة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPowerToolData((prev) => ({ ...prev, toolStatus: 'Fail' }));
+                          setForm((p) => ({ ...p, status: 'Fail' }));
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          powerToolData.toolStatus === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض
+                      </button>
+                    </div>
+                    {powerToolData.toolStatus === 'InProgress' && (
+                      <div className="text-[11px] font-bold text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-xl px-3 py-2">
+                        سيتم تسجيل حدث «تحت الصيانة / تغيير قطع» تلقائياً داخل المخطط الزمني للأداة عند الحفظ.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Uploader 1: Tool Photos */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        صور المعدة / الأداة
+                      </label>
+                      <span className="text-[11px] font-mono font-bold text-slate-300">
+                        {powerToolData.toolImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingPowerTool(true);
+                      }}
+                      onDragLeave={() => setIsDraggingPowerTool(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingPowerTool(false);
+                        void handlePowerToolFiles('toolImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => powerToolImgInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingPowerTool
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={powerToolImgInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handlePowerToolFiles('toolImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <ImageIcon className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور المعدة / الأداة أو اسحبها هنا'}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        يمكن رفع عدة صور معاً ومعاينتها بملء الشاشة
+                      </div>
+                    </div>
+
+                    {powerToolData.toolImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        {powerToolData.toolImages.map((src, idx) => (
+                          <div
+                            key={`pt-form-img-${idx}`}
+                            className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  powerToolData.toolImages,
+                                  powerToolData.toolImages.map(
+                                    (_, i) =>
+                                      `صورة المعدة / الأداة (${i + 1} / ${powerToolData.toolImages.length})`,
+                                  ),
+                                  idx,
+                                  powerToolData.toolCode || 'صور المعدة / الأداة',
+                                  powerToolData.toolCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة المعدة ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPowerToolData((prev) => ({
+                                  ...prev,
+                                  toolImages: prev.toolImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Uploader 2: Checklist Photos */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-sky-300">
+                        صور قائمة الفحص (Checklist)
+                      </label>
+                      <span className="text-[11px] font-mono font-bold text-slate-300">
+                        {powerToolData.checklistImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingPowerChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingPowerChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingPowerChk(false);
+                        void handlePowerToolFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => powerToolChkInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingPowerChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={powerToolChkInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handlePowerToolFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص أو اسحبها هنا'}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        يمكن رفع عدة صور لقائمة الفحص ومعاينتها بملء الشاشة
+                      </div>
+                    </div>
+
+                    {powerToolData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        {powerToolData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`pt-form-chk-${idx}`}
+                            className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  powerToolData.checklistImages,
+                                  powerToolData.checklistImages.map(
+                                    (_, i) =>
+                                      `صورة قائمة الفحص (${i + 1} / ${powerToolData.checklistImages.length})`,
+                                  ),
+                                  idx,
+                                  powerToolData.toolCode || 'قائمة الفحص',
+                                  powerToolData.toolCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPowerToolData((prev) => ({
+                                  ...prev,
+                                  checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Dedicated Approved Lifting Accessories Boxes ONLY (lifting_accessories) */}
               {isLiftingAcc && (
@@ -15153,7 +16942,8 @@ export function PortalModuleView({
                 !isSafetyHarness &&
                 !isLiftingAcc &&
                 !isLiftingEquip &&
-                !isHeavyEquip && (
+                !isHeavyEquip &&
+                !isPowerTool && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -15188,7 +16978,8 @@ export function PortalModuleView({
                 !isSafetyHarness &&
                 !isLiftingAcc &&
                 !isLiftingEquip &&
-                !isHeavyEquip && (
+                !isHeavyEquip &&
+                !isPowerTool && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -15703,7 +17494,8 @@ export function PortalModuleView({
                 !isSafetyHarness &&
                 !isLiftingAcc &&
                 !isLiftingEquip &&
-                !isHeavyEquip && (
+                !isHeavyEquip &&
+                !isPowerTool && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -15810,7 +17602,8 @@ export function PortalModuleView({
                 !isSafetyHarness &&
                 !isLiftingAcc &&
                 !isLiftingEquip &&
-                !isHeavyEquip && (
+                !isHeavyEquip &&
+                !isPowerTool && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
@@ -15860,7 +17653,8 @@ export function PortalModuleView({
                     (isSafetyHarness && Boolean(duplicateHarnessMatch)) ||
                     (isLiftingAcc && Boolean(duplicateLiftingToolMatch)) ||
                     (isLiftingEquip && Boolean(duplicateLiftingEquipMatch)) ||
-                    (isHeavyEquip && Boolean(duplicateHeavyEquipMatch))
+                    (isHeavyEquip && Boolean(duplicateHeavyEquipMatch)) ||
+                    (isPowerTool && Boolean(duplicatePowerToolMatch))
                   }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
