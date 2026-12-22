@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Car,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   Eye,
+  Flame,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -21,6 +24,7 @@ import {
   Upload,
   UserCheck,
   Warehouse,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -463,6 +467,251 @@ function buildSafeStoreExtraJson(data: StoreInspectionExtraData): string {
   return JSON.stringify(base);
 }
 
+const FIRE_EXTINGUISHER_TYPES = [
+  'بودرة جافة',
+  'ثاني أكسيد الكربون CO2',
+  'فوم',
+] as const;
+
+const FIRE_EXTINGUISHER_SIZES = [
+  '3 كجم',
+  '6 كجم',
+  '9 كجم',
+  '12 كجم',
+  '25 كجم',
+  '45 لتر',
+] as const;
+
+type FireTimelineEventType = 'entry' | 'inspection' | 'maintenance' | 'refill' | 'repair';
+
+interface FireTimelineEvent {
+  id: string;
+  date: string;
+  type: FireTimelineEventType;
+  title: string;
+  status?: 'Pass' | 'Fail';
+  notes?: string;
+  performedBy?: string;
+}
+
+interface FireExtinguisherExtraData {
+  extinguisherType: string;
+  size: string;
+  extinguisherImages: string[];
+  checklistImages: string[];
+  timeline: FireTimelineEvent[];
+}
+
+const FIRE_TIMELINE_LABELS: Record<FireTimelineEventType, string> = {
+  entry: 'دخول الموقع',
+  inspection: 'فحص دوري',
+  maintenance: 'صيانة',
+  refill: 'إعادة تعبئة',
+  repair: 'إصلاح',
+};
+
+const LOCAL_FIRE_MEDIA_KEY = 'rmed_fire_extinguishers_media_v1';
+
+function normalizeFireType(raw?: unknown): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s.includes('co2') || s.includes('ثاني')) return 'ثاني أكسيد الكربون CO2';
+  if (s.includes('foam') || s.includes('فوم')) return 'فوم';
+  if (s.includes('powder') || s.includes('بودر')) return 'بودرة جافة';
+  return 'بودرة جافة';
+}
+
+function normalizeFireSize(raw?: unknown): string {
+  const s = String(raw || '').trim();
+  if (s.includes('45')) return '45 لتر';
+  if (s.includes('25')) return '25 كجم';
+  if (s.includes('12')) return '12 كجم';
+  if (/(^|\D)9(\D|$)/.test(s)) return '9 كجم';
+  if (/(^|\D)6(\D|$)/.test(s)) return '6 كجم';
+  if (/(^|\D)3(\D|$)/.test(s)) return '3 كجم';
+  return (FIRE_EXTINGUISHER_SIZES as readonly string[]).includes(s) ? s : '6 كجم';
+}
+
+function readLocalFireMediaMap(): Record<string, Partial<FireExtinguisherExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_FIRE_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<FireExtinguisherExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalFireMedia(keys: string[]): Partial<FireExtinguisherExtraData> {
+  const map = readLocalFireMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalFireMedia(keys: string[], data: FireExtinguisherExtraData): void {
+  try {
+    const map = readLocalFireMediaMap();
+    const compact: Partial<FireExtinguisherExtraData> = {
+      extinguisherType: data.extinguisherType,
+      size: data.size,
+      extinguisherImages: data.extinguisherImages.slice(0, 2),
+      checklistImages: data.checklistImages.slice(0, 4),
+      timeline: data.timeline.slice(-30),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_FIRE_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_FIRE_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractFireExtinguisherData(entry: PortalEntry): FireExtinguisherExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalFireMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const extinguisherType = normalizeFireType(
+    local.extinguisherType ||
+      parsed.extinguisherType ||
+      dyn.extinguisherType ||
+      entry.subType ||
+      dyn.type ||
+      entry.title,
+  );
+  const size = normalizeFireSize(
+    local.size ||
+      parsed.size ||
+      dyn.size ||
+      dyn.capacity ||
+      entry.classification ||
+      entry.title,
+  );
+
+  const extinguisherImages = collect(
+    [
+      local.extinguisherImages,
+      parsed.extinguisherImages,
+      dyn.extinguisherImages,
+      dyn.extImgs,
+      parsed.images,
+      dyn.images,
+    ],
+    2,
+  );
+  const checklistImages = collect(
+    [
+      local.checklistImages,
+      parsed.checklistImages,
+      dyn.checklistImages,
+      dyn.checkImgs,
+      dyn.checklistImgs,
+    ],
+    4,
+  );
+
+  const rawTimeline = Array.isArray(local.timeline) && local.timeline.length > 0
+    ? local.timeline
+    : Array.isArray(parsed.timeline)
+      ? (parsed.timeline as FireTimelineEvent[])
+      : [];
+
+  const normStatus: 'Pass' | 'Fail' = entry.status === 'Fail' ? 'Fail' : 'Pass';
+  const baseDate = entry.date || getTodayIso();
+
+  const timeline: FireTimelineEvent[] =
+    rawTimeline.length > 0
+      ? rawTimeline
+          .map((ev, idx) => ({
+            id: String(ev.id || `fe-ev-${idx}`),
+            date: String(ev.date || baseDate).slice(0, 10),
+            type: (['entry', 'inspection', 'maintenance', 'refill', 'repair'].includes(String(ev.type))
+              ? ev.type
+              : 'inspection') as FireTimelineEventType,
+            title: String(ev.title || FIRE_TIMELINE_LABELS.inspection),
+            status: ev.status === 'Fail' ? ('Fail' as const) : ev.status === 'Pass' ? ('Pass' as const) : undefined,
+            notes: ev.notes ? String(ev.notes) : undefined,
+            performedBy: ev.performedBy ? String(ev.performedBy) : undefined,
+          }))
+          .sort((a, b) => a.date.localeCompare(b.date))
+      : [
+          {
+            id: `seed-entry-${entry.id}`,
+            date: baseDate,
+            type: 'entry',
+            title: 'تاريخ دخول الطفاية للموقع',
+            status: normStatus,
+            notes: `${extinguisherType} · ${size}`,
+          },
+          {
+            id: `seed-check-${entry.id}`,
+            date: baseDate,
+            type: 'inspection',
+            title: 'آخر فحص مسجّل للطفاية',
+            status: normStatus,
+            notes:
+              normStatus === 'Fail'
+                ? 'نتيجة الفحص: مرفوض — تحتاج صيانة أو إعادة تعبئة'
+                : 'نتيجة الفحص: مقبول — جاهزة للاستخدام',
+          },
+        ];
+
+  return {
+    extinguisherType,
+    size,
+    extinguisherImages,
+    checklistImages,
+    timeline,
+  };
+}
+
+function buildSafeFireExtraJson(data: FireExtinguisherExtraData): string {
+  const base: Record<string, unknown> = {
+    extinguisherType: data.extinguisherType,
+    size: data.size,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.extinguisherImages.length > 0) {
+    tryAttach('extinguisherImages', data.extinguisherImages.slice(0, 2));
+  }
+  if (data.checklistImages.length > 0) {
+    tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  }
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -521,7 +770,8 @@ export function PortalModuleView({
   const isViolations = moduleId === 'contractor_violation';
   const isVehicles = moduleId === 'vehicles';
   const isStoreInspection = moduleId === 'store_inspection';
-  const isDarkGlass = isViolations || isVehicles || isStoreInspection;
+  const isFireExtinguisher = moduleId === 'fire_extinguishers';
+  const isDarkGlass = isViolations || isVehicles || isStoreInspection || isFireExtinguisher;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -531,6 +781,8 @@ export function PortalModuleView({
   const [qrScaffold, setQrScaffold] = useState<PortalEntry | null>(null);
   const [qrVehicleEntry, setQrVehicleEntry] = useState<PortalEntry | null>(null);
   const [viewingStoreEntry, setViewingStoreEntry] = useState<PortalEntry | null>(null);
+  const [viewingFireEntry, setViewingFireEntry] = useState<PortalEntry | null>(null);
+  const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
@@ -591,7 +843,10 @@ export function PortalModuleView({
   const checklistInputRef = useRef<HTMLInputElement | null>(null);
   const storeWarehouseInputRef = useRef<HTMLInputElement | null>(null);
   const storeChecklistInputRef = useRef<HTMLInputElement | null>(null);
+  const fireExtInputRef = useRef<HTMLInputElement | null>(null);
+  const fireChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
@@ -608,6 +863,27 @@ export function PortalModuleView({
   const [isDraggingStoreChk, setIsDraggingStoreChk] = useState(false);
   const [storeWhWarning, setStoreWhWarning] = useState<string | null>(null);
   const [storeChkWarning, setStoreChkWarning] = useState<string | null>(null);
+
+  // Fire Extinguishers Dedicated State (In-Place)
+  const [fireData, setFireData] = useState<FireExtinguisherExtraData>({
+    extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
+    size: FIRE_EXTINGUISHER_SIZES[1],
+    extinguisherImages: [],
+    checklistImages: [],
+    timeline: [],
+  });
+  const [isDraggingFireExt, setIsDraggingFireExt] = useState(false);
+  const [isDraggingFireChk, setIsDraggingFireChk] = useState(false);
+  const [fireExtWarning, setFireExtWarning] = useState<string | null>(null);
+  const [fireChkWarning, setFireChkWarning] = useState<string | null>(null);
+  const [newTimelineType, setNewTimelineType] = useState<FireTimelineEventType>('inspection');
+  const [newTimelineDate, setNewTimelineDate] = useState<string>(getTodayIso());
+  const [newTimelineStatus, setNewTimelineStatus] = useState<'Pass' | 'Fail'>('Pass');
+  const [newTimelineTitle, setNewTimelineTitle] = useState<string>('');
+  const [newTimelineBy, setNewTimelineBy] = useState<string>('');
+  const [newTimelineNotes, setNewTimelineNotes] = useState<string>('');
+  const [savingTimeline, setSavingTimeline] = useState(false);
+  const [timelineMsg, setTimelineMsg] = useState<string | null>(null);
 
   // Vehicle Inspection Dedicated State (In-Place)
   const [vehicleData, setVehicleData] = useState<VehicleExtraData>({
@@ -663,15 +939,16 @@ export function PortalModuleView({
   const filtered = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
     return moduleEntries.filter((e) => {
-      if (isStoreInspection && statusFilter !== 'all') {
-        const normalizedStoreStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
-        if (normalizedStoreStatus !== statusFilter) return false;
+      if ((isStoreInspection || isFireExtinguisher) && statusFilter !== 'all') {
+        const normalizedBinaryStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
+        if (normalizedBinaryStatus !== statusFilter) return false;
       } else if (statusFilter !== 'all' && e.status !== statusFilter) {
         return false;
       }
       if (!q) return true;
       const vExtra = isVehicles ? extractVehicleData(e) : null;
       const sExtra = isStoreInspection ? extractStoreInspectionData(e) : null;
+      const fExtra = isFireExtinguisher ? extractFireExtinguisherData(e) : null;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.reference || '').toLowerCase().includes(q) ||
@@ -685,10 +962,20 @@ export function PortalModuleView({
         (e.workerCode || '').toLowerCase().includes(q) ||
         (e.workerName || '').toLowerCase().includes(q) ||
         (vExtra ? `${vExtra.driverName} ${vExtra.vehicleType}`.toLowerCase().includes(q) : false) ||
-        (sExtra ? `${sExtra.storekeeperName} ${sExtra.nextInspectionDate}`.toLowerCase().includes(q) : false)
+        (sExtra ? `${sExtra.storekeeperName} ${sExtra.nextInspectionDate}`.toLowerCase().includes(q) : false) ||
+        (fExtra ? `${fExtra.extinguisherType} ${fExtra.size}`.toLowerCase().includes(q) : false)
       );
     });
-  }, [moduleEntries, statusFilter, localSearch, globalSearch, isVehicles, isStoreInspection]);
+  }, [
+    moduleEntries,
+    statusFilter,
+    localSearch,
+    globalSearch,
+    isVehicles,
+    isStoreInspection,
+    isFireExtinguisher,
+    fireLocalVersion,
+  ]);
 
   // Module KPI summaries
   const kpis = useMemo(() => {
@@ -846,6 +1133,26 @@ export function PortalModuleView({
     return { accepted, rejected, upcomingOrDue, totalPhotos };
   }, [isStoreInspection, moduleEntries]);
 
+  const fireStats = useMemo(() => {
+    if (!isFireExtinguisher) {
+      return { accepted: 0, rejected: 0, powder: 0, co2: 0, foam: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let powder = 0;
+    let co2 = 0;
+    let foam = 0;
+    for (const e of moduleEntries) {
+      if (e.status === 'Fail') rejected += 1;
+      else accepted += 1;
+      const fd = extractFireExtinguisherData(e);
+      if (fd.extinguisherType.includes('CO2')) co2 += 1;
+      else if (fd.extinguisherType === 'فوم') foam += 1;
+      else powder += 1;
+    }
+    return { accepted, rejected, powder, co2, foam };
+  }, [isFireExtinguisher, moduleEntries, fireLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -911,11 +1218,22 @@ export function PortalModuleView({
     setIsDraggingStoreChk(false);
     setStoreWhWarning(null);
     setStoreChkWarning(null);
+    setIsDraggingFireExt(false);
+    setIsDraggingFireChk(false);
+    setFireExtWarning(null);
+    setFireChkWarning(null);
     setStoreData({
       storekeeperName: '',
       nextInspectionDate: '',
       warehouseImages: [],
       checklistImages: [],
+    });
+    setFireData({
+      extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
+      size: FIRE_EXTINGUISHER_SIZES[1],
+      extinguisherImages: [],
+      checklistImages: [],
+      timeline: [],
     });
     setVehicleData({
       driverName: '',
@@ -933,13 +1251,15 @@ export function PortalModuleView({
     setForm({
       module: moduleId,
       title: '',
-      reference: refCode,
+      reference: isFireExtinguisher
+        ? `#FE-${String(101 + moduleEntries.length).padStart(3, '0')}`
+        : refCode,
       location: '',
       contractor: '',
       owner: '',
       workerCode: '',
       workerName: '',
-      status: isStoreInspection ? 'Pass' : meta.defaultStatus,
+      status: isStoreInspection || isFireExtinguisher ? 'Pass' : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
@@ -947,9 +1267,9 @@ export function PortalModuleView({
       dueDate: moduleId === 'ncr' ? addDaysIso(getTodayIso(), 7) : '',
       closeDate: '',
       closedByCompany: '',
-      colorCode: isInspection && !isStoreInspection ? 'Green' : '',
+      colorCode: isInspection && !isStoreInspection && !isFireExtinguisher ? 'Green' : '',
       itemCode:
-        isInspection && !isStoreInspection
+        isInspection && !isStoreInspection && !isFireExtinguisher
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -975,7 +1295,9 @@ export function PortalModuleView({
               ? EMP_VIOLATION_ACTIONS[0]
               : moduleId === 'first_aid'
                 ? FIRST_AID_ACTIONS[0]
-                : '',
+                : isFireExtinguisher
+                  ? FIRE_EXTINGUISHER_TYPES[0]
+                  : '',
       extraJson: '',
     });
     setError(null);
@@ -996,6 +1318,10 @@ export function PortalModuleView({
     setIsDraggingStoreChk(false);
     setStoreWhWarning(null);
     setStoreChkWarning(null);
+    setIsDraggingFireExt(false);
+    setIsDraggingFireChk(false);
+    setFireExtWarning(null);
+    setFireChkWarning(null);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -1003,6 +1329,10 @@ export function PortalModuleView({
     const extractedS = isStoreInspection ? extractStoreInspectionData(entry) : null;
     if (extractedS) {
       setStoreData(extractedS);
+    }
+    const extractedF = isFireExtinguisher ? extractFireExtinguisherData(entry) : null;
+    if (extractedF) {
+      setFireData(extractedF);
     }
     setForm({
       module: moduleId,
@@ -1013,7 +1343,7 @@ export function PortalModuleView({
       owner: entry.owner || '',
       workerCode: entry.workerCode || '',
       workerName: entry.workerName || '',
-      status: isStoreInspection ? (entry.status === 'Fail' ? 'Fail' : 'Pass') : entry.status,
+      status: isStoreInspection || isFireExtinguisher ? (entry.status === 'Fail' ? 'Fail' : 'Pass') : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date: entry.date,
@@ -1021,23 +1351,23 @@ export function PortalModuleView({
       dueDate: entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
-      colorCode: isStoreInspection ? '' : entry.colorCode || '',
+      colorCode: isStoreInspection || isFireExtinguisher ? '' : entry.colorCode || '',
       itemCode: entry.itemCode || '',
-      serial: isStoreInspection ? '' : entry.serial || '',
+      serial: isStoreInspection || isFireExtinguisher ? '' : entry.serial || '',
       calExpiry: extractedS?.nextInspectionDate || entry.calExpiry || '',
-      operator: isStoreInspection ? '' : entry.operator || extractedV?.driverName || '',
+      operator: isStoreInspection || isFireExtinguisher ? '' : entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
       correctiveAction: entry.correctiveAction || '',
       preventiveAction: entry.preventiveAction || '',
       bodyPart: entry.bodyPart || '',
       injuryNature: entry.injuryNature || '',
-      classification: entry.classification || '',
+      classification: extractedF?.size || entry.classification || '',
       warningNo: entry.warningNo || 'إنذار #1',
       amount: entry.amount || 0,
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
-      subType: entry.subType || extractedV?.vehicleType || '',
+      subType: extractedF?.extinguisherType || entry.subType || extractedV?.vehicleType || '',
       extraJson: entry.extraJson || '',
     });
     setError(null);
@@ -1063,7 +1393,10 @@ export function PortalModuleView({
       ...p,
       status: nextStatus,
       // Auto-lock Red color code when rejected/fail in inspection modules
-      colorCode: isInspection && !isStoreInspection && nextStatus === 'Fail' ? 'Red' : p.colorCode,
+      colorCode:
+        isInspection && !isStoreInspection && !isFireExtinguisher && nextStatus === 'Fail'
+          ? 'Red'
+          : p.colorCode,
       closeDate: nextStatus === 'Closed' && !p.closeDate ? getTodayIso() : p.closeDate,
     }));
   };
@@ -1090,10 +1423,12 @@ export function PortalModuleView({
     const resolvedTitle =
       isStoreInspection
         ? `تفتيش مخزن — ${storeData.storekeeperName.trim() || form.reference || 'سجل'}`
-        : form.title.trim() ||
-          (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-            ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-            : '');
+        : isFireExtinguisher
+          ? `طفاية حريق ${fireData.extinguisherType} (${fireData.size}) — ${form.reference.trim() || 'FE'}`
+          : form.title.trim() ||
+            (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+              ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+              : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
@@ -1111,6 +1446,25 @@ export function PortalModuleView({
       }
       if (storeData.warehouseImages.length > 4 || storeData.checklistImages.length > 4) {
         setError('الحد الأقصى 4 صور في كل من صور المخزن وصور قائمة الفحص.');
+        return;
+      }
+    }
+
+    if (isFireExtinguisher) {
+      if (!fireData.extinguisherType.trim()) {
+        setError('يرجى اختيار نوع الطفاية.');
+        return;
+      }
+      if (!fireData.size.trim()) {
+        setError('يرجى اختيار حجم الطفاية.');
+        return;
+      }
+      if (fireData.extinguisherImages.length > 2) {
+        setError('الحد الأقصى لصور الطفاية صورتان (2 / 2) فقط.');
+        return;
+      }
+      if (fireData.checklistImages.length > 4) {
+        setError('الحد الأقصى لصور قائمة الفحص 4 صور (4 / 4) فقط.');
         return;
       }
     }
@@ -1153,7 +1507,9 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : form.quantity;
+          : isFireExtinguisher
+            ? 1
+            : form.quantity;
 
     const computedHours =
       moduleId === 'weekly'
@@ -1161,21 +1517,56 @@ export function PortalModuleView({
         : form.hours;
 
     const lockedColor: SafetyColorCode =
-      isInspection && !isStoreInspection && form.status === 'Fail' ? 'Red' : form.colorCode || '';
+      isInspection && !isStoreInspection && !isFireExtinguisher && form.status === 'Fail'
+        ? 'Red'
+        : form.colorCode || '';
+
+    const finalStatus: PortalEntryStatus =
+      isStoreInspection || isFireExtinguisher
+        ? form.status === 'Fail'
+          ? 'Fail'
+          : 'Pass'
+        : form.status;
+
+    const normalizedFireTimeline: FireTimelineEvent[] = isFireExtinguisher
+      ? fireData.timeline.length > 0
+        ? fireData.timeline
+        : [
+            {
+              id: `fe-entry-${Date.now()}`,
+              date: form.date || getTodayIso(),
+              type: 'entry',
+              title: 'تاريخ دخول الطفاية للموقع',
+              status: finalStatus === 'Fail' ? 'Fail' : 'Pass',
+              notes: `${fireData.extinguisherType} · ${fireData.size}`,
+            },
+            {
+              id: `fe-check-${Date.now() + 1}`,
+              date: form.date || getTodayIso(),
+              type: 'inspection',
+              title: 'الفحص الدوري المسجّل',
+              status: finalStatus === 'Fail' ? 'Fail' : 'Pass',
+              notes:
+                finalStatus === 'Fail'
+                  ? 'الحالة: مرفوض — تحتاج صيانة أو إعادة تعبئة'
+                  : 'الحالة: مقبول — جاهزة للاستخدام',
+            },
+          ]
+      : [];
+
+    const firePayloadData: FireExtinguisherExtraData = {
+      ...fireData,
+      timeline: normalizedFireTimeline,
+    };
 
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
     const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
+    const fireExtraJsonStr = isFireExtinguisher ? buildSafeFireExtraJson(firePayloadData) : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
         ? storeData.nextInspectionDate.trim()
         : form.calExpiry;
-
-    const finalStatus: PortalEntryStatus = isStoreInspection
-      ? form.status === 'Fail'
-        ? 'Fail'
-        : 'Pass'
-      : form.status;
 
     try {
       if (isVehicles) {
@@ -1190,31 +1581,49 @@ export function PortalModuleView({
           storeData,
         );
       }
+      if (isFireExtinguisher) {
+        writeLocalFireMedia(
+          [editing?.id || '', form.reference || '', form.itemCode || ''],
+          firePayloadData,
+        );
+        setFireLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
           status: finalStatus,
-          severity: isStoreInspection ? 'Medium' : form.severity,
-          serial: isStoreInspection ? '' : form.serial,
+          severity: isStoreInspection || isFireExtinguisher ? 'Medium' : form.severity,
+          serial: isStoreInspection || isFireExtinguisher ? '' : form.serial,
+          workerCode: isFireExtinguisher ? '' : form.workerCode,
+          workerName: isFireExtinguisher ? '' : form.workerName,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
               ? storeData.storekeeperName.trim()
-              : form.operator,
-          subType: isVehicles ? vehicleData.vehicleType.trim() : form.subType,
-          calExpiry: vehicleEarliestExpiry,
+              : isFireExtinguisher
+                ? ''
+                : form.operator,
+          subType: isVehicles
+            ? vehicleData.vehicleType.trim()
+            : isFireExtinguisher
+              ? fireData.extinguisherType
+              : form.subType,
+          classification: isFireExtinguisher ? fireData.size : form.classification,
+          calExpiry: isFireExtinguisher ? '' : vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
-          colorCode: isStoreInspection ? '' : lockedColor,
+          colorCode: isStoreInspection || isFireExtinguisher ? '' : lockedColor,
           extraJson: isVehicles
             ? vehicleExtraJsonStr
             : isStoreInspection
               ? storeExtraJsonStr
-              : Object.keys(extraObj).length > 0
-                ? JSON.stringify(extraObj)
-                : form.extraJson || '',
+              : isFireExtinguisher
+                ? fireExtraJsonStr
+                : Object.keys(extraObj).length > 0
+                  ? JSON.stringify(extraObj)
+                  : form.extraJson || '',
         },
         editing?.id,
       );
@@ -1229,6 +1638,13 @@ export function PortalModuleView({
           [savedId, form.reference || '', form.itemCode || ''],
           storeData,
         );
+      }
+      if (isFireExtinguisher && savedId) {
+        writeLocalFireMedia(
+          [savedId, form.reference || '', form.itemCode || ''],
+          firePayloadData,
+        );
+        setFireLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -1309,6 +1725,219 @@ export function PortalModuleView({
       title: `تفتيش المخزن — ${sData.storekeeperName || entry.reference || ''}`,
       refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
     });
+  };
+
+  const handleFireFiles = async (
+    target: 'extinguisherImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const maxAllowed = target === 'extinguisherImages' ? 2 : 4;
+    const currentLen = fireData[target].length;
+    const setWarn = target === 'extinguisherImages' ? setFireExtWarning : setFireChkWarning;
+    const remainingSlots = Math.max(0, maxAllowed - currentLen);
+    if (remainingSlots === 0) {
+      setWarn(
+        target === 'extinguisherImages'
+          ? 'الحد الأقصى صورتان للطفاية (2 / 2) — احذف صورة أولاً لإضافة صورة أخرى.'
+          : 'الحد الأقصى 4 صور لقائمة الفحص (4 / 4) — احذف صورة أولاً لإضافة صورة أخرى.',
+      );
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      setWarn(`تمت إضافة ${accepted.length} صور فقط لأن الحد الأقصى لهذا القسم ${maxAllowed} صور.`);
+    } else {
+      setWarn(null);
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setFireData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, maxAllowed),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'extinguisherImages' && fireExtInputRef.current) {
+        fireExtInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && fireChecklistInputRef.current) {
+        fireChecklistInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openFireLightbox = (
+    entry: PortalEntry,
+    fData: FireExtinguisherExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    fData.extinguisherImages.forEach((src, i) => {
+      items.push({ src, label: `صورة الطفاية (${i + 1} / ${fData.extinguisherImages.length})` });
+    });
+    fData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${fData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `طفاية حريق — ${fData.extinguisherType} (${fData.size})`,
+      refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleOpenFireProfile = (entry: PortalEntry) => {
+    setTimelineMsg(null);
+    setNewTimelineType('inspection');
+    setNewTimelineDate(getTodayIso());
+    setNewTimelineStatus(entry.status === 'Fail' ? 'Fail' : 'Pass');
+    setNewTimelineTitle('');
+    setNewTimelineBy('');
+    setNewTimelineNotes('');
+    setViewingFireEntry(entry);
+  };
+
+  const handleAddFireTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractFireExtinguisherData(targetEntry);
+    const resolvedTitle =
+      newTimelineTitle.trim() || `${FIRE_TIMELINE_LABELS[newTimelineType]} للطفاية`;
+    const newEv: FireTimelineEvent = {
+      id: `fe-ev-${Date.now()}`,
+      date: newTimelineDate || getTodayIso(),
+      type: newTimelineType,
+      title: resolvedTitle,
+      status: newTimelineStatus,
+      performedBy: newTimelineBy.trim() || undefined,
+      notes: newTimelineNotes.trim() || undefined,
+    };
+
+    const updatedData: FireExtinguisherExtraData = {
+      ...currentData,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingTimeline(true);
+    setTimelineMsg(null);
+
+    const keys = [targetEntry.id, targetEntry.reference || '', targetEntry.itemCode || ''];
+    writeLocalFireMedia(keys, updatedData);
+    setFireLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafeFireExtraJson(updatedData);
+    const updatedStatus: PortalEntryStatus = newTimelineStatus;
+    const updatedEntryView: PortalEntry = {
+      ...targetEntry,
+      status: updatedStatus,
+      extraJson: nextExtraJson,
+    };
+    setViewingFireEntry(updatedEntryView);
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'fire_extinguishers',
+            title: targetEntry.title,
+            reference: targetEntry.reference || '',
+            location: targetEntry.location || '',
+            contractor: targetEntry.contractor || '',
+            owner: targetEntry.owner || '',
+            workerCode: '',
+            workerName: '',
+            status: updatedStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: targetEntry.date || getTodayIso(),
+            notes: targetEntry.notes || '',
+            dueDate: targetEntry.dueDate || '',
+            closeDate: targetEntry.closeDate || '',
+            closedByCompany: targetEntry.closedByCompany || '',
+            colorCode: '',
+            itemCode: targetEntry.itemCode || '',
+            serial: '',
+            calExpiry: '',
+            operator: '',
+            subType: updatedData.extinguisherType,
+            classification: updatedData.size,
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني بنجاح.');
+    } catch {
+      setTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewTimelineTitle('');
+      setNewTimelineBy('');
+      setNewTimelineNotes('');
+      setSavingTimeline(false);
+    }
+  };
+
+  const handleDownloadFireQrPng = (entry: PortalEntry, fData: FireExtinguisherExtraData) => {
+    const svgEl = fireQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(entry.reference || entry.itemCode || '#FE', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(`${fData.extinguisherType} · ${fData.size}`, 240, 510);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO FIRE EXTINGUISHER QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (entry.reference || entry.itemCode || 'fire-extinguisher').replace(/[^a-zA-Z0-9-_]/g, '_');
+      a.download = `rmed-fire-qr-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
   };
 
   const handleVehicleSinglePhoto = async (
@@ -1566,6 +2195,7 @@ export function PortalModuleView({
           >
             {isVehicles && <Car className="w-6 h-6 text-[#f97316]" />}
             {isStoreInspection && <Warehouse className="w-6 h-6 text-[#f97316]" />}
+            {isFireExtinguisher && <Flame className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -1574,7 +2204,9 @@ export function PortalModuleView({
               ? 'NEWKAIRO • فحص المركبات والسائقين ورخص القيادة والمركبة وربط محاضرات التوعية وبطاقات QR'
               : isStoreInspection
                 ? 'NEWKAIRO • تفتيش المخازن: أمين المخزن، حالة التفتيش (مقبول / مرفوض)، تاريخ الفحص القادم، وتوثيق الصور'
-                : meta.description}
+                : isFireExtinguisher
+                  ? 'NEWKAIRO • سجل وفحص طفايات الحريق: النوع، الحجم، الحالة (مقبول / مرفوض)، الصور، والمخطط الزمني وQR لكل طفاية'
+                  : meta.description}
           </p>
         </div>
 
@@ -1614,7 +2246,9 @@ export function PortalModuleView({
               ? 'تسجيل فحص مركبة جديدة'
               : isStoreInspection
                 ? 'تسجيل تفتيش مخزن جديد'
-                : 'إضافة سجل جديد'}
+                : isFireExtinguisher
+                  ? 'تسجيل طفاية حريق جديدة'
+                  : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -1635,7 +2269,9 @@ export function PortalModuleView({
                 ? 'إجمالي المركبات المفحوصة'
                 : isStoreInspection
                   ? 'إجمالي فحوصات المخازن'
-                  : 'إجمالي السجلات'}
+                  : isFireExtinguisher
+                    ? 'إجمالي طفايات الحريق'
+                    : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -1720,6 +2356,29 @@ export function PortalModuleView({
               <div className="text-xs font-semibold text-amber-200">موعد الفحص القادم ≤ 30 يوم</div>
               <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
                 {storeStats.upcomingOrDue}
+              </div>
+            </div>
+          </>
+        ) : isFireExtinguisher ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {fireStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {fireStats.rejected}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">التوزيع حسب النوع</div>
+              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                <span className="text-amber-300">بودرة: {fireStats.powder}</span>
+                <span className="text-sky-300">CO2: {fireStats.co2}</span>
+                <span className="text-emerald-300">فوم: {fireStats.foam}</span>
               </div>
             </div>
           </>
@@ -1914,7 +2573,9 @@ export function PortalModuleView({
                   ? 'بحث بالكود، اسم السائق، نوع المركبة، المقاول، الموقع...'
                   : isStoreInspection
                     ? 'بحث بالكود، اسم أمين المخزن، تاريخ الفحص القادم...'
-                    : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                    : isFireExtinguisher
+                      ? 'بحث بكود الطفاية، النوع (بودرة / CO2 / فوم)، الحجم...'
+                      : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -1935,7 +2596,7 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isStoreInspection ? (
+              {isStoreInspection || isFireExtinguisher ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
@@ -1968,6 +2629,143 @@ export function PortalModuleView({
         ) : filtered.length === 0 ? (
           <div className={`p-10 text-center text-sm ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             لا توجد نتائج مطابقة للبحث.
+          </div>
+        ) : isFireExtinguisher ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">نوع الطفاية</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحجم</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الطفاية</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const fd = extractFireExtinguisherData(item);
+                  const displayCode = item.reference || item.itemCode || `#FE-${item.id.slice(-4).toUpperCase()}`;
+                  const isRejected = item.status === 'Fail';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {displayCode}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5" dir="ltr">
+                          {item.date || '—'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-xs font-bold text-white">
+                          <Flame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                          <span>{fd.extinguisherType}</span>
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-950/50 border border-white/15 text-xs font-bold font-mono text-slate-100">
+                          {fd.size}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {fd.extinguisherImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {fd.extinguisherImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`${item.id}-fe-ext-${idx}`}
+                                type="button"
+                                onClick={() => openFireLightbox(item, fd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة الطفاية ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`طفاية ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {fd.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {fd.checklistImages.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-fe-chk-${idx}`}
+                                type="button"
+                                onClick={() => openFireLightbox(item, fd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenFireProfile(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض ملف الطفاية والمخطط الزمني"
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            عرض الملف والخط الزمني
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : isStoreInspection ? (
           <div className="overflow-x-auto">
@@ -3089,6 +3887,368 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
+      {viewingFireEntry && (() => {
+        const fd = extractFireExtinguisherData(viewingFireEntry);
+        const displayCode =
+          viewingFireEntry.reference ||
+          viewingFireEntry.itemCode ||
+          `#FE-${viewingFireEntry.id.slice(-4).toUpperCase()}`;
+        const isRejected = viewingFireEntry.status === 'Fail';
+        const qrPayload = `${window.location.origin}/?fire=${encodeURIComponent(displayCode)}&type=${encodeURIComponent(fd.extinguisherType)}&size=${encodeURIComponent(fd.size)}&status=${isRejected ? 'Fail' : 'Pass'}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingFireEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Header Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Flame className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف طفاية الحريق والمخطط الزمني
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {displayCode} · {fd.extinguisherType} · {fd.size}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadFireQrPng(viewingFireEntry, fd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingFireEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary + QR Card Strip */}
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
+                  <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود الطفاية</div>
+                      <div className="text-lg font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {displayCode}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono mt-1" dir="ltr">
+                        دخول: {viewingFireEntry.date || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">النوع والحجم</div>
+                      <div className="text-sm font-extrabold text-white mt-1">
+                        {fd.extinguisherType}
+                      </div>
+                      <div className="text-xs font-bold font-mono text-sky-300 mt-1">
+                        {fd.size}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة الحالية</div>
+                      <div className="mt-2">
+                        {isRejected ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Box */}
+                  <div
+                    ref={fireQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={88}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {displayCode}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Photos Section */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">صور الطفاية</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {fd.extinguisherImages.length} / 2
+                      </span>
+                    </div>
+                    {fd.extinguisherImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة للطفاية</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {fd.extinguisherImages.map((src, idx) => (
+                          <button
+                            key={`fe-prof-ext-${idx}`}
+                            type="button"
+                            onClick={() => openFireLightbox(viewingFireEntry, fd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة الطفاية ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {fd.checklistImages.length} / 4
+                      </span>
+                    </div>
+                    {fd.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {fd.checklistImages.map((src, idx) => (
+                          <button
+                            key={`fe-prof-chk-${idx}`}
+                            type="button"
+                            onClick={() => openFireLightbox(viewingFireEntry, fd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        المخطط الزمني لتاريخ حياة الطفاية (Timeline)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {fd.timeline.length} أحداث
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {fd.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-400 border-sky-200'
+                          : ev.status === 'Fail'
+                            ? 'bg-rose-500 border-rose-200'
+                            : ev.type === 'maintenance' || ev.type === 'refill' || ev.type === 'repair'
+                              ? 'bg-amber-400 border-amber-200'
+                              : 'bg-emerald-400 border-emerald-200';
+                      const labelBadgeCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          : ev.type === 'maintenance' || ev.type === 'refill' || ev.type === 'repair'
+                            ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                            : 'bg-white/10 border-white/20 text-slate-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {FIRE_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Fail'
+                                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                        : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                    }`}
+                                  >
+                                    {ev.status === 'Fail' ? 'مرفوض' : 'مقبول'}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.notes || ev.performedBy) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.performedBy && <span>المسؤول: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add New Maintenance / Refill / Repair / Inspection Event Form */}
+                <form
+                  onSubmit={(ev) => void handleAddFireTimelineEvent(ev, viewingFireEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <Wrench className="w-4 h-4" />
+                    <span>إضافة حدث صيانة / إعادة تعبئة / إصلاح / فحص جديد في المخطط الزمني</span>
+                  </div>
+
+                  {timelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {timelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الحدث</label>
+                      <select
+                        value={newTimelineType}
+                        onChange={(e) => setNewTimelineType(e.target.value as FireTimelineEventType)}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="inspection" className="bg-slate-900">فحص دوري</option>
+                        <option value="maintenance" className="bg-slate-900">صيانة</option>
+                        <option value="refill" className="bg-slate-900">إعادة تعبئة</option>
+                        <option value="repair" className="bg-slate-900">إصلاح</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newTimelineDate}
+                        onChange={(e) => setNewTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نتيجة / حالة الطفاية</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNewTimelineStatus('Pass')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newTimelineStatus === 'Pass'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewTimelineStatus('Fail')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newTimelineStatus === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={newTimelineTitle}
+                      onChange={(e) => setNewTimelineTitle(e.target.value)}
+                      placeholder="وصف مختصر (مثال: إعادة تعبئة بودرة 6 كجم وضبط الضغط)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newTimelineBy}
+                      onChange={(e) => setNewTimelineBy(e.target.value)}
+                      placeholder="اسم الفاحص / الفني (اختياري)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newTimelineNotes}
+                      onChange={(e) => setNewTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات إضافية..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingTimeline ? 'جاري الإضافة...' : 'إضافة للمخطط الزمني'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Add / Edit Modal */}
       {modalOpen && (
         <div className="no-print fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setModalOpen(false)}>
@@ -3120,7 +4280,7 @@ export function PortalModuleView({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-              {!isStoreInspection && (
+              {!isStoreInspection && !isFireExtinguisher && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -3137,6 +4297,328 @@ export function PortalModuleView({
                         : 'border border-slate-300 focus:ring-[#0f223d]'
                     }`}
                   />
+                </div>
+              )}
+
+              {/* Dedicated Approved Fire Extinguishers Boxes ONLY (fire_extinguishers) */}
+              {isFireExtinguisher && (
+                <div className="space-y-4">
+                  {/* Code + Entry/Inspection Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">كود الطفاية *</label>
+                      <input
+                        type="text"
+                        required
+                        dir="ltr"
+                        value={form.reference}
+                        onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
+                        placeholder="#FE-104"
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">تاريخ دخول الموقع / الفحص *</label>
+                      <input
+                        type="date"
+                        required
+                        value={form.date}
+                        onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Extinguisher Type (independent box, multi-choice) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      نوع الطفاية (extinguisherType) *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {FIRE_EXTINGUISHER_TYPES.map((t) => {
+                        const active = fireData.extinguisherType === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => {
+                              setFireData((f) => ({ ...f, extinguisherType: t }));
+                              setForm((p) => ({ ...p, subType: t }));
+                            }}
+                            className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Size (independent box, multi-choice) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الحجم (size) *
+                    </label>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                      {FIRE_EXTINGUISHER_SIZES.map((sz) => {
+                        const active = fireData.size === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => {
+                              setFireData((f) => ({ ...f, size: sz }));
+                              setForm((p) => ({ ...p, classification: sz }));
+                            }}
+                            className={`py-2 px-2 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-sky-500/30 border-sky-400 text-sky-100 shadow-md'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {sz}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Status (independent box, strictly 2 options ONLY: مقبول / مرفوض) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الحالة (اختيار من اثنين فقط) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Pass')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status !== 'Fail'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Fail')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Extinguisher Images Uploader Box (max 2 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صور الطفاية (بحد أقصى صورتان)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          fireData.extinguisherImages.length >= 2
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-emerald-500/20 border border-emerald-400/45 text-emerald-200'
+                        }`}
+                      >
+                        {fireData.extinguisherImages.length} / 2 صور
+                      </span>
+                    </div>
+
+                    {fireExtWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {fireExtWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFireExt(true);
+                      }}
+                      onDragLeave={() => setIsDraggingFireExt(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFireExt(false);
+                        void handleFireFiles('extinguisherImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => fireExtInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingFireExt
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={fireExtInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleFireFiles('extinguisherImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور الطفاية (حتى صورتين) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {fireData.extinguisherImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {fireData.extinguisherImages.map((src, idx) => (
+                          <div
+                            key={`fe-ext-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  fireData.extinguisherImages,
+                                  fireData.extinguisherImages.map(
+                                    (_, i) => `صورة الطفاية (${i + 1} / ${fireData.extinguisherImages.length})`,
+                                  ),
+                                  idx,
+                                  fireData.extinguisherType,
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة الطفاية ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFireExtWarning(null);
+                                setFireData((f) => ({
+                                  ...f,
+                                  extinguisherImages: f.extinguisherImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Checklist Images Uploader Box (max 4 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-300">
+                        صور قائمة الفحص الورقية (بحد أقصى 4 صور)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          fireData.checklistImages.length >= 4
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-sky-500/20 border border-sky-400/45 text-sky-200'
+                        }`}
+                      >
+                        {fireData.checklistImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    {fireChkWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {fireChkWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFireChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingFireChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFireChk(false);
+                        void handleFireFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => fireChecklistInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingFireChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={fireChecklistInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleFireFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص (حتى 4 صور) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {fireData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {fireData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`fe-chk-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  fireData.checklistImages,
+                                  fireData.checklistImages.map(
+                                    (_, i) => `صورة قائمة الفحص (${i + 1} / ${fireData.checklistImages.length})`,
+                                  ),
+                                  idx,
+                                  fireData.extinguisherType,
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFireChkWarning(null);
+                                setFireData((f) => ({
+                                  ...f,
+                                  checklistImages: f.checklistImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -3784,7 +5266,7 @@ export function PortalModuleView({
               })()}
 
               {/* Worker selector linking to QR */}
-              {!isStoreInspection && (
+              {!isStoreInspection && !isFireExtinguisher && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -3812,8 +5294,8 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection where obsolete fields were removed) */}
-              {!isStoreInspection && (
+              {/* Core Fields (hidden for store_inspection and fire_extinguishers where obsolete fields were removed) */}
+              {!isStoreInspection && !isFireExtinguisher && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -4320,7 +5802,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {isInspection && !isVehicles && !isStoreInspection && (
+              {isInspection && !isVehicles && !isStoreInspection && !isFireExtinguisher && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -4421,7 +5903,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {!isStoreInspection && (
+              {!isStoreInspection && !isFireExtinguisher && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
