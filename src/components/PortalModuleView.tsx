@@ -26,6 +26,7 @@ import {
   Warehouse,
   Wrench,
   X,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -482,14 +483,26 @@ const FIRE_EXTINGUISHER_SIZES = [
   '45 لتر',
 ] as const;
 
+const FIRE_MAINTENANCE_TYPES = [
+  'إعادة تعبئة',
+  'تغيير خرطوم',
+  'تغيير صمام أو محبس',
+  'ضبط ضغط',
+  'تغيير ساعة ضغط',
+  'صيانة شاملة',
+  'أخرى',
+] as const;
+
 type FireTimelineEventType = 'entry' | 'inspection' | 'maintenance' | 'refill' | 'repair';
+type FireEntryStatus = 'Pass' | 'Fail' | 'InProgress';
 
 interface FireTimelineEvent {
   id: string;
   date: string;
   type: FireTimelineEventType;
   title: string;
-  status?: 'Pass' | 'Fail';
+  status?: FireEntryStatus;
+  maintenanceType?: string;
   notes?: string;
   performedBy?: string;
 }
@@ -497,6 +510,10 @@ interface FireTimelineEvent {
 interface FireExtinguisherExtraData {
   extinguisherType: string;
   size: string;
+  location: string;
+  company: string;
+  maintenanceType: string;
+  fireStatus?: FireEntryStatus;
   extinguisherImages: string[];
   checklistImages: string[];
   timeline: FireTimelineEvent[];
@@ -511,6 +528,22 @@ const FIRE_TIMELINE_LABELS: Record<FireTimelineEventType, string> = {
 };
 
 const LOCAL_FIRE_MEDIA_KEY = 'rmed_fire_extinguishers_media_v1';
+
+function normalizeFireStatus(raw?: unknown): FireEntryStatus {
+  const s = String(raw || '').trim().toLowerCase();
+  if (
+    s === 'inprogress' ||
+    s === 'maintenance' ||
+    s.includes('صيانة') ||
+    s.includes('maint')
+  ) {
+    return 'InProgress';
+  }
+  if (s === 'fail' || s === 'invalid' || s === 'rejected' || s.includes('مرفوض')) {
+    return 'Fail';
+  }
+  return 'Pass';
+}
 
 function normalizeFireType(raw?: unknown): string {
   const s = String(raw || '').trim().toLowerCase();
@@ -559,6 +592,10 @@ function writeLocalFireMedia(keys: string[], data: FireExtinguisherExtraData): v
     const compact: Partial<FireExtinguisherExtraData> = {
       extinguisherType: data.extinguisherType,
       size: data.size,
+      location: data.location,
+      company: data.company,
+      maintenanceType: data.maintenanceType,
+      fireStatus: data.fireStatus,
       extinguisherImages: data.extinguisherImages.slice(0, 2),
       checklistImages: data.checklistImages.slice(0, 4),
       timeline: data.timeline.slice(-30),
@@ -613,6 +650,31 @@ function extractFireExtinguisherData(entry: PortalEntry): FireExtinguisherExtraD
       entry.classification ||
       entry.title,
   );
+  const location = String(
+    local.location ||
+      parsed.location ||
+      entry.location ||
+      dyn.siteLocation ||
+      dyn.area ||
+      '',
+  ).trim();
+  const company = String(
+    local.company ||
+      parsed.company ||
+      entry.contractor ||
+      dyn.company ||
+      dyn.companyName ||
+      '',
+  ).trim();
+  const maintenanceType = String(
+    local.maintenanceType ||
+      parsed.maintenanceType ||
+      dyn.maintenanceType ||
+      '',
+  ).trim();
+  const fireStatus = normalizeFireStatus(
+    local.fireStatus || parsed.fireStatus || entry.status,
+  );
 
   const extinguisherImages = collect(
     [
@@ -642,7 +704,6 @@ function extractFireExtinguisherData(entry: PortalEntry): FireExtinguisherExtraD
       ? (parsed.timeline as FireTimelineEvent[])
       : [];
 
-  const normStatus: 'Pass' | 'Fail' = entry.status === 'Fail' ? 'Fail' : 'Pass';
   const baseDate = entry.date || getTodayIso();
 
   const timeline: FireTimelineEvent[] =
@@ -655,7 +716,8 @@ function extractFireExtinguisherData(entry: PortalEntry): FireExtinguisherExtraD
               ? ev.type
               : 'inspection') as FireTimelineEventType,
             title: String(ev.title || FIRE_TIMELINE_LABELS.inspection),
-            status: ev.status === 'Fail' ? ('Fail' as const) : ev.status === 'Pass' ? ('Pass' as const) : undefined,
+            status: ev.status ? normalizeFireStatus(ev.status) : undefined,
+            maintenanceType: ev.maintenanceType ? String(ev.maintenanceType) : undefined,
             notes: ev.notes ? String(ev.notes) : undefined,
             performedBy: ev.performedBy ? String(ev.performedBy) : undefined,
           }))
@@ -666,25 +728,51 @@ function extractFireExtinguisherData(entry: PortalEntry): FireExtinguisherExtraD
             date: baseDate,
             type: 'entry',
             title: 'تاريخ دخول الطفاية للموقع',
-            status: normStatus,
-            notes: `${extinguisherType} · ${size}`,
+            status: fireStatus,
+            notes: [
+              `${extinguisherType} · ${size}`,
+              location ? `المكان: ${location}` : '',
+              company ? `الشركة: ${company}` : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
           },
-          {
-            id: `seed-check-${entry.id}`,
-            date: baseDate,
-            type: 'inspection',
-            title: 'آخر فحص مسجّل للطفاية',
-            status: normStatus,
-            notes:
-              normStatus === 'Fail'
-                ? 'نتيجة الفحص: مرفوض — تحتاج صيانة أو إعادة تعبئة'
-                : 'نتيجة الفحص: مقبول — جاهزة للاستخدام',
-          },
+          ...(fireStatus === 'InProgress'
+            ? [
+                {
+                  id: `seed-maint-${entry.id}`,
+                  date: baseDate,
+                  type: 'maintenance' as const,
+                  title: maintenanceType ? `صيانة: ${maintenanceType}` : 'إحالة الطفاية للصيانة',
+                  status: 'InProgress' as const,
+                  maintenanceType: maintenanceType || undefined,
+                  notes: maintenanceType
+                    ? `الحالة: صيانة (${maintenanceType})`
+                    : 'الحالة: الطفاية قيد الصيانة',
+                },
+              ]
+            : [
+                {
+                  id: `seed-check-${entry.id}`,
+                  date: baseDate,
+                  type: 'inspection' as const,
+                  title: 'آخر فحص مسجّل للطفاية',
+                  status: fireStatus,
+                  notes:
+                    fireStatus === 'Fail'
+                      ? 'نتيجة الفحص: مرفوض — تحتاج صيانة أو إعادة تعبئة'
+                      : 'نتيجة الفحص: مقبول — جاهزة للاستخدام',
+                },
+              ]),
         ];
 
   return {
     extinguisherType,
     size,
+    location,
+    company,
+    maintenanceType,
+    fireStatus,
     extinguisherImages,
     checklistImages,
     timeline,
@@ -695,6 +783,10 @@ function buildSafeFireExtraJson(data: FireExtinguisherExtraData): string {
   const base: Record<string, unknown> = {
     extinguisherType: data.extinguisherType,
     size: data.size,
+    location: data.location,
+    company: data.company,
+    maintenanceType: data.maintenanceType,
+    fireStatus: data.fireStatus || 'Pass',
     timeline: data.timeline.slice(-20),
   };
   const tryAttach = (key: string, val: unknown) => {
@@ -708,6 +800,141 @@ function buildSafeFireExtraJson(data: FireExtinguisherExtraData): string {
   }
   if (data.checklistImages.length > 0) {
     tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  }
+  return JSON.stringify(base);
+}
+
+const ELECTRIC_PANEL_TYPES = ['رئيسية', 'فرعية'] as const;
+type ElectricPanelType = (typeof ELECTRIC_PANEL_TYPES)[number];
+
+interface ElectricPanelExtraData {
+  panelType: ElectricPanelType;
+  panelImages: string[];
+  checklistImages: string[];
+}
+
+const LOCAL_ELECTRIC_MEDIA_KEY = 'rmed_electric_panels_media_v1';
+
+function normalizePanelType(raw?: unknown): ElectricPanelType {
+  const s = String(raw || '').trim().toLowerCase();
+  if (
+    s.includes('فرع') ||
+    s.includes('sub') ||
+    /\bdb\b/.test(s) ||
+    s.includes('secondary')
+  ) {
+    return 'فرعية';
+  }
+  return 'رئيسية';
+}
+
+function readLocalElectricMediaMap(): Record<string, Partial<ElectricPanelExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ELECTRIC_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<ElectricPanelExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalElectricMedia(keys: string[]): Partial<ElectricPanelExtraData> {
+  const map = readLocalElectricMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalElectricMedia(keys: string[], media: ElectricPanelExtraData): void {
+  try {
+    const map = readLocalElectricMediaMap();
+    const compact: Partial<ElectricPanelExtraData> = {
+      panelType: media.panelType,
+      panelImages: media.panelImages.slice(0, 8),
+      checklistImages: media.checklistImages.slice(0, 8),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_ELECTRIC_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_ELECTRIC_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractElectricPanelData(entry: PortalEntry): ElectricPanelExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalElectricMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const collect = (candidates: unknown[]): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, 8);
+  };
+
+  return {
+    panelType: normalizePanelType(
+      local.panelType ||
+        parsed.panelType ||
+        dyn.panelType ||
+        entry.subType ||
+        entry.classification ||
+        dyn.type ||
+        entry.title,
+    ),
+    panelImages: collect([
+      local.panelImages,
+      parsed.panelImages,
+      dyn.panelImages,
+      dyn.panelImgs,
+      parsed.images,
+      dyn.images,
+    ]),
+    checklistImages: collect([
+      local.checklistImages,
+      parsed.checklistImages,
+      dyn.checklistImages,
+      dyn.checkImgs,
+      dyn.checklistImgs,
+    ]),
+  };
+}
+
+function buildSafeElectricExtraJson(data: ElectricPanelExtraData): string {
+  const base: Record<string, unknown> = {
+    panelType: data.panelType,
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.panelImages.length > 0) {
+    tryAttach('panelImages', data.panelImages.slice(0, 8));
+  }
+  if (data.checklistImages.length > 0) {
+    tryAttach('checklistImages', data.checklistImages.slice(0, 8));
   }
   return JSON.stringify(base);
 }
@@ -771,7 +998,9 @@ export function PortalModuleView({
   const isVehicles = moduleId === 'vehicles';
   const isStoreInspection = moduleId === 'store_inspection';
   const isFireExtinguisher = moduleId === 'fire_extinguishers';
-  const isDarkGlass = isViolations || isVehicles || isStoreInspection || isFireExtinguisher;
+  const isElectricPanel = moduleId === 'electric_panels';
+  const isDarkGlass =
+    isViolations || isVehicles || isStoreInspection || isFireExtinguisher || isElectricPanel;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -782,7 +1011,9 @@ export function PortalModuleView({
   const [qrVehicleEntry, setQrVehicleEntry] = useState<PortalEntry | null>(null);
   const [viewingStoreEntry, setViewingStoreEntry] = useState<PortalEntry | null>(null);
   const [viewingFireEntry, setViewingFireEntry] = useState<PortalEntry | null>(null);
+  const [viewingElectricEntry, setViewingElectricEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
+  const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
@@ -845,6 +1076,8 @@ export function PortalModuleView({
   const storeChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const fireExtInputRef = useRef<HTMLInputElement | null>(null);
   const fireChecklistInputRef = useRef<HTMLInputElement | null>(null);
+  const electricPanelInputRef = useRef<HTMLInputElement | null>(null);
+  const electricChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
@@ -864,10 +1097,23 @@ export function PortalModuleView({
   const [storeWhWarning, setStoreWhWarning] = useState<string | null>(null);
   const [storeChkWarning, setStoreChkWarning] = useState<string | null>(null);
 
+  // Electrical Panels Inspection Dedicated State (In-Place)
+  const [electricData, setElectricData] = useState<ElectricPanelExtraData>({
+    panelType: 'رئيسية',
+    panelImages: [],
+    checklistImages: [],
+  });
+  const [isDraggingElectricPanel, setIsDraggingElectricPanel] = useState(false);
+  const [isDraggingElectricChk, setIsDraggingElectricChk] = useState(false);
+
   // Fire Extinguishers Dedicated State (In-Place)
   const [fireData, setFireData] = useState<FireExtinguisherExtraData>({
     extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
     size: FIRE_EXTINGUISHER_SIZES[1],
+    location: '',
+    company: '',
+    maintenanceType: '',
+    fireStatus: 'Pass',
     extinguisherImages: [],
     checklistImages: [],
     timeline: [],
@@ -878,7 +1124,8 @@ export function PortalModuleView({
   const [fireChkWarning, setFireChkWarning] = useState<string | null>(null);
   const [newTimelineType, setNewTimelineType] = useState<FireTimelineEventType>('inspection');
   const [newTimelineDate, setNewTimelineDate] = useState<string>(getTodayIso());
-  const [newTimelineStatus, setNewTimelineStatus] = useState<'Pass' | 'Fail'>('Pass');
+  const [newTimelineStatus, setNewTimelineStatus] = useState<FireEntryStatus>('Pass');
+  const [newTimelineMaintenanceType, setNewTimelineMaintenanceType] = useState<string>('');
   const [newTimelineTitle, setNewTimelineTitle] = useState<string>('');
   const [newTimelineBy, setNewTimelineBy] = useState<string>('');
   const [newTimelineNotes, setNewTimelineNotes] = useState<string>('');
@@ -939,7 +1186,12 @@ export function PortalModuleView({
   const filtered = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
     return moduleEntries.filter((e) => {
-      if ((isStoreInspection || isFireExtinguisher) && statusFilter !== 'all') {
+      const fExtra = isFireExtinguisher ? extractFireExtinguisherData(e) : null;
+      const eExtra = isElectricPanel ? extractElectricPanelData(e) : null;
+      if (isFireExtinguisher && statusFilter !== 'all') {
+        const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
+        if (effectiveFireStatus !== statusFilter) return false;
+      } else if ((isStoreInspection || isElectricPanel) && statusFilter !== 'all') {
         const normalizedBinaryStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
         if (normalizedBinaryStatus !== statusFilter) return false;
       } else if (statusFilter !== 'all' && e.status !== statusFilter) {
@@ -948,7 +1200,6 @@ export function PortalModuleView({
       if (!q) return true;
       const vExtra = isVehicles ? extractVehicleData(e) : null;
       const sExtra = isStoreInspection ? extractStoreInspectionData(e) : null;
-      const fExtra = isFireExtinguisher ? extractFireExtinguisherData(e) : null;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.reference || '').toLowerCase().includes(q) ||
@@ -961,9 +1212,15 @@ export function PortalModuleView({
         (e.subType || '').toLowerCase().includes(q) ||
         (e.workerCode || '').toLowerCase().includes(q) ||
         (e.workerName || '').toLowerCase().includes(q) ||
+        (e.date || '').toLowerCase().includes(q) ||
         (vExtra ? `${vExtra.driverName} ${vExtra.vehicleType}`.toLowerCase().includes(q) : false) ||
         (sExtra ? `${sExtra.storekeeperName} ${sExtra.nextInspectionDate}`.toLowerCase().includes(q) : false) ||
-        (fExtra ? `${fExtra.extinguisherType} ${fExtra.size}`.toLowerCase().includes(q) : false)
+        (fExtra
+          ? `${fExtra.extinguisherType} ${fExtra.size} ${fExtra.location} ${fExtra.company} ${fExtra.maintenanceType}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (eExtra ? `${eExtra.panelType}`.toLowerCase().includes(q) : false)
       );
     });
   }, [
@@ -974,7 +1231,9 @@ export function PortalModuleView({
     isVehicles,
     isStoreInspection,
     isFireExtinguisher,
+    isElectricPanel,
     fireLocalVersion,
+    electricLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -1135,23 +1394,45 @@ export function PortalModuleView({
 
   const fireStats = useMemo(() => {
     if (!isFireExtinguisher) {
-      return { accepted: 0, rejected: 0, powder: 0, co2: 0, foam: 0 };
+      return { accepted: 0, rejected: 0, maintenance: 0, powder: 0, co2: 0, foam: 0 };
     }
     let accepted = 0;
     let rejected = 0;
+    let maintenance = 0;
     let powder = 0;
     let co2 = 0;
     let foam = 0;
     for (const e of moduleEntries) {
-      if (e.status === 'Fail') rejected += 1;
-      else accepted += 1;
       const fd = extractFireExtinguisherData(e);
+      const st = fd.fireStatus || normalizeFireStatus(e.status);
+      if (st === 'Fail') rejected += 1;
+      else if (st === 'InProgress') maintenance += 1;
+      else accepted += 1;
+
       if (fd.extinguisherType.includes('CO2')) co2 += 1;
       else if (fd.extinguisherType === 'فوم') foam += 1;
       else powder += 1;
     }
-    return { accepted, rejected, powder, co2, foam };
+    return { accepted, rejected, maintenance, powder, co2, foam };
   }, [isFireExtinguisher, moduleEntries, fireLocalVersion]);
+
+  const electricStats = useMemo(() => {
+    if (!isElectricPanel) {
+      return { accepted: 0, rejected: 0, mainPanels: 0, subPanels: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let mainPanels = 0;
+    let subPanels = 0;
+    for (const e of moduleEntries) {
+      if (e.status === 'Fail') rejected += 1;
+      else accepted += 1;
+      const ed = extractElectricPanelData(e);
+      if (ed.panelType === 'فرعية') subPanels += 1;
+      else mainPanels += 1;
+    }
+    return { accepted, rejected, mainPanels, subPanels };
+  }, [isElectricPanel, moduleEntries, electricLocalVersion]);
 
   const violationStats = useMemo(() => {
     if (!isViolations) {
@@ -1222,15 +1503,26 @@ export function PortalModuleView({
     setIsDraggingFireChk(false);
     setFireExtWarning(null);
     setFireChkWarning(null);
+    setIsDraggingElectricPanel(false);
+    setIsDraggingElectricChk(false);
     setStoreData({
       storekeeperName: '',
       nextInspectionDate: '',
       warehouseImages: [],
       checklistImages: [],
     });
+    setElectricData({
+      panelType: 'رئيسية',
+      panelImages: [],
+      checklistImages: [],
+    });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
       size: FIRE_EXTINGUISHER_SIZES[1],
+      location: '',
+      company: '',
+      maintenanceType: '',
+      fireStatus: 'Pass',
       extinguisherImages: [],
       checklistImages: [],
       timeline: [],
@@ -1253,13 +1545,15 @@ export function PortalModuleView({
       title: '',
       reference: isFireExtinguisher
         ? `#FE-${String(101 + moduleEntries.length).padStart(3, '0')}`
-        : refCode,
+        : isElectricPanel
+          ? `EP-${String(101 + moduleEntries.length).padStart(3, '0')}`
+          : refCode,
       location: '',
       contractor: '',
       owner: '',
       workerCode: '',
       workerName: '',
-      status: isStoreInspection || isFireExtinguisher ? 'Pass' : meta.defaultStatus,
+      status: isStoreInspection || isFireExtinguisher || isElectricPanel ? 'Pass' : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
@@ -1267,9 +1561,9 @@ export function PortalModuleView({
       dueDate: moduleId === 'ncr' ? addDaysIso(getTodayIso(), 7) : '',
       closeDate: '',
       closedByCompany: '',
-      colorCode: isInspection && !isStoreInspection && !isFireExtinguisher ? 'Green' : '',
+      colorCode: isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel ? 'Green' : '',
       itemCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher
+        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -1297,7 +1591,9 @@ export function PortalModuleView({
                 ? FIRST_AID_ACTIONS[0]
                 : isFireExtinguisher
                   ? FIRE_EXTINGUISHER_TYPES[0]
-                  : '',
+                  : isElectricPanel
+                    ? ELECTRIC_PANEL_TYPES[0]
+                    : '',
       extraJson: '',
     });
     setError(null);
@@ -1322,6 +1618,8 @@ export function PortalModuleView({
     setIsDraggingFireChk(false);
     setFireExtWarning(null);
     setFireChkWarning(null);
+    setIsDraggingElectricPanel(false);
+    setIsDraggingElectricChk(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -1334,16 +1632,26 @@ export function PortalModuleView({
     if (extractedF) {
       setFireData(extractedF);
     }
+    const extractedE = isElectricPanel ? extractElectricPanelData(entry) : null;
+    if (extractedE) {
+      setElectricData(extractedE);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
-      reference: entry.reference || '',
-      location: entry.location || '',
-      contractor: entry.contractor || '',
+      reference: entry.reference || entry.itemCode || '',
+      location: extractedF ? extractedF.location : entry.location || '',
+      contractor: extractedF ? extractedF.company : entry.contractor || '',
       owner: entry.owner || '',
-      workerCode: entry.workerCode || '',
-      workerName: entry.workerName || '',
-      status: isStoreInspection || isFireExtinguisher ? (entry.status === 'Fail' ? 'Fail' : 'Pass') : entry.status,
+      workerCode: isElectricPanel ? '' : entry.workerCode || '',
+      workerName: isElectricPanel ? '' : entry.workerName || '',
+      status: isFireExtinguisher
+        ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
+        : isStoreInspection || isElectricPanel
+          ? entry.status === 'Fail'
+            ? 'Fail'
+            : 'Pass'
+          : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date: entry.date,
@@ -1351,11 +1659,14 @@ export function PortalModuleView({
       dueDate: entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
-      colorCode: isStoreInspection || isFireExtinguisher ? '' : entry.colorCode || '',
+      colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : entry.colorCode || '',
       itemCode: entry.itemCode || '',
-      serial: isStoreInspection || isFireExtinguisher ? '' : entry.serial || '',
-      calExpiry: extractedS?.nextInspectionDate || entry.calExpiry || '',
-      operator: isStoreInspection || isFireExtinguisher ? '' : entry.operator || extractedV?.driverName || '',
+      serial: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : entry.serial || '',
+      calExpiry: isElectricPanel ? '' : extractedS?.nextInspectionDate || entry.calExpiry || '',
+      operator:
+        isStoreInspection || isFireExtinguisher || isElectricPanel
+          ? ''
+          : entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
       correctiveAction: entry.correctiveAction || '',
@@ -1367,7 +1678,12 @@ export function PortalModuleView({
       amount: entry.amount || 0,
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
-      subType: extractedF?.extinguisherType || entry.subType || extractedV?.vehicleType || '',
+      subType:
+        extractedE?.panelType ||
+        extractedF?.extinguisherType ||
+        entry.subType ||
+        extractedV?.vehicleType ||
+        '',
       extraJson: entry.extraJson || '',
     });
     setError(null);
@@ -1394,7 +1710,7 @@ export function PortalModuleView({
       status: nextStatus,
       // Auto-lock Red color code when rejected/fail in inspection modules
       colorCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher && nextStatus === 'Fail'
+        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
       closeDate: nextStatus === 'Closed' && !p.closeDate ? getTodayIso() : p.closeDate,
@@ -1425,14 +1741,23 @@ export function PortalModuleView({
         ? `تفتيش مخزن — ${storeData.storekeeperName.trim() || form.reference || 'سجل'}`
         : isFireExtinguisher
           ? `طفاية حريق ${fireData.extinguisherType} (${fireData.size}) — ${form.reference.trim() || 'FE'}`
-          : form.title.trim() ||
-            (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-              ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-              : '');
+          : isElectricPanel
+            ? `لوحة كهرباء (${electricData.panelType}) — ${form.reference.trim() || 'EP'}`
+            : form.title.trim() ||
+              (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isElectricPanel) {
+      if (electricData.panelType !== 'رئيسية' && electricData.panelType !== 'فرعية') {
+        setError('يرجى اختيار نوع اللوحة (رئيسية / فرعية).');
+        return;
+      }
     }
 
     if (isStoreInspection) {
@@ -1457,6 +1782,18 @@ export function PortalModuleView({
       }
       if (!fireData.size.trim()) {
         setError('يرجى اختيار حجم الطفاية.');
+        return;
+      }
+      if (!fireData.location.trim()) {
+        setError('يرجى إدخال مكان الطفاية في الموقع.');
+        return;
+      }
+      if (!fireData.company.trim()) {
+        setError('يرجى إدخال اسم الشركة المسؤولة عن الطفاية.');
+        return;
+      }
+      if (form.status === 'InProgress' && !fireData.maintenanceType.trim()) {
+        setError('يرجى تحديد نوع الصيانة عند اختيار حالة «صيانة».');
         return;
       }
       if (fireData.extinguisherImages.length > 2) {
@@ -1507,7 +1844,7 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : isFireExtinguisher
+          : isFireExtinguisher || isElectricPanel
             ? 1
             : form.quantity;
 
@@ -1517,51 +1854,107 @@ export function PortalModuleView({
         : form.hours;
 
     const lockedColor: SafetyColorCode =
-      isInspection && !isStoreInspection && !isFireExtinguisher && form.status === 'Fail'
+      isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
-    const finalStatus: PortalEntryStatus =
-      isStoreInspection || isFireExtinguisher
+    const finalStatus: PortalEntryStatus = isFireExtinguisher
+      ? normalizeFireStatus(form.status)
+      : isStoreInspection || isElectricPanel
         ? form.status === 'Fail'
           ? 'Fail'
           : 'Pass'
         : form.status;
 
-    const normalizedFireTimeline: FireTimelineEvent[] = isFireExtinguisher
-      ? fireData.timeline.length > 0
-        ? fireData.timeline
-        : [
-            {
-              id: `fe-entry-${Date.now()}`,
-              date: form.date || getTodayIso(),
-              type: 'entry',
-              title: 'تاريخ دخول الطفاية للموقع',
-              status: finalStatus === 'Fail' ? 'Fail' : 'Pass',
-              notes: `${fireData.extinguisherType} · ${fireData.size}`,
-            },
-            {
-              id: `fe-check-${Date.now() + 1}`,
-              date: form.date || getTodayIso(),
-              type: 'inspection',
-              title: 'الفحص الدوري المسجّل',
-              status: finalStatus === 'Fail' ? 'Fail' : 'Pass',
-              notes:
-                finalStatus === 'Fail'
-                  ? 'الحالة: مرفوض — تحتاج صيانة أو إعادة تعبئة'
-                  : 'الحالة: مقبول — جاهزة للاستخدام',
-            },
-          ]
-      : [];
+    const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
+    const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
+
+    let normalizedFireTimeline: FireTimelineEvent[] = [];
+    if (isFireExtinguisher) {
+      const eventDate = getTodayIso();
+      if (fireData.timeline.length > 0) {
+        normalizedFireTimeline = [...fireData.timeline];
+        if (fireStatusNormalized === 'InProgress') {
+          const lastEv = normalizedFireTimeline[normalizedFireTimeline.length - 1];
+          const alreadyLogged =
+            lastEv &&
+            lastEv.type === 'maintenance' &&
+            lastEv.date === eventDate &&
+            (lastEv.maintenanceType || '') === cleanedMaintType;
+          if (!alreadyLogged) {
+            normalizedFireTimeline.push({
+              id: `fe-maint-${Date.now()}`,
+              date: eventDate,
+              type: 'maintenance',
+              title: cleanedMaintType ? `صيانة: ${cleanedMaintType}` : 'تحويل الطفاية للصيانة',
+              status: 'InProgress',
+              maintenanceType: cleanedMaintType || undefined,
+              notes: [
+                cleanedMaintType ? `نوع الصيانة: ${cleanedMaintType}` : '',
+                fireData.location.trim() ? `المكان: ${fireData.location.trim()}` : '',
+                fireData.company.trim() ? `الشركة: ${fireData.company.trim()}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            });
+          }
+        }
+      } else {
+        normalizedFireTimeline = [
+          {
+            id: `fe-entry-${Date.now()}`,
+            date: form.date || eventDate,
+            type: 'entry',
+            title: 'تاريخ دخول الطفاية للموقع',
+            status: fireStatusNormalized,
+            notes: [
+              `${fireData.extinguisherType} · ${fireData.size}`,
+              fireData.location.trim() ? `المكان: ${fireData.location.trim()}` : '',
+              fireData.company.trim() ? `الشركة: ${fireData.company.trim()}` : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+          fireStatusNormalized === 'InProgress'
+            ? {
+                id: `fe-maint-${Date.now() + 1}`,
+                date: form.date || eventDate,
+                type: 'maintenance',
+                title: cleanedMaintType ? `صيانة: ${cleanedMaintType}` : 'تسجيل الطفاية قيد الصيانة',
+                status: 'InProgress',
+                maintenanceType: cleanedMaintType || undefined,
+                notes: cleanedMaintType
+                  ? `الحالة: صيانة — نوع الصيانة: ${cleanedMaintType}`
+                  : 'الحالة: صيانة',
+              }
+            : {
+                id: `fe-check-${Date.now() + 1}`,
+                date: form.date || eventDate,
+                type: 'inspection',
+                title: 'الفحص الدوري المسجّل',
+                status: fireStatusNormalized,
+                notes:
+                  fireStatusNormalized === 'Fail'
+                    ? 'الحالة: مرفوض — تحتاج صيانة أو إعادة تعبئة'
+                    : 'الحالة: مقبول — جاهزة للاستخدام',
+              },
+        ];
+      }
+    }
 
     const firePayloadData: FireExtinguisherExtraData = {
       ...fireData,
+      location: fireData.location.trim(),
+      company: fireData.company.trim(),
+      maintenanceType: cleanedMaintType,
+      fireStatus: fireStatusNormalized,
       timeline: normalizedFireTimeline,
     };
 
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
     const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
     const fireExtraJsonStr = isFireExtinguisher ? buildSafeFireExtraJson(firePayloadData) : '';
+    const electricExtraJsonStr = isElectricPanel ? buildSafeElectricExtraJson(electricData) : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
@@ -1588,42 +1981,55 @@ export function PortalModuleView({
         );
         setFireLocalVersion((v) => v + 1);
       }
+      if (isElectricPanel) {
+        writeLocalElectricMedia(
+          [editing?.id || '', form.reference || '', form.itemCode || ''],
+          electricData,
+        );
+        setElectricLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
+          location: isFireExtinguisher ? fireData.location.trim() : isElectricPanel ? '' : form.location,
+          contractor: isFireExtinguisher ? fireData.company.trim() : isElectricPanel ? '' : form.contractor,
           status: finalStatus,
-          severity: isStoreInspection || isFireExtinguisher ? 'Medium' : form.severity,
-          serial: isStoreInspection || isFireExtinguisher ? '' : form.serial,
-          workerCode: isFireExtinguisher ? '' : form.workerCode,
-          workerName: isFireExtinguisher ? '' : form.workerName,
+          severity: isStoreInspection || isFireExtinguisher || isElectricPanel ? 'Medium' : form.severity,
+          serial: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : form.serial,
+          workerCode: isFireExtinguisher || isElectricPanel ? '' : form.workerCode,
+          workerName: isFireExtinguisher || isElectricPanel ? '' : form.workerName,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
               ? storeData.storekeeperName.trim()
-              : isFireExtinguisher
+              : isFireExtinguisher || isElectricPanel
                 ? ''
                 : form.operator,
           subType: isVehicles
             ? vehicleData.vehicleType.trim()
             : isFireExtinguisher
               ? fireData.extinguisherType
-              : form.subType,
+              : isElectricPanel
+                ? electricData.panelType
+                : form.subType,
           classification: isFireExtinguisher ? fireData.size : form.classification,
-          calExpiry: isFireExtinguisher ? '' : vehicleEarliestExpiry,
+          calExpiry: isFireExtinguisher || isElectricPanel ? '' : vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
-          colorCode: isStoreInspection || isFireExtinguisher ? '' : lockedColor,
+          colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : lockedColor,
           extraJson: isVehicles
             ? vehicleExtraJsonStr
             : isStoreInspection
               ? storeExtraJsonStr
               : isFireExtinguisher
                 ? fireExtraJsonStr
-                : Object.keys(extraObj).length > 0
-                  ? JSON.stringify(extraObj)
-                  : form.extraJson || '',
+                : isElectricPanel
+                  ? electricExtraJsonStr
+                  : Object.keys(extraObj).length > 0
+                    ? JSON.stringify(extraObj)
+                    : form.extraJson || '',
         },
         editing?.id,
       );
@@ -1646,6 +2052,13 @@ export function PortalModuleView({
         );
         setFireLocalVersion((v) => v + 1);
       }
+      if (isElectricPanel && savedId) {
+        writeLocalElectricMedia(
+          [savedId, form.reference || '', form.itemCode || ''],
+          electricData,
+        );
+        setElectricLocalVersion((v) => v + 1);
+      }
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
@@ -1653,6 +2066,71 @@ export function PortalModuleView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleElectricFiles = async (
+    target: 'panelImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 8 - electricData[target].length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (8 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 520, 0.5);
+        compressed.push(dataUrl);
+      }
+      setElectricData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 8),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'panelImages' && electricPanelInputRef.current) {
+        electricPanelInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && electricChecklistInputRef.current) {
+        electricChecklistInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openElectricLightbox = (
+    entry: PortalEntry,
+    eData: ElectricPanelExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    eData.panelImages.forEach((src, i) => {
+      items.push({ src, label: `صورة اللوحة (${i + 1} / ${eData.panelImages.length})` });
+    });
+    eData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${eData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `لوحة كهرباء (${eData.panelType})`,
+      refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
+    });
   };
 
   const handleStoreFiles = async (
@@ -1805,10 +2283,13 @@ export function PortalModuleView({
   };
 
   const handleOpenFireProfile = (entry: PortalEntry) => {
+    const fd = extractFireExtinguisherData(entry);
+    const currentStatus = fd.fireStatus || normalizeFireStatus(entry.status);
     setTimelineMsg(null);
-    setNewTimelineType('inspection');
+    setNewTimelineType(currentStatus === 'InProgress' ? 'maintenance' : 'inspection');
     setNewTimelineDate(getTodayIso());
-    setNewTimelineStatus(entry.status === 'Fail' ? 'Fail' : 'Pass');
+    setNewTimelineStatus(currentStatus);
+    setNewTimelineMaintenanceType(fd.maintenanceType || '');
     setNewTimelineTitle('');
     setNewTimelineBy('');
     setNewTimelineNotes('');
@@ -1818,20 +2299,35 @@ export function PortalModuleView({
   const handleAddFireTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
     e.preventDefault();
     const currentData = extractFireExtinguisherData(targetEntry);
+    const isMaintAction = newTimelineType === 'maintenance' || newTimelineStatus === 'InProgress';
+    const maintLabel = isMaintAction ? newTimelineMaintenanceType.trim() : '';
+
+    if (newTimelineStatus === 'InProgress' && !maintLabel) {
+      setTimelineMsg('يرجى تحديد نوع الصيانة عند اختيار حالة «صيانة».');
+      return;
+    }
+
     const resolvedTitle =
-      newTimelineTitle.trim() || `${FIRE_TIMELINE_LABELS[newTimelineType]} للطفاية`;
+      newTimelineTitle.trim() ||
+      (maintLabel
+        ? `${FIRE_TIMELINE_LABELS[newTimelineType]}: ${maintLabel}`
+        : `${FIRE_TIMELINE_LABELS[newTimelineType]} للطفاية`);
+
     const newEv: FireTimelineEvent = {
       id: `fe-ev-${Date.now()}`,
       date: newTimelineDate || getTodayIso(),
       type: newTimelineType,
       title: resolvedTitle,
       status: newTimelineStatus,
+      maintenanceType: maintLabel || undefined,
       performedBy: newTimelineBy.trim() || undefined,
       notes: newTimelineNotes.trim() || undefined,
     };
 
     const updatedData: FireExtinguisherExtraData = {
       ...currentData,
+      fireStatus: newTimelineStatus,
+      maintenanceType: maintLabel || (newTimelineStatus === 'InProgress' ? currentData.maintenanceType : currentData.maintenanceType),
       timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
     };
 
@@ -1858,8 +2354,8 @@ export function PortalModuleView({
             module: 'fire_extinguishers',
             title: targetEntry.title,
             reference: targetEntry.reference || '',
-            location: targetEntry.location || '',
-            contractor: targetEntry.contractor || '',
+            location: updatedData.location || targetEntry.location || '',
+            contractor: updatedData.company || targetEntry.contractor || '',
             owner: targetEntry.owner || '',
             workerCode: '',
             workerName: '',
@@ -2196,6 +2692,7 @@ export function PortalModuleView({
             {isVehicles && <Car className="w-6 h-6 text-[#f97316]" />}
             {isStoreInspection && <Warehouse className="w-6 h-6 text-[#f97316]" />}
             {isFireExtinguisher && <Flame className="w-6 h-6 text-[#f97316]" />}
+            {isElectricPanel && <Zap className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -2205,8 +2702,10 @@ export function PortalModuleView({
               : isStoreInspection
                 ? 'NEWKAIRO • تفتيش المخازن: أمين المخزن، حالة التفتيش (مقبول / مرفوض)، تاريخ الفحص القادم، وتوثيق الصور'
                 : isFireExtinguisher
-                  ? 'NEWKAIRO • سجل وفحص طفايات الحريق: النوع، الحجم، الحالة (مقبول / مرفوض)، الصور، والمخطط الزمني وQR لكل طفاية'
-                  : meta.description}
+                  ? 'NEWKAIRO • سجل وفحص طفايات الحريق: النوع، الحجم، المكان، الشركة، الحالة (مقبول / مرفوض / صيانة)، نوع الصيانة، الصور، والمخطط الزمني وQR'
+                  : isElectricPanel
+                    ? 'NEWKAIRO • فحص لوحات الكهرباء: نوع اللوحة (رئيسية / فرعية)، الحالة (مقبول / مرفوض)، صور اللوحة وصور قائمة الفحص'
+                    : meta.description}
           </p>
         </div>
 
@@ -2248,13 +2747,19 @@ export function PortalModuleView({
                 ? 'تسجيل تفتيش مخزن جديد'
                 : isFireExtinguisher
                   ? 'تسجيل طفاية حريق جديدة'
-                  : 'إضافة سجل جديد'}
+                  : isElectricPanel
+                    ? 'تسجيل فحص لوحة كهرباء'
+                    : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
 
       {/* KPI Strip tailored per module */}
-      <section className="no-print grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <section
+        className={`no-print grid grid-cols-2 gap-4 ${
+          isFireExtinguisher ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+        }`}
+      >
         <div
           className={
             isDarkGlass
@@ -2271,7 +2776,9 @@ export function PortalModuleView({
                   ? 'إجمالي فحوصات المخازن'
                   : isFireExtinguisher
                     ? 'إجمالي طفايات الحريق'
-                    : 'إجمالي السجلات'}
+                    : isElectricPanel
+                      ? 'إجمالي لوحات الكهرباء'
+                      : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -2367,18 +2874,46 @@ export function PortalModuleView({
                 {fireStats.accepted}
               </div>
             </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">صيانة</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {fireStats.maintenance}
+              </div>
+            </div>
             <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
               <div className="text-xs font-semibold text-rose-200">مرفوض</div>
               <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
                 {fireStats.rejected}
               </div>
             </div>
-            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
-              <div className="text-xs font-semibold text-amber-200">التوزيع حسب النوع</div>
-              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl col-span-2 lg:col-span-1">
+              <div className="text-xs font-semibold text-slate-300">التوزيع حسب النوع</div>
+              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono">
                 <span className="text-amber-300">بودرة: {fireStats.powder}</span>
                 <span className="text-sky-300">CO2: {fireStats.co2}</span>
                 <span className="text-emerald-300">فوم: {fireStats.foam}</span>
+              </div>
+            </div>
+          </>
+        ) : isElectricPanel ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {electricStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {electricStats.rejected}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">التوزيع حسب النوع</div>
+              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                <span className="text-amber-300">رئيسية: {electricStats.mainPanels}</span>
+                <span className="text-sky-300">فرعية: {electricStats.subPanels}</span>
               </div>
             </div>
           </>
@@ -2574,8 +3109,10 @@ export function PortalModuleView({
                   : isStoreInspection
                     ? 'بحث بالكود، اسم أمين المخزن، تاريخ الفحص القادم...'
                     : isFireExtinguisher
-                      ? 'بحث بكود الطفاية، النوع (بودرة / CO2 / فوم)، الحجم...'
-                      : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                      ? 'بحث بالكود، النوع، الحجم، المكان، الشركة، نوع الصيانة...'
+                      : isElectricPanel
+                        ? 'بحث بكود اللوحة، النوع (رئيسية / فرعية)، التاريخ...'
+                        : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -2596,7 +3133,13 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isStoreInspection || isFireExtinguisher ? (
+              {isFireExtinguisher ? (
+                <>
+                  <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
+                  <option value="InProgress" className="bg-slate-900 text-white">صيانة</option>
+                  <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
+                </>
+              ) : isStoreInspection || isElectricPanel ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
@@ -2630,15 +3173,159 @@ export function PortalModuleView({
           <div className={`p-10 text-center text-sm ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             لا توجد نتائج مطابقة للبحث.
           </div>
+        ) : isElectricPanel ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">النوع</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور اللوحة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التاريخ</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const ed = extractElectricPanelData(item);
+                  const displayCode =
+                    item.reference || item.itemCode || `EP-${item.id.slice(-4).toUpperCase()}`;
+                  const isRejected = item.status === 'Fail';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {displayCode}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-bold ${
+                            ed.panelType === 'رئيسية'
+                              ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                              : 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          }`}
+                        >
+                          <Zap className="w-3.5 h-3.5 shrink-0" />
+                          <span>{ed.panelType}</span>
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ed.panelImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {ed.panelImages.map((src, idx) => (
+                              <button
+                                key={`${item.id}-ep-pnl-${idx}`}
+                                type="button"
+                                onClick={() => openElectricLightbox(item, ed, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة اللوحة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`لوحة كهرباء ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ed.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {ed.checklistImages.map((src, idx) => (
+                              <button
+                                key={`${item.id}-ep-chk-${idx}`}
+                                type="button"
+                                onClick={() => openElectricLightbox(item, ed, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-slate-200" dir="ltr">
+                          {item.date || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingElectricEntry(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-white hover:bg-white/20 text-xs font-bold cursor-pointer"
+                            title="عرض تفاصيل الفحص"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            عرض
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : isFireExtinguisher ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
               <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
                 <tr>
                   <th className="py-3 px-4 whitespace-nowrap">الكود</th>
-                  <th className="py-3 px-4 whitespace-nowrap">نوع الطفاية</th>
+                  <th className="py-3 px-4 whitespace-nowrap">النوع</th>
                   <th className="py-3 px-4 whitespace-nowrap">الحجم</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المكان</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الشركة</th>
                   <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">نوع الصيانة</th>
                   <th className="py-3 px-4 whitespace-nowrap">صور الطفاية</th>
                   <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
                   <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
@@ -2648,7 +3335,7 @@ export function PortalModuleView({
                 {filtered.map((item) => {
                   const fd = extractFireExtinguisherData(item);
                   const displayCode = item.reference || item.itemCode || `#FE-${item.id.slice(-4).toUpperCase()}`;
-                  const isRejected = item.status === 'Fail';
+                  const fStatus = fd.fireStatus || normalizeFireStatus(item.status);
 
                   return (
                     <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
@@ -2674,15 +3361,42 @@ export function PortalModuleView({
                         </span>
                       </td>
 
+                      <td className="py-3 px-4">
+                        <div className="text-xs font-bold text-white max-w-[180px] truncate" title={fd.location}>
+                          {fd.location || '—'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4">
+                        <div className="text-xs font-semibold text-sky-200 max-w-[160px] truncate" title={fd.company}>
+                          {fd.company || '—'}
+                        </div>
+                      </td>
+
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {isRejected ? (
+                        {fStatus === 'Fail' ? (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
                             مرفوض
+                          </span>
+                        ) : fStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            صيانة
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
                             مقبول
                           </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {fd.maintenanceType ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold">
+                            <Wrench className="w-3 h-3 shrink-0" />
+                            <span>{fd.maintenanceType}</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
                         )}
                       </td>
 
@@ -3887,6 +4601,153 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* View & Print Electrical Panel Inspection Report Modal (electric_panels only — In-Place) */}
+      {viewingElectricEntry && (() => {
+        const ed = extractElectricPanelData(viewingElectricEntry);
+        const displayCode =
+          viewingElectricEntry.reference ||
+          viewingElectricEntry.itemCode ||
+          `EP-${viewingElectricEntry.id.slice(-4).toUpperCase()}`;
+        const isRejected = viewingElectricEntry.status === 'Fail';
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingElectricEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full p-6 space-y-5 text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-white/15 pb-3">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">تقرير فحص لوحة الكهرباء</h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300" dir="ltr">
+                      NEWKAIRO • {displayCode} · {viewingElectricEntry.date || '—'}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingElectricEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">الكود والتاريخ</div>
+                  <div className="text-sm font-extrabold font-mono text-white mt-1" dir="ltr">
+                    {displayCode}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 mt-1" dir="ltr">
+                    {viewingElectricEntry.date || '—'}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">نوع اللوحة</div>
+                  <div className="mt-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border text-xs font-bold ${
+                        ed.panelType === 'رئيسية'
+                          ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                          : 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                      }`}
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      {ed.panelType}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">الحالة</div>
+                  <div className="mt-1.5">
+                    {isRejected ? (
+                      <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                        مرفوض
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                        مقبول
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-300">صور اللوحة</span>
+                    <span className="text-[11px] font-mono text-slate-300">{ed.panelImages.length} صور</span>
+                  </div>
+                  {ed.panelImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة للوحة</div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {ed.panelImages.map((src, idx) => (
+                        <button
+                          key={`view-ep-pnl-${idx}`}
+                          type="button"
+                          onClick={() => openElectricLightbox(viewingElectricEntry, ed, src)}
+                          className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                        >
+                          <img src={src} alt={`صورة اللوحة ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                    <span className="text-[11px] font-mono text-slate-300">{ed.checklistImages.length} صور</span>
+                  </div>
+                  {ed.checklistImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة لقائمة الفحص</div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {ed.checklistImages.map((src, idx) => (
+                        <button
+                          key={`view-ep-chk-${idx}`}
+                          type="button"
+                          onClick={() => openElectricLightbox(viewingElectricEntry, ed, src)}
+                          className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                        >
+                          <img src={src} alt={`صورة قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -3894,8 +4755,8 @@ export function PortalModuleView({
           viewingFireEntry.reference ||
           viewingFireEntry.itemCode ||
           `#FE-${viewingFireEntry.id.slice(-4).toUpperCase()}`;
-        const isRejected = viewingFireEntry.status === 'Fail';
-        const qrPayload = `${window.location.origin}/?fire=${encodeURIComponent(displayCode)}&type=${encodeURIComponent(fd.extinguisherType)}&size=${encodeURIComponent(fd.size)}&status=${isRejected ? 'Fail' : 'Pass'}`;
+        const fStatus = fd.fireStatus || normalizeFireStatus(viewingFireEntry.status);
+        const qrPayload = `${window.location.origin}/?fire=${encodeURIComponent(displayCode)}&type=${encodeURIComponent(fd.extinguisherType)}&size=${encodeURIComponent(fd.size)}&loc=${encodeURIComponent(fd.location || '')}&comp=${encodeURIComponent(fd.company || '')}&status=${fStatus}`;
 
         return (
           <div
@@ -3957,9 +4818,12 @@ export function PortalModuleView({
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
                   <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">كود الطفاية</div>
-                      <div className="text-lg font-extrabold font-mono text-white mt-1" dir="ltr">
+                      <div className="text-[11px] text-amber-300 font-bold">كود الطفاية والنوع</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
                         {displayCode}
+                      </div>
+                      <div className="text-xs font-bold text-slate-200 mt-1">
+                        {fd.extinguisherType} · <span className="font-mono text-sky-300">{fd.size}</span>
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono mt-1" dir="ltr">
                         دخول: {viewingFireEntry.date || '—'}
@@ -3967,21 +4831,25 @@ export function PortalModuleView({
                     </div>
 
                     <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">النوع والحجم</div>
+                      <div className="text-[11px] text-amber-300 font-bold">المكان والشركة</div>
                       <div className="text-sm font-extrabold text-white mt-1">
-                        {fd.extinguisherType}
+                        {fd.location || 'غير محدد'}
                       </div>
-                      <div className="text-xs font-bold font-mono text-sky-300 mt-1">
-                        {fd.size}
+                      <div className="text-xs font-bold text-sky-300 mt-1.5">
+                        الشركة: {fd.company || 'غير محددة'}
                       </div>
                     </div>
 
                     <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
                       <div className="text-[11px] text-amber-300 font-bold">الحالة الحالية</div>
-                      <div className="mt-2">
-                        {isRejected ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {fStatus === 'Fail' ? (
                           <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
                             مرفوض
+                          </span>
+                        ) : fStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            صيانة
                           </span>
                         ) : (
                           <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
@@ -3989,6 +4857,12 @@ export function PortalModuleView({
                           </span>
                         )}
                       </div>
+                      {fd.maintenanceType && (
+                        <div className="mt-2 text-[11px] font-bold text-amber-200 flex items-center gap-1">
+                          <Wrench className="w-3 h-3 shrink-0" />
+                          <span>نوع الصيانة: {fd.maintenanceType}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -4085,7 +4959,10 @@ export function PortalModuleView({
                           ? 'bg-sky-400 border-sky-200'
                           : ev.status === 'Fail'
                             ? 'bg-rose-500 border-rose-200'
-                            : ev.type === 'maintenance' || ev.type === 'refill' || ev.type === 'repair'
+                            : ev.status === 'InProgress' ||
+                                ev.type === 'maintenance' ||
+                                ev.type === 'refill' ||
+                                ev.type === 'repair'
                               ? 'bg-amber-400 border-amber-200'
                               : 'bg-emerald-400 border-emerald-200';
                       const labelBadgeCls =
@@ -4107,6 +4984,12 @@ export function PortalModuleView({
                                   {FIRE_TIMELINE_LABELS[ev.type]}
                                 </span>
                                 <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                                {ev.maintenanceType && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                                    <Wrench className="w-3 h-3 shrink-0" />
+                                    {ev.maintenanceType}
+                                  </span>
+                                )}
                               </div>
                               <div className="flex items-center gap-2">
                                 {ev.status && (
@@ -4114,10 +4997,12 @@ export function PortalModuleView({
                                     className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                                       ev.status === 'Fail'
                                         ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
-                                        : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                        : ev.status === 'InProgress'
+                                          ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
                                     }`}
                                   >
-                                    {ev.status === 'Fail' ? 'مرفوض' : 'مقبول'}
+                                    {ev.status === 'Fail' ? 'مرفوض' : ev.status === 'InProgress' ? 'صيانة' : 'مقبول'}
                                   </span>
                                 )}
                                 <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
@@ -4181,7 +5066,7 @@ export function PortalModuleView({
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-300 mb-1">نتيجة / حالة الطفاية</label>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-1.5">
                         <button
                           type="button"
                           onClick={() => setNewTimelineStatus('Pass')}
@@ -4192,6 +5077,20 @@ export function PortalModuleView({
                           }`}
                         >
                           مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewTimelineStatus('InProgress');
+                            setNewTimelineType('maintenance');
+                          }}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newTimelineStatus === 'InProgress'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          صيانة
                         </button>
                         <button
                           type="button"
@@ -4207,6 +5106,38 @@ export function PortalModuleView({
                       </div>
                     </div>
                   </div>
+
+                  {(newTimelineStatus === 'InProgress' || newTimelineType === 'maintenance') && (
+                    <div className="bg-slate-900/60 border border-amber-400/35 rounded-xl p-3 space-y-2">
+                      <label className="block text-[11px] font-bold text-amber-300">
+                        نوع الصيانة المطلوب / المنفّذ {newTimelineStatus === 'InProgress' ? '*' : ''}
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {FIRE_MAINTENANCE_TYPES.map((mt) => (
+                          <button
+                            key={mt}
+                            type="button"
+                            onClick={() => setNewTimelineMaintenanceType(mt)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              newTimelineMaintenanceType === mt
+                                ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {mt}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        required={newTimelineStatus === 'InProgress'}
+                        value={newTimelineMaintenanceType}
+                        onChange={(e) => setNewTimelineMaintenanceType(e.target.value)}
+                        placeholder="أو اكتب نوع الصيانة يدوياً..."
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-950/70 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
@@ -4280,7 +5211,7 @@ export function PortalModuleView({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-              {!isStoreInspection && !isFireExtinguisher && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -4297,6 +5228,276 @@ export function PortalModuleView({
                         : 'border border-slate-300 focus:ring-[#0f223d]'
                     }`}
                   />
+                </div>
+              )}
+
+              {/* Dedicated Approved Electrical Panels Inspection Boxes ONLY (electric_panels) */}
+              {isElectricPanel && (
+                <div className="space-y-4">
+                  {/* Code + Inspection Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">الكود *</label>
+                      <input
+                        type="text"
+                        required
+                        dir="ltr"
+                        value={form.reference}
+                        onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
+                        placeholder="EP-101"
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">التاريخ *</label>
+                      <input
+                        type="date"
+                        required
+                        value={form.date}
+                        onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Panel Type (independent box, strictly 2 choices ONLY: رئيسية / فرعية) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      نوع اللوحة (panelType — اختيار من اثنين فقط) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      {ELECTRIC_PANEL_TYPES.map((pt) => {
+                        const active = electricData.panelType === pt;
+                        return (
+                          <button
+                            key={pt}
+                            type="button"
+                            onClick={() => {
+                              setElectricData((prev) => ({ ...prev, panelType: pt }));
+                              setForm((p) => ({ ...p, subType: pt }));
+                            }}
+                            className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                              active
+                                ? pt === 'رئيسية'
+                                  ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md shadow-amber-950/40'
+                                  : 'bg-sky-500/30 border-sky-400 text-sky-100 shadow-md shadow-sky-950/40'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <Zap className="w-4 h-4 shrink-0" />
+                            <span>{pt}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Status (independent box, strictly 2 choices ONLY: مقبول / مرفوض) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الحالة (اختيار من اثنين فقط) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Pass')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status !== 'Fail'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Fail')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Panel Images Uploader Box (panelImages) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صور اللوحة (panelImages)
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-amber-500/20 border border-amber-400/45 text-amber-200">
+                        {electricData.panelImages.length} صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingElectricPanel(true);
+                      }}
+                      onDragLeave={() => setIsDraggingElectricPanel(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingElectricPanel(false);
+                        void handleElectricFiles('panelImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => electricPanelInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingElectricPanel
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={electricPanelInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleElectricFiles('panelImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور اللوحة أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {electricData.panelImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {electricData.panelImages.map((src, idx) => (
+                          <div
+                            key={`ep-pnl-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  electricData.panelImages,
+                                  electricData.panelImages.map(
+                                    (_, i) => `صورة اللوحة (${i + 1} / ${electricData.panelImages.length})`,
+                                  ),
+                                  idx,
+                                  `لوحة كهرباء (${electricData.panelType})`,
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة اللوحة ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setElectricData((prev) => ({
+                                  ...prev,
+                                  panelImages: prev.panelImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Checklist Images Uploader Box (checklistImages) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-300">
+                        صور قائمة الفحص (checklistImages)
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-sky-500/20 border border-sky-400/45 text-sky-200">
+                        {electricData.checklistImages.length} صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingElectricChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingElectricChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingElectricChk(false);
+                        void handleElectricFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => electricChecklistInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingElectricChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={electricChecklistInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleElectricFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {electricData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {electricData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`ep-chk-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  electricData.checklistImages,
+                                  electricData.checklistImages.map(
+                                    (_, i) => `صورة قائمة الفحص (${i + 1} / ${electricData.checklistImages.length})`,
+                                  ),
+                                  idx,
+                                  `لوحة كهرباء (${electricData.panelType})`,
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setElectricData((prev) => ({
+                                  ...prev,
+                                  checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -4387,17 +5588,59 @@ export function PortalModuleView({
                     </div>
                   </div>
 
-                  {/* Status (independent box, strictly 2 options ONLY: مقبول / مرفوض) */}
+                  {/* Location + Company (independent boxes) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        المكان (location) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fireData.location}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFireData((f) => ({ ...f, location: val }));
+                          setForm((p) => ({ ...p, location: val }));
+                        }}
+                        placeholder="مثال: مبنى A - الدور الأرضي / المخزن الرئيسي"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        الشركة (company) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fireData.company}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFireData((f) => ({ ...f, company: val }));
+                          setForm((p) => ({ ...p, contractor: val }));
+                        }}
+                        placeholder="اكتب اسم الشركة المسؤولة أو المقاول..."
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Status (independent box, strictly 3 options ONLY: مقبول / مرفوض / صيانة) */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
                     <label className="block text-xs font-bold text-amber-300">
-                      الحالة (اختيار من اثنين فقط) *
+                      الحالة (مقبول / مرفوض / صيانة) *
                     </label>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => handleStatusSelect('Pass')}
+                        onClick={() => {
+                          handleStatusSelect('Pass');
+                          setFireData((f) => ({ ...f, fireStatus: 'Pass' }));
+                        }}
                         className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
-                          form.status !== 'Fail'
+                          form.status !== 'Fail' && form.status !== 'InProgress'
                             ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
                             : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
                         }`}
@@ -4406,7 +5649,10 @@ export function PortalModuleView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleStatusSelect('Fail')}
+                        onClick={() => {
+                          handleStatusSelect('Fail');
+                          setFireData((f) => ({ ...f, fireStatus: 'Fail' }));
+                        }}
                         className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
                           form.status === 'Fail'
                             ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
@@ -4415,8 +5661,70 @@ export function PortalModuleView({
                       >
                         مرفوض
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStatusSelect('InProgress');
+                          setFireData((f) => ({ ...f, fireStatus: 'InProgress' }));
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status === 'InProgress'
+                            ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md shadow-amber-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        صيانة
+                      </button>
                     </div>
                   </div>
+
+                  {/* Maintenance Type Box (appears when Status === 'صيانة') */}
+                  {form.status === 'InProgress' && (
+                    <div className="bg-amber-500/10 border border-amber-400/45 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                          <Wrench className="w-4 h-4 text-amber-300" />
+                          <span>نوع الصيانة (maintenanceType) *</span>
+                        </label>
+                        <span className="text-[10px] font-bold text-amber-200/80">
+                          يُسجَّل تلقائياً في المخطط الزمني
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {FIRE_MAINTENANCE_TYPES.map((mt) => {
+                          const active = fireData.maintenanceType === mt;
+                          return (
+                            <button
+                              key={mt}
+                              type="button"
+                              onClick={() =>
+                                setFireData((f) => ({ ...f, maintenanceType: mt }))
+                              }
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                active
+                                  ? 'bg-amber-500/35 border-amber-300 text-white shadow-sm'
+                                  : 'bg-slate-900/50 border-white/15 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {mt}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <input
+                        type="text"
+                        required
+                        value={fireData.maintenanceType}
+                        onChange={(e) =>
+                          setFireData((f) => ({ ...f, maintenanceType: e.target.value }))
+                        }
+                        placeholder="اختر من الأعلى أو اكتب نوع الصيانة (مثال: إعادة تعبئة / تغيير صمام)..."
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/80 border border-amber-400/40 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  )}
 
                   {/* Extinguisher Images Uploader Box (max 2 photos) */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
@@ -5266,7 +6574,7 @@ export function PortalModuleView({
               })()}
 
               {/* Worker selector linking to QR */}
-              {!isStoreInspection && !isFireExtinguisher && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -5294,8 +6602,8 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection and fire_extinguishers where obsolete fields were removed) */}
-              {!isStoreInspection && !isFireExtinguisher && (
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, and electric_panels where obsolete fields were removed) */}
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -5802,7 +7110,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {isInspection && !isVehicles && !isStoreInspection && !isFireExtinguisher && (
+              {isInspection && !isVehicles && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -5903,7 +7211,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {!isStoreInspection && !isFireExtinguisher && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
