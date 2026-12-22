@@ -66,6 +66,11 @@ import {
   type SaveWorkerResult,
 } from '../lib/hseService';
 import {
+  computeTrainingTotalHours,
+  DEFAULT_TABLE_PAGE_SIZE,
+  updateCacheEntry,
+} from '../lib/readOptimizer';
+import {
   createOrAssignUserRoleAsAdmin,
   listUserRolesForAdmin,
   setUserRoleAsAdmin,
@@ -368,7 +373,18 @@ function readLocalTrainingSessions(): TrainingSessionRecord[] {
     const raw = window.localStorage.getItem(LOCAL_TRAINING_SESSIONS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as TrainingSessionRecord[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as TrainingSessionRecord[]).map((s) => ({
+      ...s,
+      trainees: Array.isArray(s.trainees) ? s.trainees : [],
+      trainingImages: Array.isArray(s.trainingImages) ? s.trainingImages : [],
+      attendanceSheetImages: Array.isArray(s.attendanceSheetImages) ? s.attendanceSheetImages : [],
+      totalTrainingHours: computeTrainingTotalHours({
+        totalTrainingHours: s.totalTrainingHours,
+        trainees: s.trainees,
+        durationHours: s.durationHours,
+      }),
+    }));
   } catch {
     return [];
   }
@@ -651,6 +667,7 @@ export function AdminDashboard({
   const [globalSearch, setGlobalSearch] = useState('');
   const [systemUserStatusFilter, setSystemUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [systemUserSearchLocal, setSystemUserSearchLocal] = useState('');
+  const [systemUsersVisibleLimit, setSystemUsersVisibleLimit] = useState<number>(DEFAULT_TABLE_PAGE_SIZE);
   const [systemUsersRemote, setSystemUsersRemote] = useState<UserRoleRecord[]>([]);
   const [systemUsersLocal, setSystemUsersLocal] = useState<LocalSystemUserEntry[]>(() =>
     readLocalSystemUsers(),
@@ -874,7 +891,48 @@ export function AdminDashboard({
     originalCode?: string,
   ): Promise<SaveWorkerResult> => {
     const result = await saveWorkerAtomic(input, isEdit, originalCode);
-    await refreshAll();
+    const updatedWorker: Worker = {
+      code: result.code,
+      name: input.name,
+      nameEn: input.nameEn || undefined,
+      nationalId: input.nationalId || undefined,
+      job: input.job,
+      company: input.company || undefined,
+      hireDate: input.hireDate || undefined,
+      health: input.health || undefined,
+      phone: input.phone || undefined,
+      emergency: input.emergency || undefined,
+      kin: input.kin || undefined,
+      status: input.status,
+      notes: input.notes || undefined,
+      isRehab: input.isRehab,
+      photoUrl: input.photoUrl || undefined,
+      idCardFrontImage: input.idCardFrontImage || undefined,
+      trainingCount: 0,
+      incidentCount: 0,
+      ppeCount: 0,
+      createdBy: user.uid,
+    };
+    const applyWorkers = (prev: Worker[]) => {
+      const targetCode = isEdit && originalCode ? originalCode : result.code;
+      const existing = prev.find((w) => w.code === targetCode);
+      const merged: Worker = existing
+        ? {
+            ...existing,
+            ...updatedWorker,
+            trainingCount: existing.trainingCount,
+            incidentCount: existing.incidentCount,
+            ppeCount: existing.ppeCount,
+          }
+        : updatedWorker;
+      const withoutOld = prev.filter((w) => w.code !== targetCode && w.code !== result.code);
+      return [merged, ...withoutOld];
+    };
+    setWorkers((prev) => applyWorkers(prev));
+    updateCacheEntry<{ workers: Worker[]; [k: string]: unknown }>(
+      'dashboard:initialSnapshot:v3',
+      (cur) => ({ ...cur, workers: applyWorkers(cur.workers || []) }),
+    );
     setActionBanner({
       type: result.status === 'duplicate_rehab' ? 'warning' : 'success',
       message: result.message,
@@ -890,7 +948,16 @@ export function AdminDashboard({
     if (!confirmed) return;
     try {
       await deleteWorkerAtomic(worker.code);
-      await refreshAll();
+      setWorkers((prev) => prev.filter((w) => w.code !== worker.code));
+      setRecords((prev) => prev.filter((r) => r.workerCode !== worker.code));
+      updateCacheEntry<{ workers: Worker[]; records: HseRecord[]; [k: string]: unknown }>(
+        'dashboard:initialSnapshot:v3',
+        (cur) => ({
+          ...cur,
+          workers: (cur.workers || []).filter((w) => w.code !== worker.code),
+          records: (cur.records || []).filter((r) => r.workerCode !== worker.code),
+        }),
+      );
       showNotice(`تم حذف العامل ${worker.code}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر حذف العامل.');
@@ -898,8 +965,25 @@ export function AdminDashboard({
   };
 
   const handleSaveRecord = async (input: RecordFormInput, workerName: string) => {
-    await addRecordAtomic(input, workerName);
-    await refreshAll();
+    const newId = await addRecordAtomic(input, workerName);
+    const localRec: HseRecord = {
+      id: newId || `local-${Date.now()}`,
+      workerCode: input.workerCode,
+      workerName,
+      kind: input.kind,
+      title: input.title,
+      subtitle: input.subtitle || undefined,
+      location: input.location || undefined,
+      quantity: input.quantity,
+      date: input.date,
+      notes: input.notes || undefined,
+      createdBy: user.uid,
+    };
+    setRecords((prev) => [localRec, ...prev]);
+    updateCacheEntry<{ records: HseRecord[]; [k: string]: unknown }>(
+      'dashboard:initialSnapshot:v3',
+      (cur) => ({ ...cur, records: [localRec, ...(cur.records || [])] }),
+    );
     showNotice('تمت إضافة السجل وربطه مباشرة بكود الـ QR الخاص بالعامل.');
   };
 
@@ -908,7 +992,11 @@ export function AdminDashboard({
     if (!confirmed) return;
     try {
       await deleteRecordAtomic(record);
-      await refreshAll();
+      setRecords((prev) => prev.filter((r) => r.id !== record.id));
+      updateCacheEntry<{ records: HseRecord[]; [k: string]: unknown }>(
+        'dashboard:initialSnapshot:v3',
+        (cur) => ({ ...cur, records: (cur.records || []).filter((r) => r.id !== record.id) }),
+      );
       showNotice('تم حذف السجل وتحديث عدّادات الكارنيه.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر حذف السجل.');
@@ -2148,13 +2236,42 @@ export function AdminDashboard({
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <button
                 type="button"
+                disabled={filteredSystemUsers.length === 0}
+                onClick={() => {
+                  const headers = ['الاسم', 'البريد الإلكتروني', 'الصلاحية / الدور', 'الحالة', 'الشركة'];
+                  const rows = filteredSystemUsers.map((u) => [
+                    u.displayName || '',
+                    u.email || '',
+                    getSystemUserRoleLabel(u),
+                    u.active ? 'نشط' : 'موقوف',
+                    u.company || '',
+                  ]);
+                  const csv = [headers, ...rows]
+                    .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+                    .join('\n');
+                  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `system-users-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+                title="تصدير كامل قائمة المستخدمين CSV"
+              >
+                <Download className="w-3.5 h-3.5" />
+                تصدير CSV
+              </button>
+              <button
+                type="button"
                 disabled={systemUsersRefreshing}
                 onClick={() => void loadSystemUsers(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl whitespace-nowrap cursor-pointer disabled:opacity-60 transition-colors"
-                title="تحديث قائمة المستخدمين"
+                title="تحديث يدوي لقائمة المستخدمين"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${systemUsersRefreshing ? 'animate-spin' : ''}`} />
-                تحديث
+                تحديث يدوي
               </button>
               <button
                 type="button"
@@ -2297,7 +2414,7 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {filteredSystemUsers.map((sysUser) => {
+                    {filteredSystemUsers.slice(0, systemUsersVisibleLimit).map((sysUser) => {
                       const initial = (sysUser.displayName || sysUser.email || 'U').trim().charAt(0).toUpperCase();
                       const roleLabel = getSystemUserRoleLabel(sysUser);
                       return (
@@ -2362,6 +2479,29 @@ export function AdminDashboard({
                     })}
                   </tbody>
                 </table>
+                {filteredSystemUsers.length > systemUsersVisibleLimit && (
+                  <div className="p-3.5 border-t border-white/15 bg-slate-950/35 flex flex-wrap items-center justify-between gap-2.5">
+                    <span className="text-[11px] text-slate-300 font-semibold">
+                      معروض {Math.min(systemUsersVisibleLimit, filteredSystemUsers.length)} من أصل {filteredSystemUsers.length} مستخدم
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSystemUsersVisibleLimit((prev) => prev + DEFAULT_TABLE_PAGE_SIZE)}
+                        className="px-3.5 py-1.5 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl cursor-pointer transition-colors"
+                      >
+                        عرض المزيد (+{DEFAULT_TABLE_PAGE_SIZE})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSystemUsersVisibleLimit(filteredSystemUsers.length)}
+                        className="px-3.5 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl cursor-pointer transition-colors"
+                      >
+                        تحميل الكل ({filteredSystemUsers.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>

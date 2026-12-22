@@ -11,7 +11,7 @@ const THIRTY_MIN_MS = 30 * 60 * 1000;
 export const CACHE_TTL = {
   DASHBOARD_SUMMARY_MS: THIRTY_MIN_MS, // 30 min for aggregated counts
   COLLECTION_PAGE_MS: THIRTY_MIN_MS, // 30 min for dashboard/collection snapshots
-  WORKER_PROFILE_MS: 5 * 60 * 1000, // 5 min for individual QR/worker profile
+  WORKER_PROFILE_MS: THIRTY_MIN_MS, // 30 min for individual QR/worker profile
   SETTINGS_MS: THIRTY_MIN_MS, // 30 min for static QR settings
   PERMITS_BY_DATE_MS: THIRTY_MIN_MS, // 30 min for date-scoped permits
   USERS_ROLES_MS: THIRTY_MIN_MS, // 30 min for Users & Roles list
@@ -19,13 +19,15 @@ export const CACHE_TTL = {
   ACTIVITY_TODAY_MS: THIRTY_MIN_MS, // 30 min for Supervisors Today Activity Log
 } as const;
 
+export const DEFAULT_TABLE_PAGE_SIZE = 15;
+
 export const PAGE_SIZES = {
-  WORKERS: 25,
-  RECORDS: 25,
-  PERMITS: 40,
-  PORTAL_ENTRIES: 30,
-  DAILY_COUNTS: 30,
-  INVENTORY: 40,
+  WORKERS: 15,
+  RECORDS: 15,
+  PERMITS: 15,
+  PORTAL_ENTRIES: 15,
+  DAILY_COUNTS: 15,
+  INVENTORY: 15,
   LEGACY_PROBE: 3,
 } as const;
 
@@ -245,6 +247,53 @@ export function invalidateCache(keyPrefix?: string): void {
 }
 
 /**
+ * Optimistic Local Update helper: mutates an existing memory + localStorage
+ * cache entry immediately after a successful C/U/D operation without triggering
+ * a full collection re-read.
+ */
+export function updateCacheEntry<T>(
+  key: string,
+  updater: (current: T) => T,
+  ttlMs: number = THIRTY_MIN_MS,
+  persistLocal = true,
+): boolean {
+  const lStore = typeof localStorage !== 'undefined' ? localStorage : undefined;
+  let existing = memoryCache.get(key) as CacheEntry<T> | undefined;
+  if (!existing && persistLocal) {
+    const stored = readFromStorage<T>(lStore, key);
+    if (stored) existing = stored;
+  }
+  if (!existing) return false;
+  const nextValue = updater(existing.value);
+  const nextEntry: CacheEntry<T> = {
+    value: nextValue,
+    fetchedAt: Date.now(),
+    expiresAt: Date.now() + ttlMs,
+  };
+  memoryCache.set(key, nextEntry);
+  if (persistLocal) {
+    writeToStorage(lStore, key, nextEntry);
+  }
+  return true;
+}
+
+/**
+ * Reads a cached value from memory or localStorage without hitting the network.
+ */
+export function peekCache<T>(key: string): T | null {
+  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
+  if (mem && Date.now() < mem.expiresAt) return mem.value;
+  if (typeof localStorage !== 'undefined') {
+    const stored = readFromStorage<T>(localStorage, key);
+    if (stored) {
+      memoryCache.set(key, stored);
+      return stored.value;
+    }
+  }
+  return null;
+}
+
+/**
  * Controlled TTL cache (memory + optional localStorage / sessionStorage)
  * with in-flight deduplication and quota breaker protection.
  */
@@ -289,12 +338,27 @@ export async function cachedFetch<T>(
     return existing;
   }
 
-  // On quota circuit open: fall back to stale local/memory cache if available before failing
+  // On quota circuit open: fall back to stale memory or localStorage cache before failing
   if (quotaTripped) {
     const staleMem = memoryCache.get(key) as CacheEntry<T> | undefined;
     if (staleMem) {
       metrics.cacheHits += 1;
       return { data: staleMem.value, source: 'cache', fetchedAt: staleMem.fetchedAt, expiresAt: staleMem.expiresAt };
+    }
+    if (lStore) {
+      try {
+        const raw = lStore.getItem(STORAGE_PREFIX + key);
+        if (raw) {
+          const parsed = JSON.parse(raw) as CacheEntry<T>;
+          if (parsed && 'value' in parsed) {
+            memoryCache.set(key, parsed);
+            metrics.cacheHits += 1;
+            return { data: parsed.value, source: 'cache', fetchedAt: parsed.fetchedAt, expiresAt: parsed.expiresAt };
+          }
+        }
+      } catch {
+        // Ignore corrupt storage entry
+      }
     }
   }
   assertQuotaAvailable(key);
@@ -436,4 +500,208 @@ function teardownListener(key: string): void {
   }
   metrics.listenerUnsubscribes += 1;
   metrics.activeListeners = activeListenerRegistry.size;
+}
+
+// ============================================================================
+// Unified Legacy & Migrated Data Normalizer (Safe Defaults + Auto Hours)
+// ============================================================================
+
+export type UnifiedArabicStatus = 'مفتوح' | 'مغلق';
+
+const CLOSED_STATUS_TOKENS = [
+  'closed',
+  'close',
+  'done',
+  'completed',
+  'complete',
+  'resolved',
+  'finished',
+  'dismantled',
+  'cancelled',
+  'canceled',
+  'archived',
+  'مغلق',
+  'مغلقة',
+  'تم الإغلاق',
+  'تم الاغلاق',
+  'مكتمل',
+  'مكتملة',
+  'منتهي',
+  'منتهية',
+  'تم الحل',
+  'مسدود',
+  'ملغي',
+  'تم الفك',
+];
+
+/**
+ * Unifies any legacy/migrated status string into Arabic 'مفتوح' or 'مغلق'.
+ */
+export function normalizeLegacyStatus(rawStatus: unknown): UnifiedArabicStatus {
+  const s = String(rawStatus ?? '').trim().toLowerCase();
+  if (!s) return 'مفتوح';
+  for (const token of CLOSED_STATUS_TOKENS) {
+    if (s === token || s.includes(token)) return 'مغلق';
+  }
+  return 'مفتوح';
+}
+
+function toSafeFiniteNumber(val: unknown, fallback = 0): number {
+  const n = typeof val === 'number' ? val : Number(String(val ?? '').trim());
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * Computes Weekly Lecture total hours safely: attendeesCount * 0.5
+ * whenever `totalHours` is missing or invalid in legacy records.
+ */
+export function computeWeeklyTotalHours(raw: {
+  totalHours?: unknown;
+  attendeesCount?: unknown;
+  attendance?: unknown;
+  quantity?: unknown;
+  attendees?: unknown;
+}): number {
+  const explicit = toSafeFiniteNumber(raw.totalHours, 0);
+  if (explicit > 0) return Number(explicit.toFixed(2));
+  const listCount = Array.isArray(raw.attendees) ? raw.attendees.length : 0;
+  const count =
+    listCount ||
+    toSafeFiniteNumber(raw.attendeesCount, 0) ||
+    toSafeFiniteNumber(raw.attendance, 0) ||
+    toSafeFiniteNumber(raw.quantity, 0);
+  return Number((count * 0.5).toFixed(2));
+}
+
+/**
+ * Computes Training total hours safely: traineesCount * durationHours
+ * whenever `totalTrainingHours` / `totalHours` is missing or invalid in legacy records.
+ */
+export function computeTrainingTotalHours(raw: {
+  totalHours?: unknown;
+  totalTrainingHours?: unknown;
+  traineesCount?: unknown;
+  trainees?: unknown;
+  quantity?: unknown;
+  durationHours?: unknown;
+}): number {
+  const explicit =
+    toSafeFiniteNumber(raw.totalTrainingHours, 0) ||
+    toSafeFiniteNumber(raw.totalHours, 0);
+  if (explicit > 0) return Number(explicit.toFixed(2));
+  const listCount = Array.isArray(raw.trainees) ? raw.trainees.length : 0;
+  const count =
+    listCount ||
+    toSafeFiniteNumber(raw.traineesCount, 0) ||
+    toSafeFiniteNumber(raw.quantity, 0);
+  const duration = toSafeFiniteNumber(raw.durationHours, 1) || 1;
+  return Number((count * duration).toFixed(2));
+}
+
+export interface NormalizedLegacyMeta {
+  unifiedStatus: UnifiedArabicStatus;
+  totalHours: number;
+  totalTrainingHours: number;
+  beforeImages: string[];
+  afterImages: string[];
+  injuryImages: string[];
+  accidentImages: string[];
+  idCardFrontImage: string;
+  closeDate: string;
+  isFatality: boolean;
+}
+
+function toSafeImageArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .filter((s) => /^https?:\/\//i.test(s) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s));
+}
+
+/**
+ * Applies safe optional defaults, unified Arabic status, and automatic hours calculations
+ * to any legacy or migrated record so missing new fields can never crash the UI.
+ */
+export function normalizeLegacyRecord<T extends Record<string, unknown>>(
+  raw: T,
+  moduleHint?: string,
+): T & { _normalized: NormalizedLegacyMeta } {
+  const unifiedStatus = normalizeLegacyStatus(raw?.status ?? raw?.state ?? raw?.condition);
+  const mod = String(moduleHint || raw?.module || '').toLowerCase();
+  const classificationStr = String(raw?.classification ?? raw?.severity ?? raw?.class ?? '').toLowerCase();
+  const isFatality =
+    Boolean(raw?.isFatality || raw?.fatality) ||
+    classificationStr.includes('fatality') ||
+    classificationStr.includes('وفاة');
+
+  const idCardRaw = typeof raw?.idCardFrontImage === 'string' ? raw.idCardFrontImage.trim() : '';
+  const idCardFrontImage =
+    idCardRaw && (/^https?:\/\//i.test(idCardRaw) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(idCardRaw))
+      ? idCardRaw
+      : '';
+
+  const closeDateRaw = raw?.closeDate ?? raw?.closedDate ?? raw?.closedAt ?? raw?.actualClosureDate;
+  const closeDate = typeof closeDateRaw === 'string' ? closeDateRaw.trim().slice(0, 10) : '';
+
+  const totalHours = mod.includes('weekly') || mod.includes('lecture')
+    ? computeWeeklyTotalHours(raw)
+    : toSafeFiniteNumber(raw?.totalHours, 0);
+
+  const totalTrainingHours = mod.includes('train') || mod.includes('induction')
+    ? computeTrainingTotalHours(raw)
+    : toSafeFiniteNumber(raw?.totalTrainingHours ?? raw?.totalHours, 0);
+
+  return {
+    ...raw,
+    _normalized: {
+      unifiedStatus,
+      totalHours,
+      totalTrainingHours,
+      beforeImages: toSafeImageArray(raw?.beforeImages),
+      afterImages: toSafeImageArray(raw?.afterImages),
+      injuryImages: toSafeImageArray(raw?.injuryImages),
+      accidentImages: toSafeImageArray(raw?.accidentImages),
+      idCardFrontImage,
+      closeDate,
+      isFatality,
+    },
+  };
+}
+
+/**
+ * Shared Canvas image compressor (strict cap: maxWidth <= 1200px, quality <= 0.7).
+ */
+export async function compressImageCanvas(
+  file: File,
+  maxWidth = 1200,
+  quality = 0.7,
+): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('الملف المختار ليس صورة صالحة.');
+  }
+  const safeMaxWidth = Math.min(1200, Math.max(120, maxWidth));
+  const safeQuality = Math.min(0.7, Math.max(0.2, quality));
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر قراءة ملف الصورة.'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 1;
+    const srcH = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, safeMaxWidth / srcW);
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور.');
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', safeQuality);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }

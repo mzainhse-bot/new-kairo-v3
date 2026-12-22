@@ -18,6 +18,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -66,6 +67,7 @@ import {
   type PortalEntryInput,
 } from '../lib/hseService';
 import { loadMigratedDashboardBundle } from '../lib/v3MigratedAdapter';
+import { DEFAULT_TABLE_PAGE_SIZE } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
 import { RmedLogo } from './RmedLogo';
 
@@ -5292,6 +5294,16 @@ export function PortalModuleView({
     accLocalVersion,
     weeklyLocalVersion,
   ]);
+
+  const [visibleLimit, setVisibleLimit] = useState<number>(DEFAULT_TABLE_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleLimit(DEFAULT_TABLE_PAGE_SIZE);
+  }, [moduleId, statusFilter, localSearch, globalSearch]);
+
+  const visibleEntries = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit],
+  );
 
   // Module KPI summaries
   const kpis = useMemo(() => {
@@ -13624,6 +13636,19 @@ export function PortalModuleView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void onRefresh()}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl cursor-pointer ${
+              isDarkGlass
+                ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
+                : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
+            }`}
+            title="تحديث يدوي للبيانات"
+          >
+            <RefreshCw className="w-4 h-4" />
+            تحديث يدوي
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             disabled={filtered.length === 0}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer ${
@@ -14580,7 +14605,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const hd = extractSafetyHarnessData(item);
                   const isRejected = item.status === 'Fail';
 
@@ -14715,7 +14740,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const ld = extractLiftingAccData(item);
                   const isRejected = item.status === 'Fail';
                   const daysLeft = daysUntil(ld.calibrationExpiryDate);
@@ -14902,7 +14927,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const ld = extractLiftingEquipData(item);
                   const eqStatus = ld.equipStatus || normalizeLiftingEquipStatus(item.status);
                   const calDays = daysUntil(ld.calibrationExpiryDate);
@@ -15102,7 +15127,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const hd = extractHeavyEquipData(item);
                   const eqStatus = hd.equipStatus || normalizeHeavyEquipStatus(item.status);
                   const calDays = daysUntil(hd.calibrationExpiryDate);
@@ -15319,7 +15344,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const pd = extractPowerToolData(item);
                   const ptStatus = pd.toolStatus || normalizePowerToolStatus(item.status);
                   const isRejected = ptStatus === 'Fail';
@@ -15495,7 +15520,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const fa = extractFirstAidData(item);
                   const ind = lookupFirstAidWorkerAndInduction(fa.injuredName, fa.workerCode);
                   const displayCode = fa.workerCode || ind.autoCode || '—';
@@ -15681,7 +15706,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const scf = extractScaffoldData(item);
                   const sStatus = scf.scaffoldStatus || normalizeScaffoldStatus(item.status);
                   return (
@@ -15834,7 +15859,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const nd = extractNcrData(item);
                   const nStatus = nd.status || normalizeNcrStatus(item.status);
                   return (
@@ -15950,7 +15975,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const od = extractObsData(item);
                   return (
                     <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
@@ -16106,7 +16131,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const nd = extractNearMissData(item);
                   return (
                     <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
@@ -16258,7 +16283,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const wd = extractWeeklyLectureData(item);
                   return (
                     <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
@@ -16406,7 +16431,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const ad = extractAccidentData(item);
                   const hasFatality = ad.accClasses.includes('Fatality');
                   const hasActivePermit =
@@ -16619,7 +16644,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const ed = extractElectricPanelData(item);
                   const displayCode =
                     item.reference || item.itemCode || `EP-${item.id.slice(-4).toUpperCase()}`;
@@ -16763,7 +16788,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const fd = extractFireExtinguisherData(item);
                   const displayCode = item.reference || item.itemCode || `#FE-${item.id.slice(-4).toUpperCase()}`;
                   const fStatus = fd.fireStatus || normalizeFireStatus(item.status);
@@ -16927,7 +16952,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const sd = extractStoreInspectionData(item);
                   const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
                   const isRejected = item.status === 'Fail';
@@ -17085,7 +17110,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const vd = extractVehicleData(item);
                   const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
                   const driverBadge = getLicenseExpiryBadge(vd.driverLicenseExpiry, true);
@@ -17326,7 +17351,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const imgs = extractEntryImages(item);
                   const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
                   return (
@@ -17437,7 +17462,7 @@ export function PortalModuleView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((item) => {
+                {visibleEntries.map((item) => {
                   const expDays = isInspection ? daysUntil(item.calExpiry) : null;
                   const swatch = SAFETY_COLOR_CODES.find((c) => c.value === item.colorCode)?.swatch;
 
@@ -17570,6 +17595,39 @@ export function PortalModuleView({
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {filtered.length > visibleEntries.length && (
+          <div
+            className={`p-3.5 border-t flex flex-wrap items-center justify-between gap-2.5 ${
+              isDarkGlass
+                ? 'border-white/15 bg-slate-950/35 text-slate-200'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <span className="text-[11px] font-semibold">
+              معروض {visibleEntries.length} من أصل {filtered.length} سجل (التحميل الافتراضي المحدود لحماية الحصة)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + DEFAULT_TABLE_PAGE_SIZE)}
+                className={`px-3.5 py-1.5 text-xs font-bold rounded-xl cursor-pointer transition-colors ${
+                  isDarkGlass
+                    ? 'text-white bg-white/10 hover:bg-white/20 border border-white/20'
+                    : 'text-[#0f223d] bg-white hover:bg-slate-100 border border-slate-300'
+                }`}
+              >
+                عرض المزيد (+{DEFAULT_TABLE_PAGE_SIZE})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(filtered.length)}
+                className="px-3.5 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl cursor-pointer transition-colors"
+              >
+                تحميل الكل ({filtered.length})
+              </button>
+            </div>
           </div>
         )}
       </section>

@@ -8,7 +8,6 @@ import {
   getDocs,
   increment,
   limit,
-  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -55,7 +54,6 @@ import {
 } from './v3MigratedAdapter';
 import type { AppUserRole } from './authErrors';
 import {
-  acquireDedupedListener,
   CACHE_TTL,
   cachedFetch,
   isQuotaError,
@@ -475,7 +473,7 @@ export async function loadPermitsForDate(date: string, forceRefresh = false): Pr
           ...(d.data() as Omit<Permit, 'id'>),
         }));
       },
-      { forceRefresh },
+      { forceRefresh, persistLocal: true },
     );
     return res.data;
   } catch (error) {
@@ -1147,9 +1145,38 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
       }
       return { card: null, records: [] };
     },
-    { forceRefresh },
+    { forceRefresh, persistLocal: true },
   );
   return res.data;
+}
+
+/**
+ * Single-document QR / deep-link lookup for any portal entry (1 read max, 30-min localStorage cache).
+ * Avoids loading entire collections when scanning a QR code for NCR, Observations, Accidents, Scaffolds, Lectures, etc.
+ */
+export async function loadPortalEntryById(
+  entryId: string,
+  forceRefresh = false,
+): Promise<PortalEntry | null> {
+  const cleanId = entryId.trim();
+  if (!cleanId) return null;
+  try {
+    const res = await cachedFetch<PortalEntry | null>(
+      `portalEntry:${cleanId}`,
+      CACHE_TTL.WORKER_PROFILE_MS,
+      async () => {
+        const snap = await getDoc(doc(db, 'portalEntries', cleanId));
+        recordNetworkQuery(1);
+        if (!snap.exists()) return null;
+        return { id: snap.id, ...(snap.data() as Omit<PortalEntry, 'id'>) };
+      },
+      { forceRefresh, persistLocal: true },
+    );
+    return res.data;
+  } catch (error) {
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    return null;
+  }
 }
 
 export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh = false): Promise<Worker | null> {
@@ -1165,7 +1192,7 @@ export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh 
         if (!snap.exists()) return null;
         return { ...(snap.data() as Worker), code: snap.id };
       },
-      { forceRefresh },
+      { forceRefresh, persistLocal: true },
     );
     return res.data;
   } catch (error) {
@@ -1175,10 +1202,8 @@ export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh 
 }
 
 /**
- * Deduplicated, ref-counted single-document listener.
- * Prevents duplicate onSnapshot subscriptions for the same worker badge,
- * guarantees clean unsubscribe when the last consumer unmounts,
- * and tears down immediately on quota exhaustion (zero retry loops).
+ * One-shot 30-min cached single-document lookup (replaces legacy onSnapshot listener).
+ * Zero persistent Firestore listeners remain active in the app.
  */
 export function subscribePublicCard(
   workerCode: string,
@@ -1187,25 +1212,19 @@ export function subscribePublicCard(
 ): Unsubscribe {
   const code = normalizeWorkerCode(workerCode);
   if (!code) return () => {};
-  return acquireDedupedListener<PublicCard>(
-    `publicCard:${code}`,
-    (emitData, emitError) =>
-      onSnapshot(
-        doc(db, 'publicCards', code),
-        (snap) => {
-          if (!snap.exists()) return;
-          emitData({ ...(snap.data() as PublicCard), code: snap.id });
-        },
-        (error) => {
-          emitError(error);
-        },
-      ),
-    onCard,
-    (error) => {
+  let cancelled = false;
+  void loadPublicQrProfile(code, false)
+    .then((res) => {
+      if (!cancelled && res.card) onCard(res.card);
+    })
+    .catch((error) => {
+      if (cancelled) return;
       if (onError) onError(error);
       else handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
-    },
-  );
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export interface SaveWorkerResult {

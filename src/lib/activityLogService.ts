@@ -3,7 +3,6 @@ import {
   doc,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -363,29 +362,23 @@ export async function loadTodayActivityLogs(
 }
 
 /**
- * Real-time listener strictly scoped to today (00:00:00 Africa/Cairo onwards).
+ * One-shot 30-min cached reader (replaces legacy onSnapshot listener to eliminate live read waste).
  */
 export function subscribeTodayActivityLogs(
   onData: (entries: ActivityLogEntry[]) => void,
   onError?: (err: unknown) => void,
 ): Unsubscribe {
-  const todayKey = getCairoDateKey();
-  return onSnapshot(
-    buildTodayQuery(),
-    (snap) => {
-      recordNetworkQuery(Math.max(1, snap.docs.length));
-      const rows = snap.docs
-        .map((d) => mapDocToEntry(d.id, d.data() as Record<string, unknown>))
-        .filter((e) => !e.dateKey || e.dateKey === todayKey);
-      onData(rows);
-    },
-    (err) => {
-      if (isQuotaError(err)) {
-        tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
-      }
-      onError?.(err);
-    },
-  );
+  let cancelled = false;
+  void loadTodayActivityLogs(new Date(), false)
+    .then((rows) => {
+      if (!cancelled) onData(rows);
+    })
+    .catch((err) => {
+      if (!cancelled) onError?.(err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export interface UserDailyContribution {

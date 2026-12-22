@@ -15,10 +15,10 @@ export function compressPortraitSource(
   }
 
   const attempts: Array<{ w: number; h: number; q: number }> = [
-    { w: 280, h: 340, q: 0.78 },
-    { w: 280, h: 340, q: 0.66 },
-    { w: 240, h: 292, q: 0.6 },
-    { w: 200, h: 244, q: 0.54 },
+    { w: 280, h: 340, q: 0.7 },
+    { w: 280, h: 340, q: 0.64 },
+    { w: 240, h: 292, q: 0.58 },
+    { w: 200, h: 244, q: 0.52 },
   ];
 
   const targetRatio = 280 / 340;
@@ -91,3 +91,5 @@ export function estimateDataUrlKb(dataUrl: string): number {
   const base64Part = dataUrl.split(',')[1] || '';
   return Math.max(1, Math.round((base64Part.length * 0.75) / 1024));
 }
+
+export { compressImageCanvas } from './readOptimizer';

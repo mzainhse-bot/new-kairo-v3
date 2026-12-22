@@ -22,8 +22,12 @@ import { db } from './firebase';
 import {
   CACHE_TTL,
   cachedFetch,
+  computeTrainingTotalHours,
+  computeWeeklyTotalHours,
   isQuotaCircuitOpen,
   isQuotaError,
+  normalizeLegacyRecord,
+  normalizeLegacyStatus,
   recordNetworkQuery,
   tripQuotaCircuit,
 } from './readOptimizer';
@@ -161,11 +165,11 @@ function normalizePermitStatus(val: unknown): PermitStatus {
 function normalizePortalStatus(val: unknown, fallback: PortalEntryStatus = 'Open'): PortalEntryStatus {
   const s = asStr(val, 40).toLowerCase();
   if (!s) return fallback;
-  if (s.includes('clos') || s.includes('مغلق') || s.includes('مكتمل') || s.includes('تم') || s.includes('dismantl')) return 'Closed';
+  if (normalizeLegacyStatus(s) === 'مغلق') return 'Closed';
   if (s.includes('progress') || s.includes('قيد') || s.includes('متابعة')) return 'InProgress';
   if (s.includes('fail') || s.includes('reject') || s.includes('unsafe') || s.includes('invalid') || s.includes('مرفوض') || s.includes('غير')) return 'Fail';
   if (s.includes('pass') || s.includes('safe') || s.includes('valid') || s.includes('ok') || s.includes('سليم') || s.includes('مطابق') || s.includes('erect')) return 'Pass';
-  if (s.includes('open') || s.includes('مفتوح') || s.includes('جديد')) return 'Open';
+  if (normalizeLegacyStatus(s) === 'مفتوح') return 'Open';
   return fallback;
 }
 
@@ -416,6 +420,7 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     notes: notes || undefined,
     isRehab: Boolean(raw.isRehab) || /rehab|تأهيل/i.test(notes),
     photoUrl: safeImg(pick(raw, ['photoUrl', 'photo', 'img', 'image', 'avatar'])) || undefined,
+    idCardFrontImage: safeImg(pick(raw, ['idCardFrontImage', 'idCardImage', 'nationalIdImage'])) || undefined,
     trainingCount: asNum(pick(raw, ['trainingCount', 'trainings']), 0),
     incidentCount: asNum(pick(raw, ['incidentCount', 'incidents']), 0),
     ppeCount: asNum(pick(raw, ['ppeCount', 'ppe']), 0),
@@ -464,15 +469,28 @@ export function mapMigratedTrainingToRecord(
     asStr(pick(raw, ['title', 'topic', 'course', 'trainingType', 'type', 'subject']), 160) ||
     (sourceCol === 'induction' ? 'توعية أولية (Induction)' : 'تدريب سلامة مهنية');
   const owner = asStr(pick(raw, ['trainer', 'instructor', 'reporter', 'by', 'safetyOfficer']), 120);
+  const quantity = Math.max(1, asNum(pick(raw, ['quantity', 'qty', 'attendance', 'count']), 1));
+  const durationHours = Math.max(0.5, asNum(pick(raw, ['durationHours', 'hours', 'duration']), 1));
+  const totalTrainingHours = computeTrainingTotalHours({
+    totalTrainingHours: pick(raw, ['totalTrainingHours']),
+    totalHours: pick(raw, ['totalHours']),
+    traineesCount: quantity,
+    trainees: raw.trainees,
+    durationHours,
+  });
+  const baseSubtitle = asStr(pick(raw, ['company', 'companyName', 'notes', 'desc']), 160);
+  const subtitle = totalTrainingHours > 0
+    ? [baseSubtitle, `${totalTrainingHours} ساعة تدريب`].filter(Boolean).join(' · ')
+    : baseSubtitle || undefined;
   return {
     id: `mig-${sourceCol}-${docId}`,
     workerCode,
     workerName,
     kind: 'training',
     title,
-    subtitle: asStr(pick(raw, ['company', 'companyName', 'notes', 'desc']), 200) || undefined,
+    subtitle,
     location: asStr(pick(raw, ['location', 'place', 'site', 'zone']), 120) || undefined,
-    quantity: Math.max(1, asNum(pick(raw, ['quantity', 'qty', 'attendance', 'count']), 1)),
+    quantity,
     date: normalizeDateStr(pick(raw, ['date', 'trainingDate', 'createdAt', '_migratedAt'])),
     notes: asStr(pick(raw, ['notes', 'remarks', 'desc']), 1000) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
@@ -514,6 +532,21 @@ function mapMigratedPortalDoc(
       ? 'Open'
       : 'Pass';
 
+  const normalized = normalizeLegacyRecord(raw, module);
+  const norm = normalized._normalized;
+  const computedHoursNote =
+    module === 'weekly' && norm.totalHours > 0 && !raw.totalHours
+      ? `إجمالي الساعات المحسوبة تلقائياً: ${computeWeeklyTotalHours(raw)}`
+      : '';
+  const mergedNotes = [asStr(pick(raw, ['notes', 'remarks', 'action', 'actionTaken']), 1400), computedHoursNote]
+    .filter(Boolean)
+    .join(' | ');
+  const classificationRaw = asStr(pick(raw, ['classification', 'class']), 160);
+  const classification =
+    norm.isFatality && !classificationRaw.toLowerCase().includes('fatality') && !classificationRaw.includes('وفاة')
+      ? [classificationRaw, 'حالة وفاة (Fatality)'].filter(Boolean).join(' - ')
+      : classificationRaw;
+
   return {
     id: `mig-${sourceCol}-${docId}`,
     module,
@@ -525,12 +558,12 @@ function mapMigratedPortalDoc(
     workerCode: asStr(pick(raw, ['workerCode', 'employeeCode', 'empCode', 'code']), 32) || undefined,
     workerName: asStr(pick(raw, ['workerName', 'employeeName', 'violator', 'name']), 120) || undefined,
     status: normalizePortalStatus(pick(raw, ['status', 'state', 'condition']), defaultStatus),
-    severity: normalizeSeverity(pick(raw, ['severity', 'class', 'classification', 'priority'])),
+    severity: norm.isFatality ? 'Critical' : normalizeSeverity(pick(raw, ['severity', 'class', 'classification', 'priority'])),
     quantity: Math.max(0, asNum(pick(raw, ['quantity', 'qty', 'count', 'attendance']), 1)),
     date: normalizeDateStr(pick(raw, ['date', 'inspectionDate', 'erectionDate', 'createdAt', '_migratedAt'])),
-    notes: asStr(pick(raw, ['notes', 'remarks', 'action', 'actionTaken']), 1500) || undefined,
+    notes: mergedNotes || undefined,
     dueDate: normalizeDateStr(pick(raw, ['dueDate', 'due'])) || undefined,
-    closeDate: normalizeDateStr(pick(raw, ['closeDate', 'closedDate'])) || undefined,
+    closeDate: norm.closeDate || normalizeDateStr(pick(raw, ['closeDate', 'closedDate'])) || undefined,
     colorCode: normalizeColorCode(pick(raw, ['colorCode', 'color'])) || undefined,
     serial: asStr(pick(raw, ['serial', 'serialNo', 'chassisNumber']), 80) || undefined,
     calExpiry: normalizeDateStr(pick(raw, ['calExpiry', 'calibrationExpiry', 'licenseExpiry', 'expiry'])) || undefined,
@@ -539,7 +572,7 @@ function mapMigratedPortalDoc(
     rootCause: asStr(pick(raw, ['rootCause', 'root']), 500) || undefined,
     correctiveAction: asStr(pick(raw, ['correctiveAction', 'corrective', 'action']), 500) || undefined,
     preventiveAction: asStr(pick(raw, ['preventiveAction', 'preventive']), 500) || undefined,
-    classification: asStr(pick(raw, ['classification', 'class']), 160) || undefined,
+    classification: classification || undefined,
     warningNo: asStr(pick(raw, ['warningNo', 'warning']), 40) || undefined,
     amount: asNum(pick(raw, ['amount', 'deduct', 'fine', 'deduction']), 0) || undefined,
     txType: asStr(pick(raw, ['txType', 'type']), 40) || undefined,

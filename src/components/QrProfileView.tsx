@@ -28,7 +28,6 @@ import {
   addRecordAtomic,
   loadPublicQrProfile,
   loadWorkerPrivateDetails,
-  subscribePublicCard,
 } from '../lib/hseService';
 import {
   buildQrUrl,
@@ -103,16 +102,7 @@ export function QrProfileView({
     void loadData();
   }, [code, loadData]);
 
-  // Live single-document sync (costs 1 read + real-time pushes ONLY when THIS worker changes)
-  useEffect(() => {
-    if (!card?.code) return;
-    const unsubscribe = subscribePublicCard(
-      card.code,
-      (updated) => setCard(updated),
-      () => {},
-    );
-    return unsubscribe;
-  }, [card?.code]);
+  // Zero live onSnapshot listeners: QR profile uses 30-min cached single-document getDoc reads.
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
