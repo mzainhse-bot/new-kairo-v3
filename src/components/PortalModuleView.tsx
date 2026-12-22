@@ -21,6 +21,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Trophy,
   Truck,
@@ -39,7 +40,6 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   ACCIDENT_CLASSES,
   EMP_VIOLATION_ACTIONS,
-  FIRST_AID_ACTIONS,
   INJURY_NATURES,
   INSPECTION_MODULE_IDS,
   NCW_CHECKLIST_ITEMS,
@@ -50,6 +50,7 @@ import {
   SCAFFOLD_TYPES,
   SEVERITY_LABELS,
   type HseRecord,
+  type InventoryItem,
   type MomActionItem,
   type Permit,
   type PortalEntry,
@@ -59,7 +60,12 @@ import {
   type SafetyColorCode,
   type Worker,
 } from '../types';
-import { deletePortalEntry, savePortalEntry, type PortalEntryInput } from '../lib/hseService';
+import {
+  deletePortalEntry,
+  dispenseInventoryItem,
+  savePortalEntry,
+  type PortalEntryInput,
+} from '../lib/hseService';
 import { loadMigratedDashboardBundle } from '../lib/v3MigratedAdapter';
 import { getTodayIso } from '../lib/validation';
 import { RmedLogo } from './RmedLogo';
@@ -2401,6 +2407,15 @@ const POWER_TOOL_TYPES = [
   'كمبريسور هواء',
 ] as const;
 
+const POWER_TOOL_MAINTENANCE_REASONS = [
+  'عطل في المحرك',
+  'تغيير شربون',
+  'تلف الكابل أو الفيشة',
+  'مشكلة في مفتاح التشغيل',
+  'صيانة دورية',
+  'تلف الواقي / المقبض',
+] as const;
+
 type PowerToolStatus = 'Pass' | 'Fail' | 'InProgress';
 type PowerToolTimelineEventType = 'entry' | 'inspection' | 'maintenance';
 
@@ -2410,6 +2425,7 @@ interface PowerToolTimelineEvent {
   type: PowerToolTimelineEventType;
   title: string;
   status?: PowerToolStatus;
+  maintenanceReason?: string;
   partReplaced?: string;
   performedBy?: string;
   notes?: string;
@@ -2424,9 +2440,11 @@ const POWER_TOOL_TIMELINE_LABELS: Record<PowerToolTimelineEventType, string> = {
 interface PowerToolExtraData {
   toolCode: string;
   serialNumber: string;
+  companyName: string;
   toolType: string;
   inspectorName: string;
   toolStatus: PowerToolStatus;
+  maintenanceReason: string;
   toolImages: string[];
   checklistImages: string[];
   timeline: PowerToolTimelineEvent[];
@@ -2477,9 +2495,11 @@ function writeLocalPowerToolMedia(keys: string[], data: PowerToolExtraData): voi
     const compact: Partial<PowerToolExtraData> = {
       toolCode: data.toolCode,
       serialNumber: data.serialNumber,
+      companyName: data.companyName,
       toolType: data.toolType,
       inspectorName: data.inspectorName,
       toolStatus: data.toolStatus,
+      maintenanceReason: data.maintenanceReason,
       toolImages: data.toolImages.slice(0, 6),
       checklistImages: data.checklistImages.slice(0, 6),
       timeline: data.timeline.slice(-25),
@@ -2540,6 +2560,14 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
       '',
   ).trim();
 
+  const companyName = String(
+    local.companyName ||
+      parsed.companyName ||
+      dyn.companyName ||
+      entry.contractor ||
+      '',
+  ).trim();
+
   const toolType = String(
     local.toolType ||
       parsed.toolType ||
@@ -2560,6 +2588,14 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
   const toolStatus = normalizePowerToolStatus(
     local.toolStatus || parsed.toolStatus || parsed.status || entry.status,
   );
+
+  const maintenanceReason = String(
+    local.maintenanceReason ||
+      parsed.maintenanceReason ||
+      dyn.maintenanceReason ||
+      (toolStatus === 'InProgress' ? entry.notes : '') ||
+      '',
+  ).trim();
 
   const toolImages = collect(
     [local.toolImages, parsed.toolImages, dyn.toolImages, parsed.images, dyn.images],
@@ -2594,6 +2630,7 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
       type: validType,
       title: evTitle,
       status: obj.status ? normalizePowerToolStatus(obj.status) : undefined,
+      maintenanceReason: obj.maintenanceReason ? String(obj.maintenanceReason).trim() : undefined,
       partReplaced: obj.partReplaced ? String(obj.partReplaced).trim() : undefined,
       performedBy: obj.performedBy ? String(obj.performedBy).trim() : undefined,
       notes: obj.notes ? String(obj.notes).trim() : undefined,
@@ -2609,7 +2646,13 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
       title: 'دخول الأداة الكهربائية إلى الموقع',
       status: toolStatus,
       performedBy: inspectorName || undefined,
-      notes: [toolType, serialNumber ? `سيريال: ${serialNumber}` : ''].filter(Boolean).join(' — '),
+      notes: [
+        toolType,
+        companyName ? `الشركة: ${companyName}` : '',
+        serialNumber ? `سيريال: ${serialNumber}` : '',
+      ]
+        .filter(Boolean)
+        .join(' — '),
     });
     timeline.push(
       toolStatus === 'InProgress'
@@ -2617,10 +2660,15 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
             id: `pt-maint-${entry.id}`,
             date: baseDate,
             type: 'maintenance',
-            title: 'تحويل الأداة إلى تحت الصيانة',
+            title: maintenanceReason
+              ? `تحويل الأداة إلى تحت الصيانة — ${maintenanceReason}`
+              : 'تحويل الأداة إلى تحت الصيانة',
             status: 'InProgress',
+            maintenanceReason: maintenanceReason || undefined,
             performedBy: inspectorName || undefined,
-            notes: 'الأداة قيد الصيانة وإيقاف التشغيل لحين الإصلاح وإعادة الفحص.',
+            notes: maintenanceReason
+              ? `سبب الصيانة: ${maintenanceReason}`
+              : 'الأداة قيد الصيانة وإيقاف التشغيل لحين الإصلاح وإعادة الفحص.',
           }
         : {
             id: `pt-check-${entry.id}`,
@@ -2642,9 +2690,11 @@ function extractPowerToolData(entry: PortalEntry): PowerToolExtraData {
   return {
     toolCode,
     serialNumber,
+    companyName,
     toolType,
     inspectorName,
     toolStatus,
+    maintenanceReason,
     toolImages,
     checklistImages,
     timeline,
@@ -2655,9 +2705,11 @@ function buildSafePowerToolExtraJson(data: PowerToolExtraData): string {
   const base: Record<string, unknown> = {
     toolCode: data.toolCode,
     serialNumber: data.serialNumber,
+    companyName: data.companyName,
     toolType: data.toolType,
     inspectorName: data.inspectorName,
     toolStatus: data.toolStatus,
+    maintenanceReason: data.maintenanceReason,
     timeline: data.timeline.slice(-20),
   };
   const tryAttach = (key: string, val: unknown) => {
@@ -2669,6 +2721,394 @@ function buildSafePowerToolExtraJson(data: PowerToolExtraData): string {
   if (data.toolImages.length > 0) tryAttach('toolImages', data.toolImages.slice(0, 4));
   if (data.checklistImages.length > 0) tryAttach('checklistImages', data.checklistImages.slice(0, 4));
   return JSON.stringify(base);
+}
+
+const FIRST_AID_INJURY_TYPES = [
+  'جرح',
+  'حرق',
+  'سقوط',
+  'إصابة عين',
+  'إصابة رأس',
+  'التواء',
+  'أخرى',
+] as const;
+
+const FIRST_AID_CLINIC_ACTIONS = [
+  'علاج في العيادة',
+  'إرسال إلى المستشفى',
+  'راحة مع المتابعة',
+] as const;
+
+interface FirstAidExtraData {
+  injuredName: string;
+  workerCode: string;
+  jobTitle: string;
+  companyName: string;
+  injuryTime: string;
+  injuryType: string;
+  injuredBodyPart: string;
+  actionTaken: string;
+  firstAiderName: string;
+  dispensedMedId: string;
+  dispensedMedication: string;
+  dispensedQty: number;
+  dispensedUnit: string;
+  incidentDescription: string;
+}
+
+const LOCAL_FIRST_AID_KEY = 'rmed_first_aid_records_v1';
+const LOCAL_CLINIC_STOCK_ADJUST_KEY = 'rmed_clinic_stock_adjust_v1';
+
+function nowDateTimeLocal(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatFirstAidDateTime(val?: string): string {
+  const clean = String(val || '').trim();
+  if (!clean) return '—';
+  if (clean.includes('T')) {
+    const [dPart, tPart] = clean.split('T');
+    return `${dPart} · ${(tPart || '').slice(0, 5)}`;
+  }
+  return clean;
+}
+
+function readLocalFirstAidMap(): Record<string, Partial<FirstAidExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_FIRST_AID_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<FirstAidExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalFirstAidData(keys: string[]): Partial<FirstAidExtraData> {
+  const map = readLocalFirstAidMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalFirstAidData(keys: string[], data: FirstAidExtraData): void {
+  try {
+    const map = readLocalFirstAidMap();
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = { ...data };
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 120) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 120));
+      window.localStorage.setItem(LOCAL_FIRST_AID_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_FIRST_AID_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota errors safely
+  }
+}
+
+function readLocalClinicStockAdjustments(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CLINIC_STOCK_ADJUST_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function applyLocalClinicStockDeduction(medId: string, medName: string, deductQty: number): void {
+  if (deductQty <= 0) return;
+  const cleanId = medId.trim();
+  const cleanName = medName.trim();
+  if (!cleanId && !cleanName) return;
+
+  try {
+    const adjMap = readLocalClinicStockAdjustments();
+    const key = cleanId || `name:${cleanName.toLowerCase()}`;
+    adjMap[key] = (Number(adjMap[key]) || 0) + deductQty;
+    window.localStorage.setItem(LOCAL_CLINIC_STOCK_ADJUST_KEY, JSON.stringify(adjMap));
+  } catch {
+    // Ignore storage restriction
+  }
+
+  // Also reflect deduction immediately inside existing 30-min snapshot cache (0 extra reads)
+  const updateSnapshotStorage = (storage: Storage | undefined, storageKey: string, rootProp: 'value' | 'data') => {
+    try {
+      if (!storage) return;
+      const raw = storage.getItem(storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const container = parsed?.[rootProp] as { inventoryItems?: InventoryItem[] } | undefined;
+      if (!container || !Array.isArray(container.inventoryItems)) return;
+      let changed = false;
+      container.inventoryItems = container.inventoryItems.map((it) => {
+        if (it.scope !== 'clinic') return it;
+        const matches =
+          (cleanId && it.id === cleanId) ||
+          (cleanName && it.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (!matches) return it;
+        changed = true;
+        return { ...it, qty: Math.max(0, (Number(it.qty) || 0) - deductQty) };
+      });
+      if (changed) {
+        storage.setItem(storageKey, JSON.stringify(parsed));
+      }
+    } catch {
+      // Ignore storage write issue
+    }
+  };
+
+  if (typeof sessionStorage !== 'undefined') {
+    updateSnapshotStorage(sessionStorage, 'rmed_ro_cache_v2:dashboard:initialSnapshot:v3', 'value');
+  }
+  if (typeof localStorage !== 'undefined') {
+    updateSnapshotStorage(localStorage, 'rmed_ro_cache_v2:dashboard:initialSnapshot:v3', 'value');
+    updateSnapshotStorage(localStorage, 'rmed:cache:dashboard:initialSnapshot:v3', 'data');
+  }
+}
+
+function loadCachedClinicInventoryItems(entries: PortalEntry[]): InventoryItem[] {
+  const byId = new Map<string, InventoryItem>();
+  const readSnapItems = (raw: string | null, rootProp: 'value' | 'data') => {
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const container = parsed?.[rootProp] as { inventoryItems?: InventoryItem[] } | undefined;
+      const items = container?.inventoryItems;
+      if (!Array.isArray(items)) return;
+      for (const it of items) {
+        if (!it || it.scope !== 'clinic') continue;
+        if (!byId.has(it.id)) {
+          byId.set(it.id, { ...it, qty: Math.max(0, Number(it.qty) || 0) });
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+  };
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      readSnapItems(sessionStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3'), 'value');
+    }
+    if (typeof localStorage !== 'undefined') {
+      readSnapItems(localStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3'), 'value');
+      readSnapItems(localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3'), 'data');
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+
+  // Fallback/Merge: derive net balances from clinic log entries when snapshot inventoryItems has none
+  if (byId.size === 0) {
+    const derived = new Map<string, InventoryItem>();
+    for (const e of entries) {
+      if (e.module !== 'clinic') continue;
+      const rawTitle = (e.title || '').trim();
+      const cleanedName = rawTitle
+        .replace(/^وارد:\s*/i, '')
+        .replace(/^صرف دواء:\s*/i, '')
+        .trim();
+      if (!cleanedName) continue;
+      const key = cleanedName.toLowerCase();
+      const isInbound =
+        e.txType === 'inbound' || rawTitle.startsWith('وارد:');
+      const delta = isInbound ? Math.max(0, Number(e.quantity) || 0) : -Math.max(0, Number(e.quantity) || 0);
+      const existing = derived.get(key);
+      if (existing) {
+        existing.qty = Math.max(0, existing.qty + delta);
+      } else {
+        derived.set(key, {
+          id: `clinic-log-${encodeURIComponent(key)}`,
+          scope: 'clinic',
+          name: cleanedName,
+          category: e.subType || 'أدوية العيادة',
+          unit: e.subType || 'وحدة',
+          qty: Math.max(0, delta),
+          minStock: 5,
+          expiryDate: e.calExpiry || undefined,
+          lastSupplier: e.contractor || undefined,
+          lastInboundDate: e.date || undefined,
+          createdBy: e.createdBy || '',
+        });
+      }
+    }
+    const adj = readLocalClinicStockAdjustments();
+    for (const item of derived.values()) {
+      const deducted = Number(adj[item.id] || adj[`name:${item.name.toLowerCase()}`] || 0);
+      item.qty = Math.max(0, item.qty - deducted);
+      byId.set(item.id, item);
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+}
+
+function extractFirstAidData(entry: PortalEntry): FirstAidExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalFirstAidData([entry.id, entry.workerCode || '', entry.reference || '']);
+
+  const injuredName = String(
+    local.injuredName ||
+      parsed.injuredName ||
+      dyn.injuredName ||
+      entry.workerName ||
+      '',
+  ).trim();
+
+  const workerCode = String(
+    local.workerCode ||
+      parsed.workerCode ||
+      dyn.workerCode ||
+      entry.workerCode ||
+      entry.reference ||
+      '',
+  ).trim();
+
+  const jobTitle = String(
+    local.jobTitle ||
+      parsed.jobTitle ||
+      dyn.jobTitle ||
+      entry.classification ||
+      '',
+  ).trim();
+
+  const companyName = String(
+    local.companyName ||
+      parsed.companyName ||
+      dyn.companyName ||
+      entry.contractor ||
+      '',
+  ).trim();
+
+  const injuryTime = String(
+    local.injuryTime ||
+      parsed.injuryTime ||
+      dyn.injuryTime ||
+      entry.date ||
+      '',
+  ).trim();
+
+  const injuryType = String(
+    local.injuryType ||
+      parsed.injuryType ||
+      dyn.injuryType ||
+      entry.injuryNature ||
+      FIRST_AID_INJURY_TYPES[0],
+  ).trim();
+
+  const injuredBodyPart = String(
+    local.injuredBodyPart ||
+      parsed.injuredBodyPart ||
+      dyn.injuredBodyPart ||
+      entry.bodyPart ||
+      '',
+  ).trim();
+
+  const rawAction = String(
+    local.actionTaken ||
+      parsed.actionTaken ||
+      dyn.actionTaken ||
+      entry.subType ||
+      FIRST_AID_CLINIC_ACTIONS[0],
+  ).trim();
+  const actionTaken = rawAction.includes('مستشفى') || rawAction.toLowerCase().includes('hospital')
+    ? 'إرسال إلى المستشفى'
+    : rawAction.includes('راحة') || rawAction.toLowerCase().includes('rest')
+      ? 'راحة مع المتابعة'
+      : rawAction.includes('عيادة') || rawAction.includes('موقع') || rawAction.toLowerCase().includes('site')
+        ? 'علاج في العيادة'
+        : rawAction || FIRST_AID_CLINIC_ACTIONS[0];
+
+  const firstAiderName = String(
+    local.firstAiderName ||
+      parsed.firstAiderName ||
+      dyn.firstAiderName ||
+      entry.owner ||
+      '',
+  ).trim();
+
+  const dispensedMedId = String(
+    local.dispensedMedId ||
+      parsed.dispensedMedId ||
+      dyn.dispensedMedId ||
+      '',
+  ).trim();
+
+  const dispensedMedication = String(
+    local.dispensedMedication ||
+      parsed.dispensedMedication ||
+      dyn.dispensedMedication ||
+      '',
+  ).trim();
+
+  const rawDispQty =
+    local.dispensedQty ?? parsed.dispensedQty ?? dyn.dispensedQty ?? (dispensedMedication ? entry.quantity : 0);
+  const dispensedQty = Math.max(0, Math.round(Number(rawDispQty) || 0));
+
+  const dispensedUnit = String(
+    local.dispensedUnit ||
+      parsed.dispensedUnit ||
+      dyn.dispensedUnit ||
+      '',
+  ).trim();
+
+  const incidentDescription = String(
+    local.incidentDescription ||
+      parsed.incidentDescription ||
+      dyn.incidentDescription ||
+      entry.notes ||
+      entry.title ||
+      '',
+  ).trim();
+
+  return {
+    injuredName,
+    workerCode,
+    jobTitle,
+    companyName,
+    injuryTime,
+    injuryType,
+    injuredBodyPart,
+    actionTaken,
+    firstAiderName,
+    dispensedMedId,
+    dispensedMedication,
+    dispensedQty,
+    dispensedUnit,
+    incidentDescription,
+  };
+}
+
+function buildSafeFirstAidExtraJson(data: FirstAidExtraData): string {
+  return JSON.stringify({
+    injuredName: data.injuredName,
+    workerCode: data.workerCode,
+    jobTitle: data.jobTitle,
+    companyName: data.companyName,
+    injuryTime: data.injuryTime,
+    injuryType: data.injuryType,
+    injuredBodyPart: data.injuredBodyPart,
+    actionTaken: data.actionTaken,
+    firstAiderName: data.firstAiderName,
+    dispensedMedId: data.dispensedMedId,
+    dispensedMedication: data.dispensedMedication,
+    dispensedQty: data.dispensedQty,
+    dispensedUnit: data.dispensedUnit,
+    incidentDescription: data.incidentDescription.slice(0, 1200),
+  }).slice(0, 3900);
 }
 
 function normalizeArabicLookup(text?: string): string {
@@ -2736,6 +3176,7 @@ export function PortalModuleView({
   const isLiftingEquip = moduleId === 'lifting_equipment';
   const isHeavyEquip = moduleId === 'heavy_equipment';
   const isPowerTool = moduleId === 'power_tools';
+  const isFirstAid = moduleId === 'first_aid';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -2746,7 +3187,8 @@ export function PortalModuleView({
     isLiftingAcc ||
     isLiftingEquip ||
     isHeavyEquip ||
-    isPowerTool;
+    isPowerTool ||
+    isFirstAid;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -2763,6 +3205,7 @@ export function PortalModuleView({
   const [viewingLiftingEquipEntry, setViewingLiftingEquipEntry] = useState<PortalEntry | null>(null);
   const [viewingHeavyEquipEntry, setViewingHeavyEquipEntry] = useState<PortalEntry | null>(null);
   const [viewingPowerToolEntry, setViewingPowerToolEntry] = useState<PortalEntry | null>(null);
+  const [viewingFirstAidEntry, setViewingFirstAidEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
@@ -2770,6 +3213,23 @@ export function PortalModuleView({
   const [liftingEquipLocalVersion, setLiftingEquipLocalVersion] = useState(0);
   const [heavyEquipLocalVersion, setHeavyEquipLocalVersion] = useState(0);
   const [powerToolLocalVersion, setPowerToolLocalVersion] = useState(0);
+  const [firstAidLocalVersion, setFirstAidLocalVersion] = useState(0);
+  const [firstAidData, setFirstAidData] = useState<FirstAidExtraData>({
+    injuredName: '',
+    workerCode: '',
+    jobTitle: '',
+    companyName: '',
+    injuryTime: nowDateTimeLocal(),
+    injuryType: FIRST_AID_INJURY_TYPES[0],
+    injuredBodyPart: '',
+    actionTaken: FIRST_AID_CLINIC_ACTIONS[0],
+    firstAiderName: '',
+    dispensedMedId: '',
+    dispensedMedication: '',
+    dispensedQty: 1,
+    dispensedUnit: '',
+    incidentDescription: '',
+  });
   const [liftingAccAudioMuted, setLiftingAccAudioMuted] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(LIFTING_ACC_AUDIO_MUTED_KEY) === '1';
@@ -2873,9 +3333,11 @@ export function PortalModuleView({
   const [powerToolData, setPowerToolData] = useState<PowerToolExtraData>({
     toolCode: '',
     serialNumber: '',
+    companyName: '',
     toolType: POWER_TOOL_TYPES[0],
     inspectorName: '',
     toolStatus: 'Pass',
+    maintenanceReason: '',
     toolImages: [],
     checklistImages: [],
     timeline: [],
@@ -2886,6 +3348,7 @@ export function PortalModuleView({
     useState<PowerToolTimelineEventType>('inspection');
   const [newPtTimelineDate, setNewPtTimelineDate] = useState<string>(getTodayIso());
   const [newPtTimelineStatus, setNewPtTimelineStatus] = useState<PowerToolStatus>('Pass');
+  const [newPtTimelineReason, setNewPtTimelineReason] = useState<string>('');
   const [newPtTimelinePart, setNewPtTimelinePart] = useState<string>('');
   const [newPtTimelineTitle, setNewPtTimelineTitle] = useState<string>('');
   const [newPtTimelineBy, setNewPtTimelineBy] = useState<string>('');
@@ -3071,7 +3534,7 @@ export function PortalModuleView({
 
   // Read V3 induction records from existing 30-min cache ONLY (0 extra Firestore reads)
   useEffect(() => {
-    if (!isVehicles && !isHeavyEquip) return;
+    if (!isVehicles && !isHeavyEquip && !isFirstAid) return;
     let active = true;
     void loadMigratedDashboardBundle({ includeClinic: true })
       .then((bundle) => {
@@ -3085,7 +3548,7 @@ export function PortalModuleView({
     return () => {
       active = false;
     };
-  }, [isVehicles, isHeavyEquip]);
+  }, [isVehicles, isHeavyEquip, isFirstAid]);
 
   // Reset lightbox zoom when changing slide or opening
   useEffect(() => {
@@ -3114,7 +3577,10 @@ export function PortalModuleView({
       const leExtra = isLiftingEquip ? extractLiftingEquipData(e) : null;
       const heExtra = isHeavyEquip ? extractHeavyEquipData(e) : null;
       const ptExtra = isPowerTool ? extractPowerToolData(e) : null;
-      if (isFireExtinguisher && statusFilter !== 'all') {
+      const faExtra = isFirstAid ? extractFirstAidData(e) : null;
+      if (isFirstAid) {
+        // Status field is removed from First Aid; never drop entries on statusFilter
+      } else if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
       } else if (isLiftingEquip && statusFilter !== 'all') {
@@ -3176,7 +3642,12 @@ export function PortalModuleView({
               .includes(q)
           : false) ||
         (ptExtra
-          ? `${ptExtra.toolCode} ${ptExtra.serialNumber} ${ptExtra.toolType} ${ptExtra.inspectorName}`
+          ? `${ptExtra.toolCode} ${ptExtra.serialNumber} ${ptExtra.companyName} ${ptExtra.toolType} ${ptExtra.inspectorName} ${ptExtra.maintenanceReason}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (faExtra
+          ? `${faExtra.injuredName} ${faExtra.workerCode} ${faExtra.jobTitle} ${faExtra.companyName} ${faExtra.injuryTime} ${faExtra.injuryType} ${faExtra.injuredBodyPart} ${faExtra.actionTaken} ${faExtra.firstAiderName} ${faExtra.dispensedMedication} ${faExtra.incidentDescription}`
               .toLowerCase()
               .includes(q)
           : false)
@@ -3196,6 +3667,7 @@ export function PortalModuleView({
     isLiftingEquip,
     isHeavyEquip,
     isPowerTool,
+    isFirstAid,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
@@ -3203,6 +3675,7 @@ export function PortalModuleView({
     liftingEquipLocalVersion,
     heavyEquipLocalVersion,
     powerToolLocalVersion,
+    firstAidLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -3318,6 +3791,105 @@ export function PortalModuleView({
     }
     return { checked: true, attended: false };
   };
+
+  const lookupFirstAidWorkerAndInduction = (
+    nameQuery?: string,
+    codeQuery?: string,
+  ): {
+    checked: boolean;
+    attended: boolean;
+    matchedWorker?: Worker;
+    detail?: string;
+    autoCode?: string;
+    autoJob?: string;
+    autoCompany?: string;
+  } => {
+    const rawCode = String(codeQuery || '').trim();
+    const rawName = String(nameQuery || '').trim();
+    const cleanCode = rawCode.toLowerCase();
+    const cleanName = normalizeArabicLookup(rawName);
+    // Treat rawName as potential code when searching in the single "اسم المصاب" search box
+    const maybeCodeFromName = rawName.toLowerCase();
+
+    if (!cleanCode && !cleanName) {
+      return { checked: false, attended: false };
+    }
+
+    const matchedWorker = workers.find((w) => {
+      const wCode = String(w.code || '').trim().toLowerCase();
+      const wName = normalizeArabicLookup(w.name);
+      const wNameEn = normalizeArabicLookup(w.nameEn);
+      if (cleanCode && wCode === cleanCode) return true;
+      if (maybeCodeFromName && wCode === maybeCodeFromName) return true;
+      if (cleanName && (wName === cleanName || (wNameEn && wNameEn === cleanName))) return true;
+      return false;
+    });
+
+    const effectiveCode = matchedWorker?.code || rawCode;
+    const effectiveName = matchedWorker?.name || rawName;
+    const codeKey = effectiveCode.trim().toLowerCase();
+    const nameKey = normalizeArabicLookup(effectiveName);
+
+    let attended = false;
+    let detail: string | undefined;
+
+    if (codeKey && inductionIndex.codes.has(codeKey)) {
+      attended = true;
+      detail = inductionIndex.detailByKey.get(`c:${codeKey}`);
+    } else if (nameKey && inductionIndex.names.has(nameKey)) {
+      attended = true;
+      detail = inductionIndex.detailByKey.get(`n:${nameKey}`);
+    } else if (nameKey && nameKey.length >= 4) {
+      for (const n of inductionIndex.names) {
+        if (n.length >= 4 && (n.includes(nameKey) || nameKey.includes(n))) {
+          attended = true;
+          detail = inductionIndex.detailByKey.get(`n:${n}`);
+          break;
+        }
+      }
+    }
+
+    return {
+      checked: true,
+      attended,
+      matchedWorker,
+      detail,
+      autoCode: matchedWorker?.code || '',
+      autoJob: matchedWorker?.job || '',
+      autoCompany: matchedWorker?.company || '',
+    };
+  };
+
+  const firstAidClinicStock = useMemo(
+    () => (isFirstAid ? loadCachedClinicInventoryItems(entries) : []),
+    [isFirstAid, entries, firstAidLocalVersion],
+  );
+
+  const firstAidFormInduction = useMemo(() => {
+    if (!isFirstAid || !modalOpen) return { checked: false, attended: false };
+    return lookupFirstAidWorkerAndInduction(firstAidData.injuredName, firstAidData.workerCode);
+  }, [isFirstAid, modalOpen, firstAidData.injuredName, firstAidData.workerCode, workers, inductionIndex]);
+
+  const firstAidStats = useMemo(() => {
+    if (!isFirstAid) {
+      return { clinicCount: 0, hospitalCount: 0, restCount: 0, registeredCount: 0, unregisteredCount: 0 };
+    }
+    let clinicCount = 0;
+    let hospitalCount = 0;
+    let restCount = 0;
+    let registeredCount = 0;
+    let unregisteredCount = 0;
+    for (const e of moduleEntries) {
+      const fd = extractFirstAidData(e);
+      if (fd.actionTaken === 'إرسال إلى المستشفى') hospitalCount += 1;
+      else if (fd.actionTaken === 'راحة مع المتابعة') restCount += 1;
+      else clinicCount += 1;
+      const ind = lookupFirstAidWorkerAndInduction(fd.injuredName, fd.workerCode);
+      if (ind.attended) registeredCount += 1;
+      else unregisteredCount += 1;
+    }
+    return { clinicCount, hospitalCount, restCount, registeredCount, unregisteredCount };
+  }, [isFirstAid, moduleEntries, firstAidLocalVersion, workers, inductionIndex]);
 
   const checkHeavyOperatorInduction = (
     operatorLicenseOrCode?: string,
@@ -4115,15 +4687,33 @@ export function PortalModuleView({
     setPowerToolData({
       toolCode: nextPowerToolCode,
       serialNumber: '',
+      companyName: '',
       toolType: POWER_TOOL_TYPES[0],
       inspectorName: '',
       toolStatus: 'Pass',
+      maintenanceReason: '',
       toolImages: [],
       checklistImages: [],
       timeline: [],
     });
     setIsDraggingPowerTool(false);
     setIsDraggingPowerChk(false);
+    setFirstAidData({
+      injuredName: '',
+      workerCode: '',
+      jobTitle: '',
+      companyName: '',
+      injuryTime: nowDateTimeLocal(),
+      injuryType: FIRST_AID_INJURY_TYPES[0],
+      injuredBodyPart: '',
+      actionTaken: FIRST_AID_CLINIC_ACTIONS[0],
+      firstAiderName: '',
+      dispensedMedId: '',
+      dispensedMedication: '',
+      dispensedQty: 1,
+      dispensedUnit: '',
+      incidentDescription: '',
+    });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
       size: FIRE_EXTINGUISHER_SIZES[1],
@@ -4165,7 +4755,9 @@ export function PortalModuleView({
                   ? nextHeavyCode
                   : isPowerTool
                     ? nextPowerToolCode
-                    : refCode,
+                    : isFirstAid
+                      ? ''
+                      : refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -4181,7 +4773,9 @@ export function PortalModuleView({
         isHeavyEquip ||
         isPowerTool
           ? 'Pass'
-          : meta.defaultStatus,
+          : isFirstAid
+            ? 'Closed'
+            : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
@@ -4235,7 +4829,7 @@ export function PortalModuleView({
             : moduleId === 'employee_violation'
               ? EMP_VIOLATION_ACTIONS[0]
               : moduleId === 'first_aid'
-                ? FIRST_AID_ACTIONS[0]
+                ? FIRST_AID_CLINIC_ACTIONS[0]
                 : isFireExtinguisher
                   ? FIRE_EXTINGUISHER_TYPES[0]
                   : isElectricPanel
@@ -4327,6 +4921,16 @@ export function PortalModuleView({
     if (extractedPT) {
       setPowerToolData(extractedPT);
     }
+    const extractedFA = isFirstAid ? extractFirstAidData(entry) : null;
+    if (extractedFA) {
+      const indLookup = lookupFirstAidWorkerAndInduction(extractedFA.injuredName, extractedFA.workerCode);
+      setFirstAidData({
+        ...extractedFA,
+        workerCode: extractedFA.workerCode || indLookup.autoCode || '',
+        jobTitle: extractedFA.jobTitle || indLookup.autoJob || '',
+        companyName: extractedFA.companyName || indLookup.autoCompany || '',
+      });
+    }
     setForm({
       module: moduleId,
       title: entry.title,
@@ -4336,41 +4940,47 @@ export function PortalModuleView({
         extractedLE?.equipmentCode ||
         extractedL?.toolCode ||
         extractedH?.harnessCode ||
+        extractedFA?.workerCode ||
         entry.reference ||
         entry.itemCode ||
         '',
       location: extractedF
         ? extractedF.location
-        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
+        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isFirstAid
           ? ''
           : entry.location || '',
-      contractor: extractedHE
-        ? extractedHE.companyName
-        : extractedLE
-          ? extractedLE.companyName
-          : extractedH
-            ? extractedH.company
-            : extractedF
-              ? extractedF.company
-              : isLiftingAcc || isPowerTool
-                ? ''
-                : entry.contractor || '',
+      contractor: extractedPT
+        ? extractedPT.companyName
+        : extractedHE
+          ? extractedHE.companyName
+          : extractedLE
+            ? extractedLE.companyName
+            : extractedH
+              ? extractedH.company
+              : extractedF
+                ? extractedF.company
+                : extractedFA
+                  ? extractedFA.companyName
+                  : isLiftingAcc
+                    ? ''
+                    : entry.contractor || '',
       owner: isSafetyHarness
         ? ''
         : extractedPT?.inspectorName ||
           extractedHE?.inspectorName ||
           extractedLE?.inspectorName ||
           extractedL?.inspectorName ||
+          extractedFA?.firstAiderName ||
           entry.owner ||
           '',
       workerCode:
         isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
-          : entry.workerCode || '',
+          : extractedFA?.workerCode || entry.workerCode || '',
       workerName:
         isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
-          : entry.workerName || '',
+          : extractedFA?.injuredName || entry.workerName || '',
       status: isFireExtinguisher
         ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
         : isLiftingEquip
@@ -4383,7 +4993,9 @@ export function PortalModuleView({
                 ? entry.status === 'Fail'
                   ? 'Fail'
                   : 'Pass'
-                : entry.status,
+                : isFirstAid
+                  ? 'Closed'
+                  : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
@@ -4391,11 +5003,14 @@ export function PortalModuleView({
         extractedLE?.calibrationDate ||
         extractedL?.calibrationDate ||
         extractedH?.inspectionDate ||
+        (extractedFA?.injuryTime ? extractedFA.injuryTime.slice(0, 10) : '') ||
         entry.date,
       notes:
         isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
           ? ''
-          : entry.notes || '',
+          : extractedFA
+            ? extractedFA.incidentDescription
+            : entry.notes || '',
       dueDate:
         extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
       closeDate: entry.closeDate || '',
@@ -4408,7 +5023,8 @@ export function PortalModuleView({
         isLiftingAcc ||
         isLiftingEquip ||
         isHeavyEquip ||
-        isPowerTool
+        isPowerTool ||
+        isFirstAid
           ? ''
           : entry.colorCode || '',
       itemCode:
@@ -4549,14 +5165,72 @@ export function PortalModuleView({
                 ? `معدة ثقيلة (${heavyEquipData.equipmentType}) — ${heavyEquipData.equipmentCode.trim() || 'HE'}`
                 : isPowerTool
                   ? `أداة كهربائية (${powerToolData.toolType.trim() || 'أداة'}) — ${powerToolData.toolCode.trim() || 'PT'}`
-                  : form.title.trim() ||
-                    (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                      ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                      : '');
+                  : isFirstAid
+                    ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
+                    : form.title.trim() ||
+                      (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                        ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                        : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isFirstAid) {
+      if (!firstAidData.injuredName.trim()) {
+        setError('يرجى إدخال اسم المصاب.');
+        return;
+      }
+      if (!firstAidData.injuryTime.trim()) {
+        setError('يرجى تحديد وقت الإصابة.');
+        return;
+      }
+      if (!firstAidData.injuryType.trim()) {
+        setError('يرجى اختيار نوع الإصابة.');
+        return;
+      }
+      if (!firstAidData.injuredBodyPart.trim()) {
+        setError('يرجى إدخال الجزء المصاب.');
+        return;
+      }
+      if (!firstAidData.actionTaken.trim()) {
+        setError('يرجى اختيار الإجراء المتخذ.');
+        return;
+      }
+      if (!firstAidData.firstAiderName.trim()) {
+        setError('يرجى إدخال اسم المسعف.');
+        return;
+      }
+      if (
+        firstAidData.dispensedMedId === '__custom__' &&
+        !firstAidData.dispensedMedication.trim()
+      ) {
+        setError('يرجى كتابة اسم العلاج المنصرف يدوياً.');
+        return;
+      }
+      if (firstAidData.dispensedMedId && firstAidData.dispensedMedId !== '__custom__') {
+        const selectedStock = firstAidClinicStock.find((it) => it.id === firstAidData.dispensedMedId);
+        const reqQty = Math.max(0, Math.round(Number(firstAidData.dispensedQty) || 0));
+        if (reqQty <= 0) {
+          setError('يرجى إدخال الكمية المنصرفة (1 فأكثر) عند اختيار دواء من العيادة.');
+          return;
+        }
+        const prevFA = editing ? extractFirstAidData(editing) : null;
+        const prevSameQty =
+          prevFA && prevFA.dispensedMedId === firstAidData.dispensedMedId ? prevFA.dispensedQty : 0;
+        const deltaNeeded = Math.max(0, reqQty - prevSameQty);
+        if (selectedStock && deltaNeeded > selectedStock.qty) {
+          setError(
+            `الرصيد المتاح في العيادة لـ "${selectedStock.name}" هو (${selectedStock.qty} ${selectedStock.unit}) فقط ولا يكفي لصرف (${deltaNeeded}).`,
+          );
+          return;
+        }
+      }
+      if (!firstAidData.incidentDescription.trim()) {
+        setError('يرجى إدخال وصف الحادث.');
+        return;
+      }
     }
 
     if (isElectricPanel) {
@@ -4581,12 +5255,23 @@ export function PortalModuleView({
         setError('يرجى إدخال الرقم المتسلسل للأداة.');
         return;
       }
+      if (!powerToolData.companyName.trim()) {
+        setError('يرجى إدخال اسم الشركة / المقاول.');
+        return;
+      }
       if (!powerToolData.toolType.trim()) {
         setError('يرجى اختيار أو إدخال نوع المعدة / الأداة.');
         return;
       }
       if (!powerToolData.inspectorName.trim()) {
         setError('يرجى إدخال اسم الفاحص.');
+        return;
+      }
+      if (
+        normalizePowerToolStatus(powerToolData.toolStatus || form.status) === 'InProgress' &&
+        !powerToolData.maintenanceReason.trim()
+      ) {
+        setError('يرجى تحديد أو كتابة سبب الصيانة عند اختيار حالة «تحت الصيانة».');
         return;
       }
     }
@@ -4848,7 +5533,9 @@ export function PortalModuleView({
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
-              : form.quantity;
+              : isFirstAid
+                ? Math.max(0, Math.round(Number(firstAidData.dispensedQty) || 0))
+                : form.quantity;
 
     const computedHours =
       moduleId === 'weekly'
@@ -4865,6 +5552,7 @@ export function PortalModuleView({
       !isLiftingEquip &&
       !isHeavyEquip &&
       !isPowerTool &&
+      !isFirstAid &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
@@ -4881,7 +5569,9 @@ export function PortalModuleView({
               ? form.status === 'Fail'
                 ? 'Fail'
                 : 'Pass'
-              : form.status;
+              : isFirstAid
+                ? 'Closed'
+                : form.status;
 
     const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
     const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
@@ -5239,6 +5929,8 @@ export function PortalModuleView({
       : '';
 
     const ptStatusNormalized = normalizePowerToolStatus(finalStatus);
+    const ptMaintReasonClean =
+      ptStatusNormalized === 'InProgress' ? powerToolData.maintenanceReason.trim() : '';
     let normalizedPowerToolTimeline: PowerToolTimelineEvent[] = [];
     if (isPowerTool) {
       const evToday = getTodayIso();
@@ -5247,16 +5939,28 @@ export function PortalModuleView({
         if (ptStatusNormalized === 'InProgress') {
           const lastEv = normalizedPowerToolTimeline[normalizedPowerToolTimeline.length - 1];
           const alreadyLogged =
-            lastEv && lastEv.type === 'maintenance' && lastEv.date === evToday;
+            lastEv &&
+            lastEv.type === 'maintenance' &&
+            lastEv.date === evToday &&
+            (lastEv.maintenanceReason || '') === ptMaintReasonClean;
           if (!alreadyLogged) {
             normalizedPowerToolTimeline.push({
               id: `pt-maint-${Date.now()}`,
               date: evToday,
               type: 'maintenance',
-              title: 'تحويل الأداة إلى تحت الصيانة',
+              title: ptMaintReasonClean
+                ? `تحويل الأداة إلى تحت الصيانة — ${ptMaintReasonClean}`
+                : 'تحويل الأداة إلى تحت الصيانة',
               status: 'InProgress',
+              maintenanceReason: ptMaintReasonClean || undefined,
               performedBy: powerToolData.inspectorName.trim() || undefined,
-              notes: `${powerToolData.toolType.trim()} — الأداة قيد الصيانة وإيقاف التشغيل لحين الإصلاح.`,
+              notes: [
+                powerToolData.toolType.trim(),
+                powerToolData.companyName.trim() ? `الشركة: ${powerToolData.companyName.trim()}` : '',
+                ptMaintReasonClean ? `سبب الصيانة: ${ptMaintReasonClean}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
             });
           }
         }
@@ -5271,6 +5975,7 @@ export function PortalModuleView({
             performedBy: powerToolData.inspectorName.trim() || undefined,
             notes: [
               powerToolData.toolType.trim(),
+              powerToolData.companyName.trim() ? `الشركة: ${powerToolData.companyName.trim()}` : '',
               powerToolData.serialNumber.trim()
                 ? `سيريال: ${powerToolData.serialNumber.trim()}`
                 : '',
@@ -5283,10 +5988,15 @@ export function PortalModuleView({
                 id: `pt-maint-${Date.now() + 1}`,
                 date: evToday,
                 type: 'maintenance',
-                title: 'تسجيل الأداة تحت الصيانة',
+                title: ptMaintReasonClean
+                  ? `تسجيل الأداة تحت الصيانة — ${ptMaintReasonClean}`
+                  : 'تسجيل الأداة تحت الصيانة',
                 status: 'InProgress',
+                maintenanceReason: ptMaintReasonClean || undefined,
                 performedBy: powerToolData.inspectorName.trim() || undefined,
-                notes: 'الحالة: تحت الصيانة — متوقفة عن الاستخدام لحين الصيانة واعتماد الفحص.',
+                notes: ptMaintReasonClean
+                  ? `سبب الصيانة: ${ptMaintReasonClean} — متوقفة عن الاستخدام لحين الإصلاح.`
+                  : 'الحالة: تحت الصيانة — متوقفة عن الاستخدام لحين الصيانة واعتماد الفحص.',
               }
             : {
                 id: `pt-check-${Date.now() + 1}`,
@@ -5307,15 +6017,40 @@ export function PortalModuleView({
     const powerToolPayloadData: PowerToolExtraData = {
       toolCode: powerToolData.toolCode.trim(),
       serialNumber: powerToolData.serialNumber.trim(),
+      companyName: powerToolData.companyName.trim(),
       toolType: powerToolData.toolType.trim(),
       inspectorName: powerToolData.inspectorName.trim(),
       toolStatus: ptStatusNormalized,
+      maintenanceReason: ptMaintReasonClean,
       toolImages: powerToolData.toolImages.slice(0, 6),
       checklistImages: powerToolData.checklistImages.slice(0, 6),
       timeline: normalizedPowerToolTimeline,
     };
     const powerToolExtraJsonStr = isPowerTool
       ? buildSafePowerToolExtraJson(powerToolPayloadData)
+      : '';
+
+    const firstAidPayloadData: FirstAidExtraData = {
+      injuredName: firstAidData.injuredName.trim(),
+      workerCode: firstAidData.workerCode.trim(),
+      jobTitle: firstAidData.jobTitle.trim(),
+      companyName: firstAidData.companyName.trim(),
+      injuryTime: firstAidData.injuryTime.trim() || nowDateTimeLocal(),
+      injuryType: firstAidData.injuryType.trim() || FIRST_AID_INJURY_TYPES[0],
+      injuredBodyPart: firstAidData.injuredBodyPart.trim(),
+      actionTaken: firstAidData.actionTaken.trim() || FIRST_AID_CLINIC_ACTIONS[0],
+      firstAiderName: firstAidData.firstAiderName.trim(),
+      dispensedMedId:
+        firstAidData.dispensedMedId === '__custom__' ? '' : firstAidData.dispensedMedId.trim(),
+      dispensedMedication: firstAidData.dispensedMedication.trim(),
+      dispensedQty: firstAidData.dispensedMedication.trim()
+        ? Math.max(0, Math.round(Number(firstAidData.dispensedQty) || 0))
+        : 0,
+      dispensedUnit: firstAidData.dispensedUnit.trim(),
+      incidentDescription: firstAidData.incidentDescription.trim(),
+    };
+    const firstAidExtraJsonStr = isFirstAid
+      ? buildSafeFirstAidExtraJson(firstAidPayloadData)
       : '';
 
     const vehicleEarliestExpiry = isVehicles
@@ -5386,6 +6121,12 @@ export function PortalModuleView({
         );
         setPowerToolLocalVersion((v) => v + 1);
       }
+      if (isFirstAid) {
+        writeLocalFirstAidData(
+          [editing?.id || '', firstAidPayloadData.workerCode],
+          firstAidPayloadData,
+        );
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
@@ -5400,7 +6141,9 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.equipmentCode
                   : isPowerTool
                     ? powerToolPayloadData.toolCode
-                    : form.reference,
+                    : isFirstAid
+                      ? firstAidPayloadData.workerCode
+                      : form.reference,
           itemCode: isSafetyHarness
             ? harnessPayloadData.harnessCode
             : isLiftingAcc
@@ -5411,7 +6154,9 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.equipmentCode
                   : isPowerTool
                     ? powerToolPayloadData.toolCode
-                    : form.itemCode,
+                    : isFirstAid
+                      ? firstAidPayloadData.workerCode
+                      : form.itemCode,
           date: isSafetyHarness
             ? harnessPayloadData.inspectionDate
             : isLiftingAcc
@@ -5422,7 +6167,9 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.calibrationDate || getTodayIso()
                   : isPowerTool
                     ? getTodayIso()
-                    : form.date,
+                    : isFirstAid
+                      ? firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso()
+                      : form.date,
           location: isFireExtinguisher
             ? fireData.location.trim()
             : isElectricPanel ||
@@ -5430,7 +6177,8 @@ export function PortalModuleView({
                 isLiftingAcc ||
                 isLiftingEquip ||
                 isHeavyEquip ||
-                isPowerTool
+                isPowerTool ||
+                isFirstAid
               ? ''
               : form.location,
           contractor: isSafetyHarness
@@ -5441,9 +6189,13 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.companyName
                 : isHeavyEquip
                   ? heavyEquipPayloadData.companyName
-                  : isElectricPanel || isLiftingAcc || isPowerTool
-                    ? ''
-                    : form.contractor,
+                  : isPowerTool
+                    ? powerToolPayloadData.companyName
+                    : isFirstAid
+                      ? firstAidPayloadData.companyName
+                      : isElectricPanel || isLiftingAcc
+                        ? ''
+                        : form.contractor,
           owner: isSafetyHarness
             ? ''
             : isLiftingAcc
@@ -5454,7 +6206,9 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.inspectorName
                   : isPowerTool
                     ? powerToolPayloadData.inspectorName
-                    : form.owner,
+                    : isFirstAid
+                      ? firstAidPayloadData.firstAiderName
+                      : form.owner,
           status: finalStatus,
           severity:
             isStoreInspection ||
@@ -5464,7 +6218,8 @@ export function PortalModuleView({
             isLiftingAcc ||
             isLiftingEquip ||
             isHeavyEquip ||
-            isPowerTool
+            isPowerTool ||
+            isFirstAid
               ? 'Medium'
               : form.severity,
           serial:
@@ -5472,7 +6227,8 @@ export function PortalModuleView({
             isFireExtinguisher ||
             isElectricPanel ||
             isSafetyHarness ||
-            isLiftingEquip
+            isLiftingEquip ||
+            isFirstAid
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.serialNumber
@@ -5490,7 +6246,9 @@ export function PortalModuleView({
             isHeavyEquip ||
             isPowerTool
               ? ''
-              : form.workerCode,
+              : isFirstAid
+                ? firstAidPayloadData.workerCode
+                : form.workerCode,
           workerName:
             isFireExtinguisher ||
             isElectricPanel ||
@@ -5500,7 +6258,9 @@ export function PortalModuleView({
             isHeavyEquip ||
             isPowerTool
               ? ''
-              : form.workerName,
+              : isFirstAid
+                ? firstAidPayloadData.injuredName
+                : form.workerName,
           notes:
             isSafetyHarness ||
             isLiftingAcc ||
@@ -5508,7 +6268,9 @@ export function PortalModuleView({
             isHeavyEquip ||
             isPowerTool
               ? ''
-              : form.notes,
+              : isFirstAid
+                ? firstAidPayloadData.incidentDescription
+                : form.notes,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
@@ -5521,7 +6283,8 @@ export function PortalModuleView({
                       isElectricPanel ||
                       isSafetyHarness ||
                       isLiftingAcc ||
-                      isPowerTool
+                      isPowerTool ||
+                      isFirstAid
                     ? ''
                     : form.operator,
           dueDate: isLiftingEquip
@@ -5529,6 +6292,8 @@ export function PortalModuleView({
             : isHeavyEquip
               ? heavyEquipPayloadData.operatorLicenseExpiry
               : form.dueDate,
+          bodyPart: isFirstAid ? firstAidPayloadData.injuredBodyPart : form.bodyPart,
+          injuryNature: isFirstAid ? firstAidPayloadData.injuryType : form.injuryNature,
           subType: isVehicles
             ? vehicleData.vehicleType.trim()
             : isFireExtinguisher
@@ -5545,7 +6310,9 @@ export function PortalModuleView({
                         ? heavyEquipPayloadData.equipmentType
                         : isPowerTool
                           ? powerToolPayloadData.toolType
-                          : form.subType,
+                          : isFirstAid
+                            ? firstAidPayloadData.actionTaken
+                            : form.subType,
           classification: isFireExtinguisher
             ? fireData.size
             : isLiftingAcc
@@ -5554,9 +6321,11 @@ export function PortalModuleView({
                 ? liftingEquipPayloadData.calibrationCertNumber
                 : isHeavyEquip
                   ? heavyEquipPayloadData.calibrationCertNumber
-                  : form.classification,
+                  : isFirstAid
+                    ? firstAidPayloadData.jobTitle
+                    : form.classification,
           calExpiry:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool || isFirstAid
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.calibrationExpiryDate
@@ -5576,7 +6345,8 @@ export function PortalModuleView({
             isLiftingAcc ||
             isLiftingEquip ||
             isHeavyEquip ||
-            isPowerTool
+            isPowerTool ||
+            isFirstAid
               ? ''
               : lockedColor,
           extraJson: isVehicles
@@ -5597,9 +6367,11 @@ export function PortalModuleView({
                           ? heavyEquipExtraJsonStr
                           : isPowerTool
                             ? powerToolExtraJsonStr
-                            : Object.keys(extraObj).length > 0
-                              ? JSON.stringify(extraObj)
-                              : form.extraJson || '',
+                            : isFirstAid
+                              ? firstAidExtraJsonStr
+                              : Object.keys(extraObj).length > 0
+                                ? JSON.stringify(extraObj)
+                                : form.extraJson || '',
         },
         editing?.id,
       );
@@ -5657,6 +6429,45 @@ export function PortalModuleView({
           powerToolPayloadData,
         );
         setPowerToolLocalVersion((v) => v + 1);
+      }
+      if (isFirstAid && savedId) {
+        writeLocalFirstAidData([savedId, firstAidPayloadData.workerCode], firstAidPayloadData);
+        // Auto-deduct dispensed medication quantity from clinic stock upon save
+        const prevFA = editing ? extractFirstAidData(editing) : null;
+        const prevSameQty =
+          prevFA &&
+          ((firstAidPayloadData.dispensedMedId &&
+            prevFA.dispensedMedId === firstAidPayloadData.dispensedMedId) ||
+            (!firstAidPayloadData.dispensedMedId &&
+              prevFA.dispensedMedication === firstAidPayloadData.dispensedMedication))
+            ? prevFA.dispensedQty
+            : 0;
+        const deductQty = Math.max(0, firstAidPayloadData.dispensedQty - prevSameQty);
+        if (firstAidPayloadData.dispensedMedication && deductQty > 0) {
+          if (
+            firstAidPayloadData.dispensedMedId &&
+            !firstAidPayloadData.dispensedMedId.startsWith('clinic-log-')
+          ) {
+            await dispenseInventoryItem({
+              scope: 'clinic',
+              itemId: firstAidPayloadData.dispensedMedId,
+              qty: deductQty,
+              workerCode: firstAidPayloadData.workerCode,
+              workerName: firstAidPayloadData.injuredName,
+              contractor: firstAidPayloadData.companyName,
+              location: 'العيادة',
+              diagnosis: `${firstAidPayloadData.injuryType} — ${firstAidPayloadData.injuredBodyPart}`,
+              date: firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso(),
+              notes: `صرف تلقائي من سجل الإسعافات الأولية: ${firstAidPayloadData.incidentDescription}`,
+            });
+          }
+          applyLocalClinicStockDeduction(
+            firstAidPayloadData.dispensedMedId,
+            firstAidPayloadData.dispensedMedication,
+            deductQty,
+          );
+        }
+        setFirstAidLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -5941,6 +6752,7 @@ export function PortalModuleView({
     setNewPtTimelineType(currentStatus === 'InProgress' ? 'maintenance' : 'inspection');
     setNewPtTimelineDate(getTodayIso());
     setNewPtTimelineStatus(currentStatus);
+    setNewPtTimelineReason(currentStatus === 'InProgress' ? pd.maintenanceReason : '');
     setNewPtTimelinePart('');
     setNewPtTimelineTitle('');
     setNewPtTimelineBy(pd.inspectorName || '');
@@ -5951,12 +6763,15 @@ export function PortalModuleView({
   const handleAddPowerToolTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
     e.preventDefault();
     const currentData = extractPowerToolData(targetEntry);
+    const reasonText = newPtTimelineReason.trim();
     const partText = newPtTimelinePart.trim();
     const resolvedTitle =
       newPtTimelineTitle.trim() ||
-      (partText
-        ? `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]}: ${partText}`
-        : `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]} — ${currentData.toolCode}`);
+      (reasonText
+        ? `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]} — ${reasonText}`
+        : partText
+          ? `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]}: ${partText}`
+          : `${POWER_TOOL_TIMELINE_LABELS[newPtTimelineType]} — ${currentData.toolCode}`);
 
     const newEv: PowerToolTimelineEvent = {
       id: `pt-ev-${Date.now()}`,
@@ -5964,14 +6779,21 @@ export function PortalModuleView({
       type: newPtTimelineType,
       title: resolvedTitle,
       status: newPtTimelineStatus,
+      maintenanceReason: reasonText || undefined,
       partReplaced: partText || undefined,
       performedBy: newPtTimelineBy.trim() || undefined,
       notes: newPtTimelineNotes.trim() || undefined,
     };
 
+    const nextMaintReason =
+      newPtTimelineStatus === 'InProgress'
+        ? reasonText || currentData.maintenanceReason
+        : '';
+
     const updatedData: PowerToolExtraData = {
       ...currentData,
       toolStatus: newPtTimelineStatus,
+      maintenanceReason: nextMaintReason,
       timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
     };
 
@@ -5985,6 +6807,7 @@ export function PortalModuleView({
     const nextExtraJson = buildSafePowerToolExtraJson(updatedData);
     setViewingPowerToolEntry({
       ...targetEntry,
+      contractor: currentData.companyName,
       status: newPtTimelineStatus,
       extraJson: nextExtraJson,
     });
@@ -5998,7 +6821,7 @@ export function PortalModuleView({
             reference: currentData.toolCode,
             itemCode: currentData.toolCode,
             location: '',
-            contractor: '',
+            contractor: currentData.companyName,
             owner: currentData.inspectorName,
             workerCode: '',
             workerName: '',
@@ -6026,6 +6849,7 @@ export function PortalModuleView({
     } catch {
       setPtTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
     } finally {
+      setNewPtTimelineReason('');
       setNewPtTimelinePart('');
       setNewPtTimelineTitle('');
       setNewPtTimelineNotes('');
@@ -6061,7 +6885,7 @@ export function PortalModuleView({
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px sans-serif';
       ctx.fillText(
-        `${ptData.toolType}${ptData.serialNumber ? ` · SN: ${ptData.serialNumber}` : ''}`,
+        `${ptData.toolType}${ptData.companyName ? ` · ${ptData.companyName}` : ''}`,
         240,
         510,
       );
@@ -7254,16 +8078,42 @@ export function PortalModuleView({
   };
 
   const handleExportCsv = () => {
-    const header = 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
-    const rows = filtered.map((e) =>
-      [
+    const header = isFirstAid
+      ? 'WorkerCode,InjuredName,JobTitle,Company,InjuryTime,InjuryType,BodyPart,ActionTaken,FirstAider,DispensedMedication,DispensedQty,InductionStatus,IncidentDescription'
+      : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
+    const rows = filtered.map((e) => {
+      if (isFirstAid) {
+        const faCsv = extractFirstAidData(e);
+        const indCsv = lookupFirstAidWorkerAndInduction(faCsv.injuredName, faCsv.workerCode);
+        return [
+          faCsv.workerCode || '',
+          faCsv.injuredName || '',
+          faCsv.jobTitle || '',
+          faCsv.companyName || '',
+          formatFirstAidDateTime(faCsv.injuryTime),
+          faCsv.injuryType || '',
+          faCsv.injuredBodyPart || '',
+          faCsv.actionTaken || '',
+          faCsv.firstAiderName || '',
+          faCsv.dispensedMedication || '',
+          faCsv.dispensedQty || 0,
+          indCsv.attended
+            ? 'تم حضور محاضرة التوعية'
+            : 'تنبيه: المصاب غير مسجل في محاضرة التوعية والسلامة',
+          faCsv.incidentDescription || '',
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
+      const ptCsv = isPowerTool ? extractPowerToolData(e) : null;
+      return [
         e.reference || '',
         e.title,
         e.workerCode || '',
         e.workerName || '',
         e.location || '',
-        e.contractor || '',
-        e.owner || '',
+        ptCsv ? ptCsv.companyName : e.contractor || '',
+        ptCsv ? ptCsv.inspectorName : e.owner || '',
         e.date,
         e.dueDate || '',
         isPowerTool
@@ -7277,11 +8127,11 @@ export function PortalModuleView({
         e.colorCode || '',
         e.amount || 0,
         e.quantity,
-        e.notes || '',
+        ptCsv ? ptCsv.maintenanceReason : e.notes || '',
       ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-        .join(','),
-    );
+        .join(',');
+    });
     const csv = `\uFEFF${header}\n${rows.join('\n')}`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -7317,7 +8167,8 @@ export function PortalModuleView({
             {isSafetyHarness && <HardHat className="w-6 h-6 text-[#f97316]" />}
             {(isLiftingAcc || isPowerTool) && <Wrench className="w-6 h-6 text-[#f97316]" />}
             {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
-            <span>{meta.titleAr}</span>
+            {isFirstAid && <Stethoscope className="w-6 h-6 text-[#f97316]" />}
+            <span>{isFirstAid ? 'سجل الإسعافات الأولية والعيادة' : meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
           <p className={`text-xs mt-1 ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
@@ -7338,8 +8189,10 @@ export function PortalModuleView({
                           : isHeavyEquip
                             ? 'NEWKAIRO • فحص المعدات الثقيلة: كود فريد، 13 نوع معدة، التحقق من التوعية، شهادة المعايرة ورخصة المشغل، 5 أقسام صور، الحالة (مقبول / مرفوض / صيانة)، الخط الزمني وQR'
                             : isPowerTool
-                              ? 'NEWKAIRO • فحص العدد والأدوات الكهربائية: كود فريد، الرقم المتسلسل، النوع، اسم الفاحص، الحالة (مقبول / مرفوض / تحت الصيانة)، صور المعدة وقائمة الفحص، والخط الزمني وQR'
-                              : meta.description}
+                              ? 'NEWKAIRO • فحص العدد والأدوات الكهربائية: كود فريد، السيريال، اسم الشركة، النوع، الفاحص، الحالة وسبب الصيانة، الصور، الخط الزمني وQR'
+                              : isFirstAid
+                                ? 'NEWKAIRO • سجل الإسعافات الأولية والعيادة: ربط تلقائي بالتوعية والسلامة، تعبئة بيانات المصاب، وصرف العلاج مع الخصم التلقائي من رصيد العيادة'
+                                : meta.description}
           </p>
         </div>
 
@@ -7393,7 +8246,9 @@ export function PortalModuleView({
                             ? 'تسجيل معدة ثقيلة جديدة'
                             : isPowerTool
                               ? 'تسجيل أداة كهربائية جديدة'
-                              : 'إضافة سجل جديد'}
+                              : isFirstAid
+                                ? 'تسجيل حالة إسعافات أولية جديدة'
+                                : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -7432,7 +8287,9 @@ export function PortalModuleView({
                               ? 'إجمالي المعدات الثقيلة'
                               : isPowerTool
                                 ? 'إجمالي العدد والأدوات الكهربائية'
-                                : 'إجمالي السجلات'}
+                                : isFirstAid
+                                  ? 'إجمالي حالات الإسعافات الأولية'
+                                  : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -7695,6 +8552,33 @@ export function PortalModuleView({
               <div className="text-xs font-semibold text-rose-200">مرفوض</div>
               <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
                 {powerToolStats.rejected}
+              </div>
+            </div>
+          </>
+        ) : isFirstAid ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">علاج في العيادة</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {firstAidStats.clinicCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">إرسال إلى المستشفى</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {firstAidStats.hospitalCount}
+              </div>
+              <div className="text-[11px] text-sky-300 mt-0.5">
+                راحة مع المتابعة: {firstAidStats.restCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">غير مسجل بالتوعية</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {firstAidStats.unregisteredCount}
+              </div>
+              <div className="text-[11px] text-emerald-300 mt-0.5">
+                تم حضور التوعية: {firstAidStats.registeredCount}
               </div>
             </div>
           </>
@@ -7991,8 +8875,10 @@ export function PortalModuleView({
                               : isHeavyEquip
                                 ? 'بحث بكود المعدة، السيريال، الشركة، الفاحص، النوع، الماركة، الموديل، رخصة المشغل...'
                                 : isPowerTool
-                                  ? 'بحث بكود الأداة، الرقم المتسلسل، نوع المعدة، اسم الفاحص...'
-                                  : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                                  ? 'بحث بكود الأداة، الرقم المتسلسل، اسم الشركة، نوع المعدة، الفاحص، سبب الصيانة...'
+                                  : isFirstAid
+                                    ? 'بحث باسم المصاب، الكود، المهنة، الشركة، نوع الإصابة، الجزء المصاب، المسعف، العلاج...'
+                                    : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -8002,7 +8888,7 @@ export function PortalModuleView({
             />
           </div>
 
-          {!isViolations && (
+          {!isViolations && !isFirstAid && (
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | PortalEntryStatus)}
@@ -8798,9 +9684,11 @@ export function PortalModuleView({
                 <tr>
                   <th className="py-3 px-4 whitespace-nowrap">الكود</th>
                   <th className="py-3 px-4 whitespace-nowrap">الرقم المتسلسل</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الشركة</th>
                   <th className="py-3 px-4 whitespace-nowrap">نوع المعدة</th>
                   <th className="py-3 px-4 whitespace-nowrap">اسم الفاحص</th>
                   <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">سبب الصيانة</th>
                   <th className="py-3 px-4 whitespace-nowrap">صور المعدة</th>
                   <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
                   <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
@@ -8827,6 +9715,10 @@ export function PortalModuleView({
                         </span>
                       </td>
 
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-bold text-slate-100">
+                        {pd.companyName || 'غير محدد'}
+                      </td>
+
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-400/35 bg-sky-500/15 text-sky-100 text-xs font-bold">
                           <Wrench className="w-3.5 h-3.5 text-sky-300 shrink-0" />
@@ -8851,6 +9743,16 @@ export function PortalModuleView({
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-xs font-bold">
                             مقبول
                           </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {pd.maintenanceReason ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold">
+                            {pd.maintenanceReason}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
                         )}
                       </td>
 
@@ -8924,6 +9826,158 @@ export function PortalModuleView({
                           >
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isFirstAid ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم المصاب</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المهنة / الشركة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">وقت الإصابة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">نوع الإصابة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الجزء المصاب</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الإجراء المتخذ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم المسعف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">العلاج المنصرف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">حالة التوعية</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const fa = extractFirstAidData(item);
+                  const ind = lookupFirstAidWorkerAndInduction(fa.injuredName, fa.workerCode);
+                  const displayCode = fa.workerCode || ind.autoCode || '—';
+                  const displayJob = fa.jobTitle || ind.autoJob || 'غير محدد';
+                  const displayCompany = fa.companyName || ind.autoCompany || 'غير محدد';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {displayCode !== '—' && ind.matchedWorker ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile(ind.matchedWorker!.code)}
+                            className="font-mono text-xs font-extrabold text-amber-300 hover:underline cursor-pointer"
+                            dir="ltr"
+                          >
+                            {displayCode}
+                          </button>
+                        ) : (
+                          <span className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                            {displayCode}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-extrabold text-white">
+                          {fa.injuredName || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-bold text-slate-100">{displayJob}</div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">{displayCompany}</div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {formatFirstAidDateTime(fa.injuryTime)}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg border border-sky-400/35 bg-sky-500/15 text-sky-100 text-xs font-bold">
+                          {fa.injuryType || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-slate-100">
+                        {fa.injuredBodyPart || '—'}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                            fa.actionTaken === 'إرسال إلى المستشفى'
+                              ? 'bg-rose-500/20 border-rose-400/50 text-rose-100'
+                              : fa.actionTaken === 'راحة مع المتابعة'
+                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                          }`}
+                        >
+                          {fa.actionTaken || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-white">
+                        {fa.firstAiderName || '—'}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {fa.dispensedMedication ? (
+                          <div className="text-xs font-bold text-amber-200">
+                            {fa.dispensedMedication}
+                            {fa.dispensedQty > 0 && (
+                              <span className="text-[11px] font-mono text-slate-300 mr-1.5">
+                                ({fa.dispensedQty} {fa.dispensedUnit || 'وحدة'})
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">لم يُصرف دواء</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 min-w-[210px]">
+                        {ind.attended ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-[11px] font-bold whitespace-nowrap">
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            تم حضور محاضرة التوعية
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/30 border border-rose-400/70 text-rose-100 text-[11px] font-extrabold leading-snug">
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+                            تنبيه: المصاب غير مسجل في محاضرة التوعية والسلامة
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingFirstAidEntry(item)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض تفاصيل الحالة"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض
                           </button>
                           <button
                             type="button"
@@ -9878,7 +10932,6 @@ export function PortalModuleView({
                         )}
                         {moduleId === 'observation' && <div>{item.classification || '—'}</div>}
                         {moduleId === 'accident' && <div>{item.injuryNature} · {item.bodyPart}</div>}
-                        {moduleId === 'first_aid' && <div>{item.subType || item.injuryNature || '—'}</div>}
                         {moduleId === 'minutes' && <div>{item.quantity} بنود عمل</div>}
                       </td>
 
@@ -12076,7 +13129,7 @@ export function PortalModuleView({
       {viewingPowerToolEntry && (() => {
         const pd = extractPowerToolData(viewingPowerToolEntry);
         const ptStatus = pd.toolStatus || normalizePowerToolStatus(viewingPowerToolEntry.status);
-        const qrPayload = `${window.location.origin}/?powerTool=${encodeURIComponent(pd.toolCode)}&serial=${encodeURIComponent(pd.serialNumber)}&type=${encodeURIComponent(pd.toolType)}&insp=${encodeURIComponent(pd.inspectorName)}&status=${ptStatus}`;
+        const qrPayload = `${window.location.origin}/?powerTool=${encodeURIComponent(pd.toolCode)}&serial=${encodeURIComponent(pd.serialNumber)}&comp=${encodeURIComponent(pd.companyName)}&type=${encodeURIComponent(pd.toolType)}&insp=${encodeURIComponent(pd.inspectorName)}&status=${ptStatus}&reason=${encodeURIComponent(pd.maintenanceReason)}`;
 
         return (
           <div
@@ -12101,7 +13154,7 @@ export function PortalModuleView({
                       </h3>
                     </div>
                     <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
-                      NEWKAIRO • {pd.toolCode} · {pd.toolType} · SN: {pd.serialNumber || '—'}
+                      NEWKAIRO • {pd.toolCode} · {pd.toolType} · {pd.companyName || '—'} · SN: {pd.serialNumber || '—'}
                     </p>
                   </div>
                 </div>
@@ -12138,12 +13191,15 @@ export function PortalModuleView({
                 <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
                   <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">كود الأداة والرقم المتسلسل</div>
+                      <div className="text-[11px] text-amber-300 font-bold">كود الأداة والسيريال والشركة</div>
                       <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
                         {pd.toolCode}
                       </div>
                       <div className="text-[11px] font-mono text-slate-300 mt-1" dir="ltr">
                         SN: {pd.serialNumber || '—'}
+                      </div>
+                      <div className="text-xs font-bold text-amber-200 mt-1">
+                        الشركة: {pd.companyName || 'غير محدد'}
                       </div>
                     </div>
 
@@ -12156,7 +13212,7 @@ export function PortalModuleView({
                     </div>
 
                     <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">حالة الأداة الحالية</div>
+                      <div className="text-[11px] text-amber-300 font-bold">حالة الأداة وسبب الصيانة</div>
                       <div className="mt-2">
                         {ptStatus === 'Fail' ? (
                           <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
@@ -12172,7 +13228,12 @@ export function PortalModuleView({
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-300 mt-2" dir="ltr">
+                      {pd.maintenanceReason && (
+                        <div className="text-[11px] font-bold text-amber-200 mt-2">
+                          السبب: {pd.maintenanceReason}
+                        </div>
+                      )}
+                      <div className="text-[11px] font-mono text-slate-300 mt-1.5" dir="ltr">
                         {viewingPowerToolEntry.date || getTodayIso()}
                       </div>
                     </div>
@@ -12195,7 +13256,7 @@ export function PortalModuleView({
                       {pd.toolCode}
                     </span>
                     <span className="text-[9px] font-bold text-slate-600 text-center">
-                      NEWKAIRO · {pd.toolType}
+                      NEWKAIRO · {pd.companyName || pd.toolType}
                     </span>
                   </div>
                 </div>
@@ -12321,10 +13382,15 @@ export function PortalModuleView({
                                 </span>
                               </div>
                             </div>
-                            {(ev.partReplaced || ev.performedBy || ev.notes) && (
+                            {(ev.maintenanceReason || ev.partReplaced || ev.performedBy || ev.notes) && (
                               <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.maintenanceReason && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold">
+                                    سبب الصيانة: {ev.maintenanceReason}
+                                  </span>
+                                )}
                                 {ev.partReplaced && (
-                                  <span className="text-amber-200 font-bold">
+                                  <span className="text-sky-200 font-bold">
                                     القطعة المستبدلة / الإصلاح: {ev.partReplaced}
                                   </span>
                                 )}
@@ -12396,7 +13462,10 @@ export function PortalModuleView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setNewPtTimelineStatus('InProgress')}
+                          onClick={() => {
+                            setNewPtTimelineStatus('InProgress');
+                            setNewPtTimelineType('maintenance');
+                          }}
                           className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
                             newPtTimelineStatus === 'InProgress'
                               ? 'bg-amber-500/30 border-amber-400 text-amber-100'
@@ -12419,6 +13488,41 @@ export function PortalModuleView({
                       </div>
                     </div>
                   </div>
+
+                  {(newPtTimelineType === 'maintenance' || newPtTimelineStatus === 'InProgress') && (
+                    <div className="bg-amber-500/10 border border-amber-400/35 rounded-xl p-3 space-y-2">
+                      <label className="block text-[11px] font-bold text-amber-200">
+                        سبب الصيانة *
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {POWER_TOOL_MAINTENANCE_REASONS.map((reasonOpt) => {
+                          const active = newPtTimelineReason === reasonOpt;
+                          return (
+                            <button
+                              key={`pt-tl-reason-${reasonOpt}`}
+                              type="button"
+                              onClick={() => setNewPtTimelineReason(reasonOpt)}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                active
+                                  ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                                  : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {reasonOpt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="text"
+                        required={newPtTimelineStatus === 'InProgress'}
+                        value={newPtTimelineReason}
+                        onChange={(e) => setNewPtTimelineReason(e.target.value)}
+                        placeholder="حدد سبب الصيانة (مثال: عطل في المحرك / تغيير شربون / تلف الكابل...)"
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/85 border border-amber-400/40 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
@@ -12462,6 +13566,157 @@ export function PortalModuleView({
                     </button>
                   </div>
                 </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* First Aid Case Profile Modal (first_aid only — In-Place) */}
+      {viewingFirstAidEntry && (() => {
+        const fa = extractFirstAidData(viewingFirstAidEntry);
+        const ind = lookupFirstAidWorkerAndInduction(fa.injuredName, fa.workerCode);
+        const displayCode = fa.workerCode || ind.autoCode || '—';
+        const displayJob = fa.jobTitle || ind.autoJob || 'غير محدد';
+        const displayCompany = fa.companyName || ind.autoCompany || 'غير محدد';
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingFirstAidEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Stethoscope className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف حالة الإسعافات الأولية والعيادة
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {fa.injuredName || '—'} · {displayCode} · {formatFirstAidDateTime(fa.injuryTime)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة الحالة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingFirstAidEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-4 overflow-y-auto">
+                {/* Prominent Induction Status Banner */}
+                {ind.attended ? (
+                  <div className="flex items-center gap-3 px-4 py-3.5 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100">
+                    <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+                    <div>
+                      <div className="text-sm font-extrabold">تم حضور محاضرة التوعية</div>
+                      {ind.detail && (
+                        <div className="text-[11px] text-emerald-200 mt-0.5">{ind.detail}</div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3 px-4 py-3.5 rounded-2xl bg-rose-500/30 border border-rose-400/75 text-rose-100 shadow-lg">
+                    <ShieldAlert className="w-5 h-5 text-rose-300 shrink-0" />
+                    <div>
+                      <div className="text-sm font-extrabold">
+                        تنبيه: المصاب غير مسجل في محاضرة التوعية والسلامة
+                      </div>
+                      <div className="text-[11px] text-rose-200 mt-0.5">
+                        يوصى بإحالة العامل إلى قسم السلامة لحضور محاضرة التوعية فور تعافيه.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Patient & Injury Details */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">اسم المصاب والكود</div>
+                    <div className="text-sm font-extrabold text-white mt-1">{fa.injuredName || '—'}</div>
+                    <div className="text-xs font-mono text-amber-200 mt-1" dir="ltr">
+                      الكود: {displayCode}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">المهنة والشركة</div>
+                    <div className="text-sm font-bold text-white mt-1">{displayJob}</div>
+                    <div className="text-xs text-slate-300 mt-1">الشركة: {displayCompany}</div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">وقت الإصابة</div>
+                    <div className="text-sm font-mono font-bold text-white mt-1" dir="ltr">
+                      {formatFirstAidDateTime(fa.injuryTime)}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">نوع الإصابة</div>
+                    <div className="text-sm font-extrabold text-sky-200 mt-1">{fa.injuryType || '—'}</div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الجزء المصاب</div>
+                    <div className="text-sm font-bold text-white mt-1">{fa.injuredBodyPart || '—'}</div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الإجراء المتخذ واسم المسعف</div>
+                    <div className="text-sm font-extrabold text-emerald-200 mt-1">{fa.actionTaken || '—'}</div>
+                    <div className="text-xs text-slate-300 mt-1">المسعف: {fa.firstAiderName || '—'}</div>
+                  </div>
+                </div>
+
+                {/* Dispensed Medication Box */}
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] text-amber-300 font-bold">العلاج الذي تم صرفه والكمية</div>
+                    <div className="text-sm font-extrabold text-white mt-1">
+                      {fa.dispensedMedication
+                        ? `${fa.dispensedMedication} — الكمية المنصرفة: ${fa.dispensedQty} ${fa.dispensedUnit || 'وحدة'}`
+                        : 'لم يتم صرف علاج دوائي'}
+                    </div>
+                  </div>
+                  {fa.dispensedMedication && (
+                    <span className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-[11px] font-bold">
+                      يُخصم تلقائياً من رصيد أدوية العيادة
+                    </span>
+                  )}
+                </div>
+
+                {/* Incident Description Box */}
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4 space-y-1.5">
+                  <div className="text-[11px] text-amber-300 font-bold">وصف الحادث</div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {fa.incidentDescription || 'لا يوجد وصف مسجل.'}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -12938,7 +14193,8 @@ export function PortalModuleView({
                 !isLiftingAcc &&
                 !isLiftingEquip &&
                 !isHeavyEquip &&
-                !isPowerTool && (
+                !isPowerTool &&
+                !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -14510,6 +15766,420 @@ export function PortalModuleView({
                 );
               })()}
 
+              {/* Dedicated Approved First Aid Boxes ONLY (first_aid) */}
+              {isFirstAid && (
+                <div className="space-y-4">
+                  {/* Box 1: Live Induction Verification Banner */}
+                  {(firstAidData.injuredName.trim() || firstAidData.workerCode.trim()) && (
+                    firstAidFormInduction.attended ? (
+                      <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100">
+                        <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-extrabold">
+                            تم حضور محاضرة التوعية
+                          </div>
+                          {firstAidFormInduction.detail && (
+                            <div className="text-[11px] text-emerald-200 mt-0.5">
+                              {firstAidFormInduction.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-rose-500/30 border border-rose-400/75 text-rose-100 shadow-lg">
+                        <ShieldAlert className="w-5 h-5 text-rose-300 shrink-0" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-extrabold">
+                            تنبيه: المصاب غير مسجل في محاضرة التوعية والسلامة
+                          </div>
+                          <div className="text-[11px] text-rose-200 mt-0.5">
+                            يمكنك إكمال التسجيل يدوياً، وسيظهر تنبيه أحمر في سجل الحالة وملفها.
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  )}
+
+                  {/* Box 2: Injured Name (Search & Auto-link to Workers + Induction) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        اسم المصاب (ابحث بالاسم أو الكود للربط التلقائي بالتوعية) *
+                      </label>
+                      {firstAidFormInduction.matchedWorker && (
+                        <span className="text-[11px] font-bold text-sky-300">
+                          تمت مطابقة العامل تلقائياً ✓
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      list="first-aid-workers-datalist"
+                      value={firstAidData.injuredName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const match = lookupFirstAidWorkerAndInduction(val, '');
+                        setFirstAidData((prev) => ({
+                          ...prev,
+                          injuredName: match.matchedWorker ? match.matchedWorker.name : val,
+                          workerCode: match.matchedWorker
+                            ? match.autoCode || prev.workerCode
+                            : prev.workerCode,
+                          jobTitle: match.matchedWorker
+                            ? match.autoJob || prev.jobTitle
+                            : prev.jobTitle,
+                          companyName: match.matchedWorker
+                            ? match.autoCompany || prev.companyName
+                            : prev.companyName,
+                        }));
+                        if (match.matchedWorker) {
+                          setForm((p) => ({
+                            ...p,
+                            workerName: match.matchedWorker!.name,
+                            workerCode: match.autoCode || p.workerCode,
+                            contractor: match.autoCompany || p.contractor,
+                          }));
+                        }
+                      }}
+                      placeholder="اكتب اسم المصاب أو الكود..."
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                    <datalist id="first-aid-workers-datalist">
+                      {workers.map((w) => (
+                        <option key={`fa-w-${w.code}`} value={w.name}>
+                          {`${w.code} — ${w.job} (${w.company})`}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+
+                  {/* Box 3: Auto-filled / Manual Worker Details (Code, Job Title, Company Name) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">الكود</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={firstAidData.workerCode}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const match = lookupFirstAidWorkerAndInduction('', val);
+                          setFirstAidData((prev) => ({
+                            ...prev,
+                            workerCode: val,
+                            injuredName:
+                              match.matchedWorker && !prev.injuredName.trim()
+                                ? match.matchedWorker.name
+                                : prev.injuredName,
+                            jobTitle: match.matchedWorker ? match.autoJob || prev.jobTitle : prev.jobTitle,
+                            companyName: match.matchedWorker
+                              ? match.autoCompany || prev.companyName
+                              : prev.companyName,
+                          }));
+                        }}
+                        placeholder="مثال: NK-1042"
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">المهنة</label>
+                      <input
+                        type="text"
+                        value={firstAidData.jobTitle}
+                        onChange={(e) =>
+                          setFirstAidData((prev) => ({ ...prev, jobTitle: e.target.value }))
+                        }
+                        placeholder="مثال: نجار مسلح / فني كهرباء"
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">اسم الشركة</label>
+                      <input
+                        type="text"
+                        value={firstAidData.companyName}
+                        onChange={(e) =>
+                          setFirstAidData((prev) => ({ ...prev, companyName: e.target.value }))
+                        }
+                        placeholder="اسم الشركة / المقاول"
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Box 4: Injury Date & Time */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      وقت الإصابة (التاريخ والساعة) *
+                    </label>
+                    <input
+                      type="datetime-local"
+                      required
+                      dir="ltr"
+                      value={firstAidData.injuryTime}
+                      onChange={(e) =>
+                        setFirstAidData((prev) => ({ ...prev, injuryTime: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                    />
+                  </div>
+
+                  {/* Box 5: Injury Type (7 Choices) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">نوع الإصابة *</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {FIRST_AID_INJURY_TYPES.map((iType) => {
+                        const active = firstAidData.injuryType === iType;
+                        return (
+                          <button
+                            key={`fa-type-${iType}`}
+                            type="button"
+                            onClick={() =>
+                              setFirstAidData((prev) => ({ ...prev, injuryType: iType }))
+                            }
+                            className={`px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer text-center ${
+                              active
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-100 shadow-sm'
+                                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {iType}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Box 6: Injured Body Part */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">الجزء المصاب *</label>
+                    <input
+                      type="text"
+                      required
+                      value={firstAidData.injuredBodyPart}
+                      onChange={(e) =>
+                        setFirstAidData((prev) => ({ ...prev, injuredBodyPart: e.target.value }))
+                      }
+                      placeholder="مثال: اليد اليمنى / العين اليسرى / الكاحل الأيمن"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Box 7: Action Taken (3 Choices) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">الإجراء المتخذ *</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {FIRST_AID_CLINIC_ACTIONS.map((actOpt) => {
+                        const active = firstAidData.actionTaken === actOpt;
+                        const activeClass =
+                          actOpt === 'إرسال إلى المستشفى'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                            : actOpt === 'راحة مع المتابعة'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-lg'
+                              : 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg';
+                        return (
+                          <button
+                            key={`fa-act-${actOpt}`}
+                            type="button"
+                            onClick={() =>
+                              setFirstAidData((prev) => ({ ...prev, actionTaken: actOpt }))
+                            }
+                            className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                              active
+                                ? activeClass
+                                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {actOpt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Box 8: First Aider Name */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">اسم المسعف *</label>
+                    <input
+                      type="text"
+                      required
+                      value={firstAidData.firstAiderName}
+                      onChange={(e) =>
+                        setFirstAidData((prev) => ({ ...prev, firstAiderName: e.target.value }))
+                      }
+                      placeholder="اسم ممرض العيادة أو المسعف المسؤول"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Box 9: Dispensed Medication from Clinic Stock + Auto Deduction */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        العلاج الذي تم صرفه والكمية المنصرفة
+                      </label>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-[11px] font-bold">
+                        يُخصم تلقائياً من رصيد أدوية العيادة
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          اختيار من مخزون أدوية العيادة ({firstAidClinicStock.length} صنف متاح)
+                        </label>
+                        <select
+                          value={
+                            firstAidData.dispensedMedId
+                              ? firstAidData.dispensedMedId
+                              : firstAidData.dispensedMedication
+                                ? '__custom__'
+                                : ''
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              setFirstAidData((prev) => ({
+                                ...prev,
+                                dispensedMedId: '',
+                                dispensedMedication: '',
+                                dispensedQty: 0,
+                                dispensedUnit: '',
+                              }));
+                              return;
+                            }
+                            if (val === '__custom__') {
+                              setFirstAidData((prev) => ({
+                                ...prev,
+                                dispensedMedId: '__custom__',
+                                dispensedMedication:
+                                  prev.dispensedMedId && prev.dispensedMedId !== '__custom__'
+                                    ? ''
+                                    : prev.dispensedMedication,
+                                dispensedQty: Math.max(1, prev.dispensedQty || 1),
+                                dispensedUnit: prev.dispensedUnit || 'وحدة',
+                              }));
+                              return;
+                            }
+                            const found = firstAidClinicStock.find((it) => it.id === val);
+                            if (found) {
+                              setFirstAidData((prev) => ({
+                                ...prev,
+                                dispensedMedId: found.id,
+                                dispensedMedication: found.name,
+                                dispensedQty: Math.max(1, prev.dispensedQty || 1),
+                                dispensedUnit: found.unit || 'وحدة',
+                              }));
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                        >
+                          <option value="" className="bg-slate-900 text-white">
+                            بدون صرف علاج دوائي
+                          </option>
+                          {firstAidClinicStock.map((it) => (
+                            <option
+                              key={`fa-med-${it.id}`}
+                              value={it.id}
+                              disabled={it.qty <= 0}
+                              className="bg-slate-900 text-white"
+                            >
+                              {`${it.name} — الرصيد المتاح: ${it.qty} ${it.unit}${
+                                it.expiryDate ? ` (صلاحية: ${it.expiryDate})` : ''
+                              }`}
+                            </option>
+                          ))}
+                          <option value="__custom__" className="bg-slate-900 text-amber-200">
+                            إدخال اسم علاج آخر يدوياً...
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          الكمية المنصرفة {firstAidData.dispensedUnit ? `(${firstAidData.dispensedUnit})` : ''}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          disabled={!firstAidData.dispensedMedId && !firstAidData.dispensedMedication}
+                          value={firstAidData.dispensedQty}
+                          onChange={(e) =>
+                            setFirstAidData((prev) => ({
+                              ...prev,
+                              dispensedQty: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+
+                    {(firstAidData.dispensedMedId === '__custom__' ||
+                      (!firstAidData.dispensedMedId && firstAidData.dispensedMedication !== '')) && (
+                      <input
+                        type="text"
+                        value={firstAidData.dispensedMedication}
+                        onChange={(e) =>
+                          setFirstAidData((prev) => ({
+                            ...prev,
+                            dispensedMedication: e.target.value,
+                          }))
+                        }
+                        placeholder="اكتب اسم الدواء أو المستلزم الطبي المنصرف..."
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    )}
+
+                    {firstAidData.dispensedMedId &&
+                      firstAidData.dispensedMedId !== '__custom__' &&
+                      (() => {
+                      const sel = firstAidClinicStock.find(
+                        (it) => it.id === firstAidData.dispensedMedId,
+                      );
+                      if (!sel) return null;
+                      const afterQty = Math.max(0, sel.qty - (firstAidData.dispensedQty || 0));
+                      return (
+                        <div className="text-[11px] text-slate-200 bg-slate-900/70 border border-white/15 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            الصنف المحدد: <strong className="text-amber-300">{sel.name}</strong>
+                          </span>
+                          <span className="font-mono">
+                            الرصيد الحالي: <strong className="text-sky-300">{sel.qty}</strong> ← المتبقي بعد الخصم:{' '}
+                            <strong className={afterQty <= sel.minStock ? 'text-rose-300' : 'text-emerald-300'}>
+                              {afterQty} {sel.unit}
+                            </strong>
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Box 10: Incident Description (renamed from الوصف to وصف الحادث) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      وصف الحادث *
+                    </label>
+                    <textarea
+                      rows={3}
+                      required
+                      value={firstAidData.incidentDescription}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFirstAidData((prev) => ({ ...prev, incidentDescription: val }));
+                        setForm((p) => ({ ...p, notes: val }));
+                      }}
+                      placeholder="اشرح تفاصيل وقوع الإصابة والإسعافات الأولية المقدمة..."
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Dedicated Approved Power Tools Boxes ONLY (power_tools) */}
               {isPowerTool && (
                 <div className="space-y-4">
@@ -14574,7 +16244,26 @@ export function PortalModuleView({
                     />
                   </div>
 
-                  {/* Box 3: Tool Type (Multi-select Preset Buttons + Free Text Entry) */}
+                  {/* Box 3: Company / Contractor Name */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      اسم الشركة / المقاول *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={powerToolData.companyName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPowerToolData((prev) => ({ ...prev, companyName: val }));
+                        setForm((p) => ({ ...p, contractor: val }));
+                      }}
+                      placeholder="اسم الشركة المسؤولة عن الأداة (مثال: السلام / المغربل)"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                  </div>
+
+                  {/* Box 4: Tool Type (Multi-select Preset Buttons + Free Text Entry) */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <label className="block text-xs font-bold text-amber-300">
@@ -14620,7 +16309,7 @@ export function PortalModuleView({
                     />
                   </div>
 
-                  {/* Box 4: Inspector Name */}
+                  {/* Box 5: Inspector Name */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
                     <label className="block text-xs font-bold text-amber-300">
                       اسم الفاحص *
@@ -14639,7 +16328,7 @@ export function PortalModuleView({
                     />
                   </div>
 
-                  {/* Box 5: Tool Status (3 Choices: مقبول / تحت الصيانة / مرفوض) */}
+                  {/* Box 6: Tool Status (3 Choices: مقبول / تحت الصيانة / مرفوض) */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
                     <label className="block text-xs font-bold text-amber-300">
                       حالة الأداة *
@@ -14690,10 +16379,58 @@ export function PortalModuleView({
                     </div>
                     {powerToolData.toolStatus === 'InProgress' && (
                       <div className="text-[11px] font-bold text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded-xl px-3 py-2">
-                        سيتم تسجيل حدث «تحت الصيانة / تغيير قطع» تلقائياً داخل المخطط الزمني للأداة عند الحفظ.
+                        سيتم تسجيل حدث «تحت الصيانة» مع السبب تلقائياً داخل المخطط الزمني للأداة عند الحفظ.
                       </div>
                     )}
                   </div>
+
+                  {/* Box 7 (Shown when status is تحت الصيانة): Maintenance Reason */}
+                  {powerToolData.toolStatus === 'InProgress' && (
+                    <div className="bg-amber-500/10 border border-amber-400/45 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-amber-200">
+                          سبب الصيانة (مطلوب عند اختيار «تحت الصيانة») *
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {POWER_TOOL_MAINTENANCE_REASONS.map((reasonOpt) => {
+                          const active = powerToolData.maintenanceReason === reasonOpt;
+                          return (
+                            <button
+                              key={`pt-form-reason-${reasonOpt}`}
+                              type="button"
+                              onClick={() =>
+                                setPowerToolData((prev) => ({
+                                  ...prev,
+                                  maintenanceReason: reasonOpt,
+                                }))
+                              }
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                active
+                                  ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-sm'
+                                  : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {reasonOpt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={powerToolData.maintenanceReason}
+                        onChange={(e) =>
+                          setPowerToolData((prev) => ({
+                            ...prev,
+                            maintenanceReason: e.target.value,
+                          }))
+                        }
+                        placeholder="اكتب سبب الصيانة بالتفصيل (مثال: عطل في المحرك / تغيير شربون / تلف الكابل)..."
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/80 border border-amber-400/45 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  )}
 
                   {/* Uploader 1: Tool Photos */}
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
@@ -16943,7 +18680,8 @@ export function PortalModuleView({
                 !isLiftingAcc &&
                 !isLiftingEquip &&
                 !isHeavyEquip &&
-                !isPowerTool && (
+                !isPowerTool &&
+                !isFirstAid && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -16971,7 +18709,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, lifting_equipment, and heavy_equipment) */}
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, lifting_equipment, heavy_equipment, power_tools, and first_aid) */}
               {!isStoreInspection &&
                 !isFireExtinguisher &&
                 !isElectricPanel &&
@@ -16979,7 +18717,8 @@ export function PortalModuleView({
                 !isLiftingAcc &&
                 !isLiftingEquip &&
                 !isHeavyEquip &&
-                !isPowerTool && (
+                !isPowerTool &&
+                !isFirstAid && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -17379,32 +19118,6 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {moduleId === 'first_aid' && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    value={form.injuryNature || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, injuryNature: e.target.value }))}
-                    placeholder="نوع الإصابة"
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                  <input
-                    type="text"
-                    value={form.bodyPart || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, bodyPart: e.target.value }))}
-                    placeholder="الجزء المصاب"
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                  <select
-                    value={form.subType || FIRST_AID_ACTIONS[0]}
-                    onChange={(e) => setForm((p) => ({ ...p, subType: e.target.value }))}
-                    className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {FIRST_AID_ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-                  </select>
-                </div>
-              )}
-
               {moduleId === 'employee_violation' && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -17603,7 +19316,8 @@ export function PortalModuleView({
                 !isLiftingAcc &&
                 !isLiftingEquip &&
                 !isHeavyEquip &&
-                !isPowerTool && (
+                !isPowerTool &&
+                !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
