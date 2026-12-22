@@ -1935,6 +1935,461 @@ function buildSafeLiftingEquipExtraJson(data: LiftingEquipmentExtraData): string
   return JSON.stringify(base);
 }
 
+const HEAVY_EQUIP_TYPES = [
+  'لودر',
+  'حفار',
+  'هراس',
+  'جريدر',
+  'ماكينة خوازيق',
+  'بلدوزر',
+  'عربية مياه',
+  'لودر بحفار',
+  'بوبكات',
+  'مضخة خرسانة',
+  'بامب ثابت',
+  'خلاطة',
+  'شاحنة وقود',
+] as const;
+type HeavyEquipType = (typeof HEAVY_EQUIP_TYPES)[number];
+type HeavyEquipStatus = 'Pass' | 'Fail' | 'InProgress';
+type HeavyEquipTimelineEventType = 'entry' | 'inspection' | 'maintenance' | 'calibration';
+
+interface HeavyEquipTimelineEvent {
+  id: string;
+  date: string;
+  type: HeavyEquipTimelineEventType;
+  title: string;
+  status?: HeavyEquipStatus;
+  performedBy?: string;
+  notes?: string;
+}
+
+const HEAVY_EQUIP_TIMELINE_LABELS: Record<HeavyEquipTimelineEventType, string> = {
+  entry: 'دخول الموقع',
+  inspection: 'الفحوصات الدورية',
+  maintenance: 'صيانة / إصلاح',
+  calibration: 'آخر فحص ومعايرة',
+};
+
+interface HeavyEquipmentExtraData {
+  equipmentCode: string;
+  serialNumber: string;
+  companyName: string;
+  inspectorName: string;
+  equipmentType: HeavyEquipType;
+  brand: string;
+  model: string;
+  manufacturer: string;
+  operatorLicenseNumber: string;
+  operatorLicenseExpiry: string;
+  calibrationCertNumber: string;
+  calibrationDate: string;
+  calibrationExpiryDate: string;
+  equipStatus: HeavyEquipStatus;
+  equipmentImages: string[];
+  operatorPhoto: string;
+  operatorLicenseImages: string[];
+  calibrationCertImages: string[];
+  checklistImages: string[];
+  timeline: HeavyEquipTimelineEvent[];
+}
+
+const LOCAL_HEAVY_EQUIP_MEDIA_KEY = 'rmed_heavy_equipment_media_v1';
+
+function normalizeHeavyEquipType(raw?: unknown): HeavyEquipType {
+  const txt = String(raw || '').trim();
+  const exact = HEAVY_EQUIP_TYPES.find((t) => t === txt);
+  if (exact) return exact;
+  const low = txt.toLowerCase();
+  if (txt.includes('لودر بحفار') || low.includes('backhoe')) return 'لودر بحفار';
+  if (txt.includes('حفار') || low.includes('excavator')) return 'حفار';
+  if (txt.includes('هراس') || low.includes('roller') || low.includes('compactor')) return 'هراس';
+  if (txt.includes('جريدر') || low.includes('grader')) return 'جريدر';
+  if (txt.includes('خوازيق') || low.includes('piling')) return 'ماكينة خوازيق';
+  if (txt.includes('بلدوزر') || low.includes('bulldozer') || low.includes('dozer')) return 'بلدوزر';
+  if (txt.includes('مياه') || low.includes('water')) return 'عربية مياه';
+  if (txt.includes('بوبكات') || low.includes('bobcat') || low.includes('skid')) return 'بوبكات';
+  if (txt.includes('بامب') || low.includes('stationary pump')) return 'بامب ثابت';
+  if (txt.includes('مضخة') || low.includes('concrete pump')) return 'مضخة خرسانة';
+  if (txt.includes('خلاطة') || low.includes('mixer')) return 'خلاطة';
+  if (txt.includes('وقود') || low.includes('fuel')) return 'شاحنة وقود';
+  return 'لودر';
+}
+
+function normalizeHeavyEquipStatus(raw?: unknown): HeavyEquipStatus {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (s === 'Fail' || low === 'fail' || s.includes('مرفوض')) return 'Fail';
+  if (
+    s === 'InProgress' ||
+    low === 'inprogress' ||
+    low === 'maintenance' ||
+    s.includes('صيانة')
+  ) {
+    return 'InProgress';
+  }
+  return 'Pass';
+}
+
+function readLocalHeavyEquipMediaMap(): Record<string, Partial<HeavyEquipmentExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_HEAVY_EQUIP_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<HeavyEquipmentExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalHeavyEquipMedia(keys: string[]): Partial<HeavyEquipmentExtraData> {
+  const map = readLocalHeavyEquipMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalHeavyEquipMedia(keys: string[], data: HeavyEquipmentExtraData): void {
+  try {
+    const map = readLocalHeavyEquipMediaMap();
+    const compact: Partial<HeavyEquipmentExtraData> = {
+      equipmentCode: data.equipmentCode,
+      serialNumber: data.serialNumber,
+      companyName: data.companyName,
+      inspectorName: data.inspectorName,
+      equipmentType: data.equipmentType,
+      brand: data.brand,
+      model: data.model,
+      manufacturer: data.manufacturer,
+      operatorLicenseNumber: data.operatorLicenseNumber,
+      operatorLicenseExpiry: data.operatorLicenseExpiry,
+      calibrationCertNumber: data.calibrationCertNumber,
+      calibrationDate: data.calibrationDate,
+      calibrationExpiryDate: data.calibrationExpiryDate,
+      equipStatus: data.equipStatus,
+      equipmentImages: data.equipmentImages.slice(0, 6),
+      operatorPhoto: data.operatorPhoto || '',
+      operatorLicenseImages: data.operatorLicenseImages.slice(0, 4),
+      calibrationCertImages: data.calibrationCertImages.slice(0, 6),
+      checklistImages: data.checklistImages.slice(0, 6),
+      timeline: data.timeline.slice(-25),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_HEAVY_EQUIP_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_HEAVY_EQUIP_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractHeavyEquipData(entry: PortalEntry): HeavyEquipmentExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalHeavyEquipMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+    entry.serial || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const equipmentCode = String(
+    local.equipmentCode ||
+      parsed.equipmentCode ||
+      dyn.equipmentCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#HE-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const serialNumber = String(
+    local.serialNumber ||
+      parsed.serialNumber ||
+      dyn.serialNumber ||
+      entry.serial ||
+      '',
+  ).trim();
+
+  const companyName = String(
+    local.companyName ||
+      parsed.companyName ||
+      dyn.companyName ||
+      entry.contractor ||
+      '',
+  ).trim();
+
+  const inspectorName = String(
+    local.inspectorName ||
+      parsed.inspectorName ||
+      dyn.inspectorName ||
+      entry.owner ||
+      '',
+  ).trim();
+
+  const equipmentType = normalizeHeavyEquipType(
+    local.equipmentType || parsed.equipmentType || dyn.equipmentType || entry.subType || entry.title,
+  );
+
+  const brand = String(local.brand || parsed.brand || dyn.brand || '').trim();
+  const model = String(local.model || parsed.model || dyn.model || '').trim();
+  const manufacturer = String(
+    local.manufacturer || parsed.manufacturer || dyn.manufacturer || '',
+  ).trim();
+
+  const operatorLicenseNumber = String(
+    local.operatorLicenseNumber ||
+      parsed.operatorLicenseNumber ||
+      dyn.operatorLicenseNumber ||
+      entry.operator ||
+      '',
+  ).trim();
+
+  const operatorLicenseExpiry = String(
+    local.operatorLicenseExpiry ||
+      parsed.operatorLicenseExpiry ||
+      dyn.operatorLicenseExpiry ||
+      entry.dueDate ||
+      '',
+  )
+    .trim()
+    .slice(0, 10);
+
+  const calibrationCertNumber = String(
+    local.calibrationCertNumber ||
+      parsed.calibrationCertNumber ||
+      dyn.calibrationCertNumber ||
+      entry.classification ||
+      '',
+  ).trim();
+
+  const calibrationDate = String(
+    local.calibrationDate ||
+      parsed.calibrationDate ||
+      dyn.calibrationDate ||
+      entry.date ||
+      '',
+  )
+    .trim()
+    .slice(0, 10);
+
+  const calibrationExpiryDate = String(
+    local.calibrationExpiryDate ||
+      parsed.calibrationExpiryDate ||
+      dyn.calibrationExpiryDate ||
+      entry.calExpiry ||
+      '',
+  )
+    .trim()
+    .slice(0, 10);
+
+  const equipStatus = normalizeHeavyEquipStatus(
+    local.equipStatus || parsed.equipStatus || parsed.status || entry.status,
+  );
+
+  const equipmentImages = collect(
+    [
+      local.equipmentImages,
+      parsed.equipmentImages,
+      dyn.equipmentImages,
+      parsed.images,
+      dyn.images,
+    ],
+    6,
+  );
+
+  const opPhotoCandidate = [
+    local.operatorPhoto,
+    parsed.operatorPhoto,
+    dyn.operatorPhoto,
+  ].find((x) => isValidImageUrl(x));
+  const operatorPhoto = opPhotoCandidate ? String(opPhotoCandidate).trim() : '';
+
+  const operatorLicenseImages = collect(
+    [
+      local.operatorLicenseImages,
+      parsed.operatorLicenseImages,
+      dyn.operatorLicenseImages,
+    ],
+    4,
+  );
+
+  const calibrationCertImages = collect(
+    [
+      local.calibrationCertImages,
+      parsed.calibrationCertImages,
+      dyn.calibrationCertImages,
+    ],
+    6,
+  );
+
+  const checklistImages = collect(
+    [
+      local.checklistImages,
+      parsed.checklistImages,
+      dyn.checklistImages,
+    ],
+    6,
+  );
+
+  const rawTimeline =
+    (Array.isArray(local.timeline) && local.timeline.length > 0
+      ? local.timeline
+      : Array.isArray(parsed.timeline)
+        ? parsed.timeline
+        : []) as unknown[];
+
+  const timeline: HeavyEquipTimelineEvent[] = [];
+  for (let i = 0; i < rawTimeline.length; i += 1) {
+    const item = rawTimeline[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const evType = String(obj.type || 'inspection') as HeavyEquipTimelineEventType;
+    const validType: HeavyEquipTimelineEventType =
+      evType === 'entry' || evType === 'maintenance' || evType === 'calibration'
+        ? evType
+        : 'inspection';
+    const evDate = String(obj.date || entry.date || getTodayIso()).slice(0, 10);
+    const evTitle = String(obj.title || HEAVY_EQUIP_TIMELINE_LABELS[validType]).trim();
+    timeline.push({
+      id: String(obj.id || `he-ev-${i}-${evDate}`),
+      date: evDate,
+      type: validType,
+      title: evTitle,
+      status: obj.status ? normalizeHeavyEquipStatus(obj.status) : undefined,
+      performedBy: obj.performedBy ? String(obj.performedBy).trim() : undefined,
+      notes: obj.notes ? String(obj.notes).trim() : undefined,
+    });
+  }
+
+  if (timeline.length === 0) {
+    const baseDate = calibrationDate || entry.date || getTodayIso();
+    timeline.push({
+      id: `he-entry-${entry.id}`,
+      date: baseDate,
+      type: 'entry',
+      title: 'دخول المعدة الثقيلة إلى الموقع',
+      status: equipStatus,
+      performedBy: inspectorName || undefined,
+      notes: [
+        equipmentType,
+        serialNumber ? `سيريال: ${serialNumber}` : '',
+        companyName ? `الشركة: ${companyName}` : '',
+      ]
+        .filter(Boolean)
+        .join(' — '),
+    });
+    if (calibrationCertNumber || calibrationDate) {
+      timeline.push({
+        id: `he-cal-${entry.id}`,
+        date: baseDate,
+        type: 'calibration',
+        title: calibrationCertNumber
+          ? `شهادة المعايرة رقم ${calibrationCertNumber}`
+          : 'فحص ومعايرة المعدة',
+        status: equipStatus,
+        performedBy: inspectorName || undefined,
+        notes: calibrationExpiryDate ? `تنتهي المعايرة في: ${calibrationExpiryDate}` : undefined,
+      });
+    }
+    if (equipStatus === 'InProgress') {
+      timeline.push({
+        id: `he-maint-${entry.id}`,
+        date: baseDate,
+        type: 'maintenance',
+        title: 'تحويل المعدة إلى الصيانة',
+        status: 'InProgress',
+        performedBy: inspectorName || undefined,
+        notes: 'تم تحويل حالة المعدة إلى صيانة وإيقاف التشغيل لحين الإصلاح.',
+      });
+    }
+  }
+
+  timeline.sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    equipmentCode,
+    serialNumber,
+    companyName,
+    inspectorName,
+    equipmentType,
+    brand,
+    model,
+    manufacturer,
+    operatorLicenseNumber,
+    operatorLicenseExpiry,
+    calibrationCertNumber,
+    calibrationDate,
+    calibrationExpiryDate,
+    equipStatus,
+    equipmentImages,
+    operatorPhoto,
+    operatorLicenseImages,
+    calibrationCertImages,
+    checklistImages,
+    timeline,
+  };
+}
+
+function buildSafeHeavyEquipExtraJson(data: HeavyEquipmentExtraData): string {
+  const base: Record<string, unknown> = {
+    equipmentCode: data.equipmentCode,
+    serialNumber: data.serialNumber,
+    companyName: data.companyName,
+    inspectorName: data.inspectorName,
+    equipmentType: data.equipmentType,
+    brand: data.brand,
+    model: data.model,
+    manufacturer: data.manufacturer,
+    operatorLicenseNumber: data.operatorLicenseNumber,
+    operatorLicenseExpiry: data.operatorLicenseExpiry,
+    calibrationCertNumber: data.calibrationCertNumber,
+    calibrationDate: data.calibrationDate,
+    calibrationExpiryDate: data.calibrationExpiryDate,
+    equipStatus: data.equipStatus,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.equipmentImages.length > 0) tryAttach('equipmentImages', data.equipmentImages.slice(0, 4));
+  if (data.operatorPhoto) tryAttach('operatorPhoto', data.operatorPhoto);
+  if (data.operatorLicenseImages.length > 0) {
+    tryAttach('operatorLicenseImages', data.operatorLicenseImages.slice(0, 2));
+  }
+  if (data.calibrationCertImages.length > 0) {
+    tryAttach('calibrationCertImages', data.calibrationCertImages.slice(0, 4));
+  }
+  if (data.checklistImages.length > 0) tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -1998,6 +2453,7 @@ export function PortalModuleView({
   const isSafetyHarness = moduleId === 'safety_harness';
   const isLiftingAcc = moduleId === 'lifting_accessories';
   const isLiftingEquip = moduleId === 'lifting_equipment';
+  const isHeavyEquip = moduleId === 'heavy_equipment';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -2006,7 +2462,8 @@ export function PortalModuleView({
     isElectricPanel ||
     isSafetyHarness ||
     isLiftingAcc ||
-    isLiftingEquip;
+    isLiftingEquip ||
+    isHeavyEquip;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -2021,11 +2478,13 @@ export function PortalModuleView({
   const [viewingHarnessEntry, setViewingHarnessEntry] = useState<PortalEntry | null>(null);
   const [viewingLiftingAccEntry, setViewingLiftingAccEntry] = useState<PortalEntry | null>(null);
   const [viewingLiftingEquipEntry, setViewingLiftingEquipEntry] = useState<PortalEntry | null>(null);
+  const [viewingHeavyEquipEntry, setViewingHeavyEquipEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
   const [liftingAccLocalVersion, setLiftingAccLocalVersion] = useState(0);
   const [liftingEquipLocalVersion, setLiftingEquipLocalVersion] = useState(0);
+  const [heavyEquipLocalVersion, setHeavyEquipLocalVersion] = useState(0);
   const [liftingAccAudioMuted, setLiftingAccAudioMuted] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(LIFTING_ACC_AUDIO_MUTED_KEY) === '1';
@@ -2106,15 +2565,58 @@ export function PortalModuleView({
   const liftingOpLicInputRef = useRef<HTMLInputElement | null>(null);
   const liftingCalCertInputRef = useRef<HTMLInputElement | null>(null);
   const liftingEquipChkInputRef = useRef<HTMLInputElement | null>(null);
+  const heavyEquipImgInputRef = useRef<HTMLInputElement | null>(null);
+  const heavyOpPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const heavyOpLicInputRef = useRef<HTMLInputElement | null>(null);
+  const heavyCalCertInputRef = useRef<HTMLInputElement | null>(null);
+  const heavyEquipChkInputRef = useRef<HTMLInputElement | null>(null);
   const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
   const harnessQrWrapRef = useRef<HTMLDivElement | null>(null);
   const liftingEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const heavyEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Heavy Equipment Inspection Dedicated State (In-Place)
+  const [heavyEquipData, setHeavyEquipData] = useState<HeavyEquipmentExtraData>({
+    equipmentCode: '',
+    serialNumber: '',
+    companyName: '',
+    inspectorName: '',
+    equipmentType: HEAVY_EQUIP_TYPES[0],
+    brand: '',
+    model: '',
+    manufacturer: '',
+    operatorLicenseNumber: '',
+    operatorLicenseExpiry: '',
+    calibrationCertNumber: '',
+    calibrationDate: getTodayIso(),
+    calibrationExpiryDate: '',
+    equipStatus: 'Pass',
+    equipmentImages: [],
+    operatorPhoto: '',
+    operatorLicenseImages: [],
+    calibrationCertImages: [],
+    checklistImages: [],
+    timeline: [],
+  });
+  const [isDraggingHeavyImg, setIsDraggingHeavyImg] = useState(false);
+  const [isDraggingHeavyLic, setIsDraggingHeavyLic] = useState(false);
+  const [isDraggingHeavyCal, setIsDraggingHeavyCal] = useState(false);
+  const [isDraggingHeavyChk, setIsDraggingHeavyChk] = useState(false);
+  const [newHeavyTimelineType, setNewHeavyTimelineType] =
+    useState<HeavyEquipTimelineEventType>('inspection');
+  const [newHeavyTimelineDate, setNewHeavyTimelineDate] = useState<string>(getTodayIso());
+  const [newHeavyTimelineStatus, setNewHeavyTimelineStatus] = useState<HeavyEquipStatus>('Pass');
+  const [newHeavyTimelineTitle, setNewHeavyTimelineTitle] = useState<string>('');
+  const [newHeavyTimelineBy, setNewHeavyTimelineBy] = useState<string>('');
+  const [newHeavyTimelineNotes, setNewHeavyTimelineNotes] = useState<string>('');
+  const [savingHeavyTimeline, setSavingHeavyTimeline] = useState(false);
+  const [heavyTimelineMsg, setHeavyTimelineMsg] = useState<string | null>(null);
 
   // Lifting Equipment Inspection Dedicated State (In-Place)
   const [liftingEquipData, setLiftingEquipData] = useState<LiftingEquipmentExtraData>({
@@ -2257,7 +2759,7 @@ export function PortalModuleView({
 
   // Read V3 induction records from existing 30-min cache ONLY (0 extra Firestore reads)
   useEffect(() => {
-    if (!isVehicles) return;
+    if (!isVehicles && !isHeavyEquip) return;
     let active = true;
     void loadMigratedDashboardBundle({ includeClinic: true })
       .then((bundle) => {
@@ -2271,7 +2773,7 @@ export function PortalModuleView({
     return () => {
       active = false;
     };
-  }, [isVehicles]);
+  }, [isVehicles, isHeavyEquip]);
 
   // Reset lightbox zoom when changing slide or opening
   useEffect(() => {
@@ -2298,12 +2800,16 @@ export function PortalModuleView({
       const hExtra = isSafetyHarness ? extractSafetyHarnessData(e) : null;
       const laExtra = isLiftingAcc ? extractLiftingAccData(e) : null;
       const leExtra = isLiftingEquip ? extractLiftingEquipData(e) : null;
+      const heExtra = isHeavyEquip ? extractHeavyEquipData(e) : null;
       if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
       } else if (isLiftingEquip && statusFilter !== 'all') {
         const effectiveEquipStatus = leExtra?.equipStatus || normalizeLiftingEquipStatus(e.status);
         if (effectiveEquipStatus !== statusFilter) return false;
+      } else if (isHeavyEquip && statusFilter !== 'all') {
+        const effectiveHeavyStatus = heExtra?.equipStatus || normalizeHeavyEquipStatus(e.status);
+        if (effectiveHeavyStatus !== statusFilter) return false;
       } else if (
         (isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc) &&
         statusFilter !== 'all'
@@ -2347,6 +2853,11 @@ export function PortalModuleView({
           ? `${leExtra.equipmentCode} ${leExtra.companyName} ${leExtra.inspectorName} ${leExtra.equipmentType} ${leExtra.tonnage} ${leExtra.manufacturer} ${leExtra.model} ${leExtra.brand} ${leExtra.operatorLicenseNumber} ${leExtra.calibrationCertNumber} ${leExtra.calibrationExpiryDate}`
               .toLowerCase()
               .includes(q)
+          : false) ||
+        (heExtra
+          ? `${heExtra.equipmentCode} ${heExtra.serialNumber} ${heExtra.companyName} ${heExtra.inspectorName} ${heExtra.equipmentType} ${heExtra.manufacturer} ${heExtra.model} ${heExtra.brand} ${heExtra.operatorLicenseNumber} ${heExtra.calibrationCertNumber} ${heExtra.calibrationExpiryDate}`
+              .toLowerCase()
+              .includes(q)
           : false)
       );
     });
@@ -2362,11 +2873,13 @@ export function PortalModuleView({
     isSafetyHarness,
     isLiftingAcc,
     isLiftingEquip,
+    isHeavyEquip,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
     liftingAccLocalVersion,
     liftingEquipLocalVersion,
+    heavyEquipLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -2430,6 +2943,8 @@ export function PortalModuleView({
       if (e.module === 'induction') {
         const label = `${e.title}${e.date ? ` · ${e.date}` : ''}`;
         register(e.workerCode, e.workerName || e.operator, label);
+        if (e.operator) register(e.operator, e.operator, label);
+        if (e.reference) register(e.reference, e.workerName || e.operator, label);
       }
     }
 
@@ -2479,6 +2994,53 @@ export function PortalModuleView({
       }
     }
     return { checked: true, attended: false };
+  };
+
+  const checkHeavyOperatorInduction = (
+    operatorLicenseOrCode?: string,
+    legacyWorkerCode?: string,
+    legacyWorkerName?: string,
+  ): { checked: boolean; attended: boolean; detail?: string } => {
+    const codeCandidates = [operatorLicenseOrCode, legacyWorkerCode].filter(Boolean) as string[];
+    for (const raw of codeCandidates) {
+      const cleanCode = String(raw).trim().toLowerCase();
+      if (cleanCode && inductionIndex.codes.has(cleanCode)) {
+        return {
+          checked: true,
+          attended: true,
+          detail: inductionIndex.detailByKey.get(`c:${cleanCode}`),
+        };
+      }
+    }
+    const nameCandidates = [operatorLicenseOrCode, legacyWorkerName].filter(Boolean) as string[];
+    for (const raw of nameCandidates) {
+      const cleanName = normalizeArabicLookup(raw);
+      if (!cleanName) continue;
+      if (inductionIndex.names.has(cleanName)) {
+        return {
+          checked: true,
+          attended: true,
+          detail: inductionIndex.detailByKey.get(`n:${cleanName}`),
+        };
+      }
+      for (const n of inductionIndex.names) {
+        if (n.length >= 4 && cleanName.length >= 4 && (n.includes(cleanName) || cleanName.includes(n))) {
+          return {
+            checked: true,
+            attended: true,
+            detail: inductionIndex.detailByKey.get(`n:${n}`),
+          };
+        }
+      }
+    }
+    return {
+      checked: Boolean(
+        String(operatorLicenseOrCode || '').trim() ||
+          String(legacyWorkerCode || '').trim() ||
+          String(legacyWorkerName || '').trim(),
+      ),
+      attended: false,
+    };
   };
 
   const vehicleStats = useMemo(() => {
@@ -2876,6 +3438,82 @@ export function PortalModuleView({
     return findDuplicateLiftingEquipEntry(liftingEquipData.equipmentCode, editing?.id);
   }, [isLiftingEquip, modalOpen, liftingEquipData.equipmentCode, editing?.id, moduleEntries, liftingEquipLocalVersion]);
 
+  const heavyEquipStats = useMemo(() => {
+    if (!isHeavyEquip) {
+      return { accepted: 0, rejected: 0, maintenance: 0, inductionOk: 0, inductionMissing: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let maintenance = 0;
+    let inductionOk = 0;
+    let inductionMissing = 0;
+    for (const e of moduleEntries) {
+      const hd = extractHeavyEquipData(e);
+      const st = hd.equipStatus || normalizeHeavyEquipStatus(e.status);
+      if (st === 'Fail') rejected += 1;
+      else if (st === 'InProgress') maintenance += 1;
+      else accepted += 1;
+      const ind = checkHeavyOperatorInduction(hd.operatorLicenseNumber, e.workerCode, e.workerName);
+      if (ind.attended) inductionOk += 1;
+      else inductionMissing += 1;
+    }
+    return { accepted, rejected, maintenance, inductionOk, inductionMissing };
+  }, [isHeavyEquip, moduleEntries, heavyEquipLocalVersion, inductionIndex]);
+
+  const findDuplicateHeavyEquipEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeEquipCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const hd = extractHeavyEquipData(item);
+      const itemKeys = [
+        normalizeEquipCodeKey(hd.equipmentCode),
+        normalizeEquipCodeKey(item.reference),
+        normalizeEquipCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Inspect 30-min localStorage snapshot cache (0 extra Firestore reads)
+    try {
+      const rawCache = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { data?: { portalEntries?: PortalEntry[] } };
+        const cachedPortal = parsed?.data?.portalEntries;
+        if (Array.isArray(cachedPortal)) {
+          for (const ce of cachedPortal) {
+            if (ce.module !== 'heavy_equipment') continue;
+            if (excludeId && ce.id === excludeId) continue;
+            const hd = extractHeavyEquipData(ce);
+            const ceKeys = [
+              normalizeEquipCodeKey(hd.equipmentCode),
+              normalizeEquipCodeKey(ce.reference),
+              normalizeEquipCodeKey(ce.itemCode),
+            ].filter(Boolean);
+            if (ceKeys.includes(key)) {
+              return ce;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateHeavyEquipMatch = useMemo(() => {
+    if (!isHeavyEquip || !modalOpen) return null;
+    return findDuplicateHeavyEquipEntry(heavyEquipData.equipmentCode, editing?.id);
+  }, [isHeavyEquip, modalOpen, heavyEquipData.equipmentCode, editing?.id, moduleEntries, heavyEquipLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -2957,6 +3595,10 @@ export function PortalModuleView({
     setIsDraggingEqLic(false);
     setIsDraggingEqCal(false);
     setIsDraggingEqChk(false);
+    setIsDraggingHeavyImg(false);
+    setIsDraggingHeavyLic(false);
+    setIsDraggingHeavyCal(false);
+    setIsDraggingHeavyChk(false);
     setStoreData({
       storekeeperName: '',
       nextInspectionDate: '',
@@ -3036,6 +3678,37 @@ export function PortalModuleView({
       checklistImages: [],
       timeline: [],
     });
+    // Generate non-colliding unique default code for heavy_equipment
+    let nextHeavyCode = `#HE-${String(101 + moduleEntries.length).padStart(4, '0')}`;
+    if (isHeavyEquip) {
+      let seq = 101 + moduleEntries.length;
+      while (findDuplicateHeavyEquipEntry(`#HE-${String(seq).padStart(4, '0')}`)) {
+        seq += 1;
+      }
+      nextHeavyCode = `#HE-${String(seq).padStart(4, '0')}`;
+    }
+    setHeavyEquipData({
+      equipmentCode: nextHeavyCode,
+      serialNumber: '',
+      companyName: '',
+      inspectorName: '',
+      equipmentType: HEAVY_EQUIP_TYPES[0],
+      brand: '',
+      model: '',
+      manufacturer: '',
+      operatorLicenseNumber: '',
+      operatorLicenseExpiry: '',
+      calibrationCertNumber: '',
+      calibrationDate: getTodayIso(),
+      calibrationExpiryDate: '',
+      equipStatus: 'Pass',
+      equipmentImages: [],
+      operatorPhoto: '',
+      operatorLicenseImages: [],
+      calibrationCertImages: [],
+      checklistImages: [],
+      timeline: [],
+    });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
       size: FIRE_EXTINGUISHER_SIZES[1],
@@ -3073,7 +3746,9 @@ export function PortalModuleView({
               ? nextToolCode
               : isLiftingEquip
                 ? nextEquipCode
-                : refCode,
+                : isHeavyEquip
+                  ? nextHeavyCode
+                  : refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -3085,7 +3760,8 @@ export function PortalModuleView({
         isElectricPanel ||
         isSafetyHarness ||
         isLiftingAcc ||
-        isLiftingEquip
+        isLiftingEquip ||
+        isHeavyEquip
           ? 'Pass'
           : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
@@ -3102,7 +3778,8 @@ export function PortalModuleView({
         !isElectricPanel &&
         !isSafetyHarness &&
         !isLiftingAcc &&
-        !isLiftingEquip
+        !isLiftingEquip &&
+        !isHeavyEquip
           ? 'Green'
           : '',
       itemCode:
@@ -3112,7 +3789,8 @@ export function PortalModuleView({
         !isElectricPanel &&
         !isSafetyHarness &&
         !isLiftingAcc &&
-        !isLiftingEquip
+        !isLiftingEquip &&
+        !isHeavyEquip
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -3146,7 +3824,9 @@ export function PortalModuleView({
                       ? LIFTING_ACCESSORY_TYPES[0]
                       : isLiftingEquip
                         ? LIFTING_EQUIP_TYPES[0]
-                        : '',
+                        : isHeavyEquip
+                          ? HEAVY_EQUIP_TYPES[0]
+                          : '',
       extraJson: '',
     });
     setError(null);
@@ -3183,6 +3863,10 @@ export function PortalModuleView({
     setIsDraggingEqLic(false);
     setIsDraggingEqCal(false);
     setIsDraggingEqChk(false);
+    setIsDraggingHeavyImg(false);
+    setIsDraggingHeavyLic(false);
+    setIsDraggingHeavyCal(false);
+    setIsDraggingHeavyChk(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -3211,10 +3895,15 @@ export function PortalModuleView({
     if (extractedLE) {
       setLiftingEquipData(extractedLE);
     }
+    const extractedHE = isHeavyEquip ? extractHeavyEquipData(entry) : null;
+    if (extractedHE) {
+      setHeavyEquipData(extractedHE);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
       reference:
+        extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
         extractedL?.toolCode ||
         extractedH?.harnessCode ||
@@ -3223,43 +3912,53 @@ export function PortalModuleView({
         '',
       location: extractedF
         ? extractedF.location
-        : isSafetyHarness || isLiftingAcc || isLiftingEquip
+        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
           ? ''
           : entry.location || '',
-      contractor: extractedLE
-        ? extractedLE.companyName
-        : extractedH
-          ? extractedH.company
-          : extractedF
-            ? extractedF.company
-            : isLiftingAcc
-              ? ''
-              : entry.contractor || '',
+      contractor: extractedHE
+        ? extractedHE.companyName
+        : extractedLE
+          ? extractedLE.companyName
+          : extractedH
+            ? extractedH.company
+            : extractedF
+              ? extractedF.company
+              : isLiftingAcc
+                ? ''
+                : entry.contractor || '',
       owner: isSafetyHarness
         ? ''
-        : extractedLE?.inspectorName || extractedL?.inspectorName || entry.owner || '',
+        : extractedHE?.inspectorName || extractedLE?.inspectorName || extractedL?.inspectorName || entry.owner || '',
       workerCode:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip ? '' : entry.workerCode || '',
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+          ? ''
+          : entry.workerCode || '',
       workerName:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip ? '' : entry.workerName || '',
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
+          ? ''
+          : entry.workerName || '',
       status: isFireExtinguisher
         ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
         : isLiftingEquip
           ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
-          : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-            ? entry.status === 'Fail'
-              ? 'Fail'
-              : 'Pass'
-            : entry.status,
+          : isHeavyEquip
+            ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
+            : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+              ? entry.status === 'Fail'
+                ? 'Fail'
+                : 'Pass'
+              : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
+        extractedHE?.calibrationDate ||
         extractedLE?.calibrationDate ||
         extractedL?.calibrationDate ||
         extractedH?.inspectionDate ||
         entry.date,
-      notes: isSafetyHarness || isLiftingAcc || isLiftingEquip ? '' : entry.notes || '',
-      dueDate: extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
+      notes: isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip ? '' : entry.notes || '',
+      dueDate:
+        extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
       colorCode:
@@ -3268,10 +3967,12 @@ export function PortalModuleView({
         isElectricPanel ||
         isSafetyHarness ||
         isLiftingAcc ||
-        isLiftingEquip
+        isLiftingEquip ||
+        isHeavyEquip
           ? ''
           : entry.colorCode || '',
       itemCode:
+        extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
         extractedL?.toolCode ||
         extractedH?.harnessCode ||
@@ -3280,11 +3981,12 @@ export function PortalModuleView({
       serial:
         isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingEquip
           ? ''
-          : extractedL?.serialNumber || entry.serial || '',
+          : extractedHE?.serialNumber || extractedL?.serialNumber || entry.serial || '',
       calExpiry:
         isElectricPanel || isSafetyHarness
           ? ''
-          : extractedLE?.calibrationExpiryDate ||
+          : extractedHE?.calibrationExpiryDate ||
+            extractedLE?.calibrationExpiryDate ||
             extractedL?.calibrationExpiryDate ||
             extractedS?.nextInspectionDate ||
             entry.calExpiry ||
@@ -3292,7 +3994,11 @@ export function PortalModuleView({
       operator:
         isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
           ? ''
-          : extractedLE?.operatorLicenseNumber || entry.operator || extractedV?.driverName || '',
+          : extractedHE?.operatorLicenseNumber ||
+            extractedLE?.operatorLicenseNumber ||
+            entry.operator ||
+            extractedV?.driverName ||
+            '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
       correctiveAction: entry.correctiveAction || '',
@@ -3300,6 +4006,7 @@ export function PortalModuleView({
       bodyPart: entry.bodyPart || '',
       injuryNature: entry.injuryNature || '',
       classification:
+        extractedHE?.calibrationCertNumber ||
         extractedLE?.calibrationCertNumber ||
         extractedL?.calibrationCertificateNumber ||
         extractedF?.size ||
@@ -3310,6 +4017,7 @@ export function PortalModuleView({
       attendance: entry.attendance || entry.quantity || 0,
       hours: entry.hours || 0,
       subType:
+        extractedHE?.equipmentType ||
         extractedLE?.equipmentType ||
         extractedL?.accessoryType ||
         extractedE?.panelType ||
@@ -3350,6 +4058,7 @@ export function PortalModuleView({
         !isSafetyHarness &&
         !isLiftingAcc &&
         !isLiftingEquip &&
+        !isHeavyEquip &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -3389,10 +4098,12 @@ export function PortalModuleView({
             ? `ملحق رفع (${liftingAccData.accessoryType}) — ${liftingAccData.toolCode.trim() || 'LA'}`
             : isLiftingEquip
               ? `معدة رفع (${liftingEquipData.equipmentType}) — ${liftingEquipData.equipmentCode.trim() || 'LE'}`
-              : form.title.trim() ||
-                (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                  ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                  : '');
+              : isHeavyEquip
+                ? `معدة ثقيلة (${heavyEquipData.equipmentType}) — ${heavyEquipData.equipmentCode.trim() || 'HE'}`
+                : form.title.trim() ||
+                  (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                    ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                    : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
@@ -3402,6 +4113,55 @@ export function PortalModuleView({
     if (isElectricPanel) {
       if (electricData.panelType !== 'رئيسية' && electricData.panelType !== 'فرعية') {
         setError('يرجى اختيار نوع اللوحة (رئيسية / فرعية).');
+        return;
+      }
+    }
+
+    if (isHeavyEquip) {
+      const cleanHeavyCode = heavyEquipData.equipmentCode.trim();
+      if (!cleanHeavyCode) {
+        setError('يرجى إدخال كود المعدة.');
+        return;
+      }
+      const dupHeavy = findDuplicateHeavyEquipEntry(cleanHeavyCode, editing?.id);
+      if (dupHeavy) {
+        setError('هذا الكود مسجّل بالفعل لمعدة أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!heavyEquipData.serialNumber.trim()) {
+        setError('يرجى إدخال الرقم التسلسلي للمعدة.');
+        return;
+      }
+      if (!heavyEquipData.companyName.trim()) {
+        setError('يرجى إدخال اسم الشركة / المقاول.');
+        return;
+      }
+      if (!heavyEquipData.inspectorName.trim()) {
+        setError('يرجى إدخال اسم الفاحص.');
+        return;
+      }
+      if (!HEAVY_EQUIP_TYPES.includes(heavyEquipData.equipmentType)) {
+        setError('يرجى اختيار نوع المعدة.');
+        return;
+      }
+      if (!heavyEquipData.brand.trim()) {
+        setError('يرجى إدخال الماركة.');
+        return;
+      }
+      if (!heavyEquipData.model.trim()) {
+        setError('يرجى إدخال الموديل.');
+        return;
+      }
+      if (!heavyEquipData.manufacturer.trim()) {
+        setError('يرجى إدخال الشركة المصنّعة.');
+        return;
+      }
+      if (!heavyEquipData.calibrationDate.trim()) {
+        setError('يرجى تحديد تاريخ المعايرة.');
+        return;
+      }
+      if (!heavyEquipData.calibrationExpiryDate.trim()) {
+        setError('يرجى تحديد تاريخ انتهاء المعايرة.');
         return;
       }
     }
@@ -3605,7 +4365,7 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+          : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isHeavyEquip
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
@@ -3624,6 +4384,7 @@ export function PortalModuleView({
       !isSafetyHarness &&
       !isLiftingAcc &&
       !isLiftingEquip &&
+      !isHeavyEquip &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
@@ -3632,11 +4393,13 @@ export function PortalModuleView({
       ? normalizeFireStatus(form.status)
       : isLiftingEquip
         ? normalizeLiftingEquipStatus(form.status)
-        : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-          ? form.status === 'Fail'
-            ? 'Fail'
-            : 'Pass'
-          : form.status;
+        : isHeavyEquip
+          ? normalizeHeavyEquipStatus(form.status)
+          : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+            ? form.status === 'Fail'
+              ? 'Fail'
+              : 'Pass'
+            : form.status;
 
     const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
     const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
@@ -3879,6 +4642,107 @@ export function PortalModuleView({
       timeline: normalizedLiftingEquipTimeline,
     };
 
+    const heavyStatusNormalized = normalizeHeavyEquipStatus(finalStatus);
+    let normalizedHeavyEquipTimeline: HeavyEquipTimelineEvent[] = [];
+    if (isHeavyEquip) {
+      const evToday = getTodayIso();
+      const baseCalDate = heavyEquipData.calibrationDate.trim() || evToday;
+      if (heavyEquipData.timeline.length > 0) {
+        normalizedHeavyEquipTimeline = [...heavyEquipData.timeline];
+        if (heavyStatusNormalized === 'InProgress') {
+          const lastEv = normalizedHeavyEquipTimeline[normalizedHeavyEquipTimeline.length - 1];
+          const alreadyLogged =
+            lastEv && lastEv.type === 'maintenance' && lastEv.date === evToday;
+          if (!alreadyLogged) {
+            normalizedHeavyEquipTimeline.push({
+              id: `he-maint-${Date.now()}`,
+              date: evToday,
+              type: 'maintenance',
+              title: 'تحويل المعدة الثقيلة إلى الصيانة',
+              status: 'InProgress',
+              performedBy: heavyEquipData.inspectorName.trim() || undefined,
+              notes: [
+                heavyEquipData.equipmentType,
+                heavyEquipData.companyName.trim()
+                  ? `الشركة: ${heavyEquipData.companyName.trim()}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            });
+          }
+        }
+      } else {
+        normalizedHeavyEquipTimeline = [
+          {
+            id: `he-entry-${Date.now()}`,
+            date: baseCalDate,
+            type: 'entry',
+            title: 'دخول المعدة الثقيلة إلى الموقع',
+            status: heavyStatusNormalized,
+            performedBy: heavyEquipData.inspectorName.trim() || undefined,
+            notes: [
+              heavyEquipData.equipmentType,
+              heavyEquipData.serialNumber.trim()
+                ? `سيريال: ${heavyEquipData.serialNumber.trim()}`
+                : '',
+              heavyEquipData.companyName.trim()
+                ? `الشركة: ${heavyEquipData.companyName.trim()}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+          heavyStatusNormalized === 'InProgress'
+            ? {
+                id: `he-maint-${Date.now() + 1}`,
+                date: evToday,
+                type: 'maintenance',
+                title: 'تسجيل المعدة قيد الصيانة',
+                status: 'InProgress',
+                performedBy: heavyEquipData.inspectorName.trim() || undefined,
+                notes: 'الحالة: صيانة — متوقفة عن التشغيل لحين إتمام الإصلاح واعتماد الفحص.',
+              }
+            : {
+                id: `he-cal-${Date.now() + 1}`,
+                date: baseCalDate,
+                type: 'calibration',
+                title: heavyEquipData.calibrationCertNumber.trim()
+                  ? `فحص ومعايرة — شهادة ${heavyEquipData.calibrationCertNumber.trim()}`
+                  : 'الفحص الدوري والمعايرة الأولية',
+                status: heavyStatusNormalized,
+                performedBy: heavyEquipData.inspectorName.trim() || undefined,
+                notes: heavyEquipData.calibrationExpiryDate.trim()
+                  ? `تنتهي المعايرة في: ${heavyEquipData.calibrationExpiryDate.trim()}`
+                  : undefined,
+              },
+        ];
+      }
+    }
+
+    const heavyEquipPayloadData: HeavyEquipmentExtraData = {
+      equipmentCode: heavyEquipData.equipmentCode.trim(),
+      serialNumber: heavyEquipData.serialNumber.trim(),
+      companyName: heavyEquipData.companyName.trim(),
+      inspectorName: heavyEquipData.inspectorName.trim(),
+      equipmentType: heavyEquipData.equipmentType,
+      brand: heavyEquipData.brand.trim(),
+      model: heavyEquipData.model.trim(),
+      manufacturer: heavyEquipData.manufacturer.trim(),
+      operatorLicenseNumber: heavyEquipData.operatorLicenseNumber.trim(),
+      operatorLicenseExpiry: heavyEquipData.operatorLicenseExpiry.trim(),
+      calibrationCertNumber: heavyEquipData.calibrationCertNumber.trim(),
+      calibrationDate: heavyEquipData.calibrationDate.trim(),
+      calibrationExpiryDate: heavyEquipData.calibrationExpiryDate.trim(),
+      equipStatus: heavyStatusNormalized,
+      equipmentImages: heavyEquipData.equipmentImages.slice(0, 6),
+      operatorPhoto: heavyEquipData.operatorPhoto || '',
+      operatorLicenseImages: heavyEquipData.operatorLicenseImages.slice(0, 4),
+      calibrationCertImages: heavyEquipData.calibrationCertImages.slice(0, 6),
+      checklistImages: heavyEquipData.checklistImages.slice(0, 6),
+      timeline: normalizedHeavyEquipTimeline,
+    };
+
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
     const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
     const fireExtraJsonStr = isFireExtinguisher ? buildSafeFireExtraJson(firePayloadData) : '';
@@ -3887,6 +4751,9 @@ export function PortalModuleView({
     const liftingAccExtraJsonStr = isLiftingAcc ? buildSafeLiftingAccExtraJson(liftingAccPayloadData) : '';
     const liftingEquipExtraJsonStr = isLiftingEquip
       ? buildSafeLiftingEquipExtraJson(liftingEquipPayloadData)
+      : '';
+    const heavyEquipExtraJsonStr = isHeavyEquip
+      ? buildSafeHeavyEquipExtraJson(heavyEquipPayloadData)
       : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
@@ -3942,6 +4809,13 @@ export function PortalModuleView({
         );
         setLiftingEquipLocalVersion((v) => v + 1);
       }
+      if (isHeavyEquip) {
+        writeLocalHeavyEquipMedia(
+          [editing?.id || '', heavyEquipPayloadData.equipmentCode],
+          heavyEquipPayloadData,
+        );
+        setHeavyEquipLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
@@ -3952,24 +4826,30 @@ export function PortalModuleView({
               ? liftingAccPayloadData.toolCode
               : isLiftingEquip
                 ? liftingEquipPayloadData.equipmentCode
-                : form.reference,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.equipmentCode
+                  : form.reference,
           itemCode: isSafetyHarness
             ? harnessPayloadData.harnessCode
             : isLiftingAcc
               ? liftingAccPayloadData.toolCode
               : isLiftingEquip
                 ? liftingEquipPayloadData.equipmentCode
-                : form.itemCode,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.equipmentCode
+                  : form.itemCode,
           date: isSafetyHarness
             ? harnessPayloadData.inspectionDate
             : isLiftingAcc
               ? liftingAccPayloadData.calibrationDate || getTodayIso()
               : isLiftingEquip
                 ? liftingEquipPayloadData.calibrationDate || getTodayIso()
-                : form.date,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.calibrationDate || getTodayIso()
+                  : form.date,
           location: isFireExtinguisher
             ? fireData.location.trim()
-            : isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip
+            : isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip
               ? ''
               : form.location,
           contractor: isSafetyHarness
@@ -3978,16 +4858,20 @@ export function PortalModuleView({
               ? fireData.company.trim()
               : isLiftingEquip
                 ? liftingEquipPayloadData.companyName
-                : isElectricPanel || isLiftingAcc
-                  ? ''
-                  : form.contractor,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.companyName
+                  : isElectricPanel || isLiftingAcc
+                    ? ''
+                    : form.contractor,
           owner: isSafetyHarness
             ? ''
             : isLiftingAcc
               ? liftingAccPayloadData.inspectorName
               : isLiftingEquip
                 ? liftingEquipPayloadData.inspectorName
-                : form.owner,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.inspectorName
+                  : form.owner,
           status: finalStatus,
           severity:
             isStoreInspection ||
@@ -3995,7 +4879,8 @@ export function PortalModuleView({
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingAcc ||
-            isLiftingEquip
+            isLiftingEquip ||
+            isHeavyEquip
               ? 'Medium'
               : form.severity,
           serial:
@@ -4007,13 +4892,16 @@ export function PortalModuleView({
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.serialNumber
-                : form.serial,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.serialNumber
+                  : form.serial,
           workerCode:
             isFireExtinguisher ||
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingAcc ||
-            isLiftingEquip
+            isLiftingEquip ||
+            isHeavyEquip
               ? ''
               : form.workerCode,
           workerName:
@@ -4021,20 +4909,28 @@ export function PortalModuleView({
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingAcc ||
-            isLiftingEquip
+            isLiftingEquip ||
+            isHeavyEquip
               ? ''
               : form.workerName,
-          notes: isSafetyHarness || isLiftingAcc || isLiftingEquip ? '' : form.notes,
+          notes:
+            isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip ? '' : form.notes,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
               ? storeData.storekeeperName.trim()
               : isLiftingEquip
                 ? liftingEquipPayloadData.operatorLicenseNumber
-                : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
-                  ? ''
-                  : form.operator,
-          dueDate: isLiftingEquip ? liftingEquipPayloadData.operatorLicenseExpiry : form.dueDate,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.operatorLicenseNumber
+                  : isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc
+                    ? ''
+                    : form.operator,
+          dueDate: isLiftingEquip
+            ? liftingEquipPayloadData.operatorLicenseExpiry
+            : isHeavyEquip
+              ? heavyEquipPayloadData.operatorLicenseExpiry
+              : form.dueDate,
           subType: isVehicles
             ? vehicleData.vehicleType.trim()
             : isFireExtinguisher
@@ -4047,14 +4943,18 @@ export function PortalModuleView({
                     ? liftingAccPayloadData.accessoryType
                     : isLiftingEquip
                       ? liftingEquipPayloadData.equipmentType
-                      : form.subType,
+                      : isHeavyEquip
+                        ? heavyEquipPayloadData.equipmentType
+                        : form.subType,
           classification: isFireExtinguisher
             ? fireData.size
             : isLiftingAcc
               ? liftingAccPayloadData.calibrationCertificateNumber
               : isLiftingEquip
                 ? liftingEquipPayloadData.calibrationCertNumber
-                : form.classification,
+                : isHeavyEquip
+                  ? heavyEquipPayloadData.calibrationCertNumber
+                  : form.classification,
           calExpiry:
             isFireExtinguisher || isElectricPanel || isSafetyHarness
               ? ''
@@ -4062,7 +4962,9 @@ export function PortalModuleView({
                 ? liftingAccPayloadData.calibrationExpiryDate
                 : isLiftingEquip
                   ? liftingEquipPayloadData.calibrationExpiryDate
-                  : vehicleEarliestExpiry,
+                  : isHeavyEquip
+                    ? heavyEquipPayloadData.calibrationExpiryDate
+                    : vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
@@ -4072,7 +4974,8 @@ export function PortalModuleView({
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingAcc ||
-            isLiftingEquip
+            isLiftingEquip ||
+            isHeavyEquip
               ? ''
               : lockedColor,
           extraJson: isVehicles
@@ -4089,9 +4992,11 @@ export function PortalModuleView({
                       ? liftingAccExtraJsonStr
                       : isLiftingEquip
                         ? liftingEquipExtraJsonStr
-                        : Object.keys(extraObj).length > 0
-                          ? JSON.stringify(extraObj)
-                          : form.extraJson || '',
+                        : isHeavyEquip
+                          ? heavyEquipExtraJsonStr
+                          : Object.keys(extraObj).length > 0
+                            ? JSON.stringify(extraObj)
+                            : form.extraJson || '',
         },
         editing?.id,
       );
@@ -4135,6 +5040,13 @@ export function PortalModuleView({
           liftingEquipPayloadData,
         );
         setLiftingEquipLocalVersion((v) => v + 1);
+      }
+      if (isHeavyEquip && savedId) {
+        writeLocalHeavyEquipMedia(
+          [savedId, heavyEquipPayloadData.equipmentCode],
+          heavyEquipPayloadData,
+        );
+        setHeavyEquipLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -4597,6 +5509,264 @@ export function PortalModuleView({
         '_',
       );
       a.download = `rmed-lifting-equipment-qr-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const handleHeavyEquipMultiFiles = async (
+    target:
+      | 'equipmentImages'
+      | 'operatorLicenseImages'
+      | 'calibrationCertImages'
+      | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const maxCap = target === 'operatorLicenseImages' ? 4 : 6;
+    const remainingSlots = Math.max(0, maxCap - heavyEquipData[target].length);
+    if (remainingSlots === 0) {
+      setError(`تم بلوغ الحد الأقصى (${maxCap} صور) لهذا القسم.`);
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setHeavyEquipData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, maxCap),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'equipmentImages' && heavyEquipImgInputRef.current) {
+        heavyEquipImgInputRef.current.value = '';
+      }
+      if (target === 'operatorLicenseImages' && heavyOpLicInputRef.current) {
+        heavyOpLicInputRef.current.value = '';
+      }
+      if (target === 'calibrationCertImages' && heavyCalCertInputRef.current) {
+        heavyCalCertInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && heavyEquipChkInputRef.current) {
+        heavyEquipChkInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleHeavyOpPhotoFile = async (file?: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('يرجى اختيار صورة صالحة للمشغل (JPG / PNG / WebP).');
+      return;
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 420, 0.5);
+      setHeavyEquipData((prev) => ({ ...prev, operatorPhoto: dataUrl }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة صورة المشغل.');
+    } finally {
+      setCompressingImgs(false);
+      if (heavyOpPhotoInputRef.current) heavyOpPhotoInputRef.current.value = '';
+    }
+  };
+
+  const openHeavyEquipLightbox = (
+    entry: PortalEntry,
+    heData: HeavyEquipmentExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    heData.equipmentImages.forEach((src, i) => {
+      items.push({ src, label: `صور المعدة (${i + 1} / ${heData.equipmentImages.length})` });
+    });
+    if (heData.operatorPhoto) {
+      items.push({ src: heData.operatorPhoto, label: 'صورة المشغل' });
+    }
+    heData.operatorLicenseImages.forEach((src, i) => {
+      items.push({
+        src,
+        label: `رخصة المشغل (${i === 0 ? 'وش' : i === 1 ? 'ظهر' : `${i + 1}`})`,
+      });
+    });
+    heData.calibrationCertImages.forEach((src, i) => {
+      items.push({
+        src,
+        label: `شهادة المعايرة (${i + 1} / ${heData.calibrationCertImages.length})`,
+      });
+    });
+    heData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `قائمة الفحص (${i + 1} / ${heData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `معدة ثقيلة ${heData.equipmentCode} — ${heData.equipmentType}`,
+      refCode: heData.equipmentCode || entry.reference || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleOpenHeavyEquipProfile = (entry: PortalEntry) => {
+    const hd = extractHeavyEquipData(entry);
+    const currentStatus = hd.equipStatus || normalizeHeavyEquipStatus(entry.status);
+    setHeavyTimelineMsg(null);
+    setNewHeavyTimelineType(currentStatus === 'InProgress' ? 'maintenance' : 'inspection');
+    setNewHeavyTimelineDate(getTodayIso());
+    setNewHeavyTimelineStatus(currentStatus);
+    setNewHeavyTimelineTitle('');
+    setNewHeavyTimelineBy(hd.inspectorName || '');
+    setNewHeavyTimelineNotes('');
+    setViewingHeavyEquipEntry(entry);
+  };
+
+  const handleAddHeavyEquipTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractHeavyEquipData(targetEntry);
+    const resolvedTitle =
+      newHeavyTimelineTitle.trim() ||
+      `${HEAVY_EQUIP_TIMELINE_LABELS[newHeavyTimelineType]} — ${currentData.equipmentCode}`;
+
+    const newEv: HeavyEquipTimelineEvent = {
+      id: `he-ev-${Date.now()}`,
+      date: newHeavyTimelineDate || getTodayIso(),
+      type: newHeavyTimelineType,
+      title: resolvedTitle,
+      status: newHeavyTimelineStatus,
+      performedBy: newHeavyTimelineBy.trim() || undefined,
+      notes: newHeavyTimelineNotes.trim() || undefined,
+    };
+
+    const updatedData: HeavyEquipmentExtraData = {
+      ...currentData,
+      equipStatus: newHeavyTimelineStatus,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingHeavyTimeline(true);
+    setHeavyTimelineMsg(null);
+
+    const keys = [targetEntry.id, currentData.equipmentCode, targetEntry.reference || ''];
+    writeLocalHeavyEquipMedia(keys, updatedData);
+    setHeavyEquipLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafeHeavyEquipExtraJson(updatedData);
+    setViewingHeavyEquipEntry({
+      ...targetEntry,
+      status: newHeavyTimelineStatus,
+      extraJson: nextExtraJson,
+    });
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'heavy_equipment',
+            title: targetEntry.title,
+            reference: currentData.equipmentCode,
+            itemCode: currentData.equipmentCode,
+            location: '',
+            contractor: currentData.companyName,
+            owner: currentData.inspectorName,
+            workerCode: '',
+            workerName: '',
+            status: newHeavyTimelineStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: currentData.calibrationDate || getTodayIso(),
+            notes: '',
+            dueDate: currentData.operatorLicenseExpiry,
+            closeDate: '',
+            closedByCompany: '',
+            colorCode: '',
+            serial: currentData.serialNumber,
+            calExpiry: currentData.calibrationExpiryDate,
+            operator: currentData.operatorLicenseNumber,
+            subType: currentData.equipmentType,
+            classification: currentData.calibrationCertNumber,
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setHeavyTimelineMsg('تمت إضافة الحدث إلى الخط الزمني للمعدة بنجاح.');
+    } catch {
+      setHeavyTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewHeavyTimelineTitle('');
+      setNewHeavyTimelineNotes('');
+      setSavingHeavyTimeline(false);
+    }
+  };
+
+  const handleDownloadHeavyEquipQrPng = (
+    entry: PortalEntry,
+    heData: HeavyEquipmentExtraData,
+  ) => {
+    const svgEl = heavyEquipQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(heData.equipmentCode || entry.reference || '#HE', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(
+        `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
+        240,
+        510,
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (heData.equipmentCode || entry.reference || 'heavy-equipment').replace(
+        /[^a-zA-Z0-9-_]/g,
+        '_',
+      );
+      a.download = `rmed-heavy-equipment-qr-${fileCode}.png`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -5314,7 +6484,7 @@ export function PortalModuleView({
             {isElectricPanel && <Zap className="w-6 h-6 text-[#f97316]" />}
             {isSafetyHarness && <HardHat className="w-6 h-6 text-[#f97316]" />}
             {isLiftingAcc && <Wrench className="w-6 h-6 text-[#f97316]" />}
-            {isLiftingEquip && <Truck className="w-6 h-6 text-[#f97316]" />}
+            {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -5333,7 +6503,9 @@ export function PortalModuleView({
                         ? 'NEWKAIRO • فحص ملحقات الرفع: كود فريد، اسم الفاحص، النوع، الرقم المتسلسل، شهادة المعايرة، تنبيهات الانتهاء ≤ 7 أيام، والصور'
                         : isLiftingEquip
                           ? 'NEWKAIRO • فحص معدات الرفع: كود فريد، المواصفات، شهادة المعايرة ورخصة المشغل، 5 أقسام صور، الحالة (مقبول / مرفوض / صيانة)، الخط الزمني وQR'
-                          : meta.description}
+                          : isHeavyEquip
+                            ? 'NEWKAIRO • فحص المعدات الثقيلة: كود فريد، 13 نوع معدة، التحقق من التوعية، شهادة المعايرة ورخصة المشغل، 5 أقسام صور، الحالة (مقبول / مرفوض / صيانة)، الخط الزمني وQR'
+                            : meta.description}
           </p>
         </div>
 
@@ -5383,7 +6555,9 @@ export function PortalModuleView({
                         ? 'تسجيل ملحق رفع جديد'
                         : isLiftingEquip
                           ? 'تسجيل معدة رفع جديدة'
-                          : 'إضافة سجل جديد'}
+                          : isHeavyEquip
+                            ? 'تسجيل معدة ثقيلة جديدة'
+                            : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -5391,7 +6565,7 @@ export function PortalModuleView({
       {/* KPI Strip tailored per module */}
       <section
         className={`no-print grid grid-cols-2 gap-4 ${
-          isFireExtinguisher || isLiftingEquip ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+          isFireExtinguisher || isLiftingEquip || isHeavyEquip ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
         }`}
       >
         <div
@@ -5418,7 +6592,9 @@ export function PortalModuleView({
                           ? 'إجمالي ملحقات الرفع'
                           : isLiftingEquip
                             ? 'إجمالي معدات الرفع'
-                            : 'إجمالي السجلات'}
+                            : isHeavyEquip
+                              ? 'إجمالي المعدات الثقيلة'
+                              : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -5630,6 +6806,36 @@ export function PortalModuleView({
               <div className="text-xs font-semibold text-slate-300">معايرة / رخصة ≤ 30 يوم</div>
               <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
                 {liftingEquipStats.expiringSoon}
+              </div>
+            </div>
+          </>
+        ) : isHeavyEquip ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {heavyEquipStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">صيانة</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {heavyEquipStats.maintenance}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {heavyEquipStats.rejected}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl col-span-2 lg:col-span-1">
+              <div className="text-xs font-semibold text-rose-200">توعية غير مسجلة</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {heavyEquipStats.inductionMissing}
+              </div>
+              <div className="text-[11px] text-emerald-300 mt-0.5">
+                تم الحضور: {heavyEquipStats.inductionOk}
               </div>
             </div>
           </>
@@ -5923,7 +7129,9 @@ export function PortalModuleView({
                             ? 'بحث بكود الأداة، اسم الفاحص، النوع، الرقم المتسلسل، رقم شهادة المعايرة...'
                             : isLiftingEquip
                               ? 'بحث بكود المعدة، الشركة، الفاحص، النوع، الماركة، الموديل، شهادة المعايرة...'
-                              : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                              : isHeavyEquip
+                                ? 'بحث بكود المعدة، السيريال، الشركة، الفاحص، النوع، الماركة، الموديل، رخصة المشغل...'
+                                : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -5944,7 +7152,7 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isFireExtinguisher || isLiftingEquip ? (
+              {isFireExtinguisher || isLiftingEquip || isHeavyEquip ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
                   <option value="InProgress" className="bg-slate-900 text-white">صيانة</option>
@@ -6471,6 +7679,225 @@ export function PortalModuleView({
                           <button
                             type="button"
                             onClick={() => handleOpenLiftingEquipProfile(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض الملف والخط الزمني وQR"
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            عرض الملف والخط الزمني وQR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isHeavyEquip ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الرقم التسلسلي</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الشركة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الفاحص</th>
+                  <th className="py-3 px-4 whitespace-nowrap">النوع</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الماركة / الموديل</th>
+                  <th className="py-3 px-4 whitespace-nowrap">رخصة المشغل</th>
+                  <th className="py-3 px-4 whitespace-nowrap">انتهاء المعايرة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">حالة التوعية</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الصور المرفقة</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const hd = extractHeavyEquipData(item);
+                  const eqStatus = hd.equipStatus || normalizeHeavyEquipStatus(item.status);
+                  const calDays = daysUntil(hd.calibrationExpiryDate);
+                  const opDays = daysUntil(hd.operatorLicenseExpiry);
+                  const opInduction = checkHeavyOperatorInduction(
+                    hd.operatorLicenseNumber,
+                    item.workerCode,
+                    item.workerName,
+                  );
+                  const combinedPhotos = [
+                    ...hd.equipmentImages,
+                    ...(hd.operatorPhoto ? [hd.operatorPhoto] : []),
+                    ...hd.operatorLicenseImages,
+                    ...hd.calibrationCertImages,
+                    ...hd.checklistImages,
+                  ];
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {hd.equipmentCode}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-slate-200" dir="ltr">
+                          {hd.serialNumber || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-bold text-white max-w-[150px] truncate" title={hd.companyName}>
+                          {hd.companyName || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-semibold text-slate-200 max-w-[140px] truncate" title={hd.inspectorName}>
+                          {hd.inspectorName || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/45 text-sky-200 text-xs font-bold">
+                          {hd.equipmentType}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-bold text-white">
+                          {[hd.brand, hd.model].filter(Boolean).join(' / ') || '—'}
+                        </div>
+                        {hd.manufacturer && (
+                          <div className="text-[11px] text-slate-400">{hd.manufacturer}</div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs text-slate-200" dir="ltr">
+                          {hd.operatorLicenseNumber || '—'}
+                        </div>
+                        {hd.operatorLicenseExpiry && (
+                          <div
+                            className={`text-[10px] font-mono mt-0.5 ${
+                              opDays !== null && opDays <= 30 ? 'text-rose-300 font-bold' : 'text-slate-400'
+                            }`}
+                            dir="ltr"
+                          >
+                            {hd.operatorLicenseExpiry}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {hd.calibrationExpiryDate ? (
+                          <div className="flex flex-col gap-0.5">
+                            <span
+                              className={`font-mono text-xs font-bold ${
+                                calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'
+                              }`}
+                              dir="ltr"
+                            >
+                              {hd.calibrationExpiryDate}
+                            </span>
+                            {calDays !== null && calDays <= 30 && (
+                              <span className="text-[10px] font-bold text-amber-300">
+                                {calDays < 0
+                                  ? `منتهي منذ ${Math.abs(calDays)} يوم`
+                                  : calDays === 0
+                                    ? 'ينتهي اليوم'
+                                    : `متبقي ${calDays} يوم`}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {opInduction.attended ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold">
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            تم حضور محاضرة التوعية
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-[11px] font-bold whitespace-normal max-w-[240px]">
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                            تنبيه: المشغل غير مسجل في محاضرة التوعية والسلامة
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {eqStatus === 'Fail' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : eqStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            صيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {combinedPhotos.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {combinedPhotos.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-he-thumb-${idx}`}
+                                type="button"
+                                onClick={() => openHeavyEquipLightbox(item, hd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض الصورة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`مرفق ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {combinedPhotos.length > 4 && (
+                              <button
+                                type="button"
+                                onClick={() => openHeavyEquipLightbox(item, hd, combinedPhotos[4])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي الصور بملء الشاشة"
+                              >
+                                +{combinedPhotos.length - 4}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenHeavyEquipProfile(item)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
                             title="عرض الملف والخط الزمني وQR"
                           >
@@ -9119,6 +10546,511 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Heavy Equipment Profile, Vertical Timeline, Induction Alert, 5 Image Groups & QR Modal (heavy_equipment only — In-Place) */}
+      {viewingHeavyEquipEntry && (() => {
+        const hd = extractHeavyEquipData(viewingHeavyEquipEntry);
+        const eqStatus = hd.equipStatus || normalizeHeavyEquipStatus(viewingHeavyEquipEntry.status);
+        const calDays = daysUntil(hd.calibrationExpiryDate);
+        const opDays = daysUntil(hd.operatorLicenseExpiry);
+        const opInduction = checkHeavyOperatorInduction(
+          hd.operatorLicenseNumber,
+          viewingHeavyEquipEntry.workerCode,
+          viewingHeavyEquipEntry.workerName,
+        );
+        const qrPayload = `${window.location.origin}/?heavy=${encodeURIComponent(hd.equipmentCode)}&serial=${encodeURIComponent(hd.serialNumber)}&type=${encodeURIComponent(hd.equipmentType)}&comp=${encodeURIComponent(hd.companyName)}&mfg=${encodeURIComponent(hd.manufacturer)}&model=${encodeURIComponent(hd.model)}&brand=${encodeURIComponent(hd.brand)}&opLic=${encodeURIComponent(hd.operatorLicenseNumber)}&calCert=${encodeURIComponent(hd.calibrationCertNumber)}&calExp=${encodeURIComponent(hd.calibrationExpiryDate)}&insp=${encodeURIComponent(hd.inspectorName)}&status=${eqStatus}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingHeavyEquipEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Truck className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف المعدة الثقيلة والخط الزمني وبطاقة QR
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {hd.equipmentCode} · {hd.equipmentType} · SN: {hd.serialNumber || '—'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadHeavyEquipQrPng(viewingHeavyEquipEntry, hd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة البطاقة والتقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingHeavyEquipEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Operator Induction Status Banner */}
+                {opInduction.attended ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-xs font-extrabold">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-300" />
+                      <span>تم حضور محاضرة التوعية</span>
+                    </div>
+                    {opInduction.detail && (
+                      <span className="text-[11px] font-mono text-emerald-200">{opInduction.detail}</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-rose-500/25 border border-rose-400/65 text-rose-100 text-xs font-extrabold">
+                    <ShieldAlert className="w-4 h-4 shrink-0 text-rose-300" />
+                    <span>تنبيه: المشغل غير مسجل في محاضرة التوعية والسلامة</span>
+                  </div>
+                )}
+
+                {/* Summary Specs + QR Card */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود المعدة والسيريال والنوع</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {hd.equipmentCode}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-300 mt-0.5" dir="ltr">
+                        SN: {hd.serialNumber || '—'}
+                      </div>
+                      <div className="text-xs font-bold text-sky-200 mt-1">{hd.equipmentType}</div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الشركة والفاحص والمصنّع</div>
+                      <div className="text-xs font-extrabold text-white mt-1">
+                        الشركة: {hd.companyName || 'غير محدد'}
+                      </div>
+                      <div className="text-xs text-slate-200 mt-1">
+                        الفاحص: {hd.inspectorName || 'غير محدد'}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-1">
+                        {[hd.manufacturer, hd.brand, hd.model].filter(Boolean).join(' · ') || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة والتراخيص</div>
+                      <div className="mt-1.5">
+                        {eqStatus === 'Fail' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : eqStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            صيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-300 font-mono mt-2" dir="ltr">
+                        رخصة المشغل: {hd.operatorLicenseNumber || '—'}{' '}
+                        {hd.operatorLicenseExpiry ? (
+                          <span className={opDays !== null && opDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                            ({hd.operatorLicenseExpiry})
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-[11px] text-slate-300 font-mono mt-1" dir="ltr">
+                        المعايرة: {hd.calibrationCertNumber || '—'}{' '}
+                        {hd.calibrationExpiryDate ? (
+                          <span className={calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                            ({hd.calibrationDate || '—'} → {hd.calibrationExpiryDate})
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Card */}
+                  <div
+                    ref={heavyEquipQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {hd.equipmentCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600 text-center">
+                      NEWKAIRO · {hd.equipmentType}
+                    </span>
+                  </div>
+                </div>
+
+                {/* All 5 Photo Sections (Clickable to Fullscreen Lightbox) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {/* 1. Equipment Photos */}
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">1. صور المعدة</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.equipmentImages.length} صور
+                      </span>
+                    </div>
+                    {hd.equipmentImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور للمعدة</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {hd.equipmentImages.map((src, idx) => (
+                          <button
+                            key={`he-prof-eq-${idx}`}
+                            type="button"
+                            onClick={() => openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة المعدة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Operator Photo */}
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">2. صورة المشغل</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.operatorPhoto ? '1 / 1' : '0 / 1'}
+                      </span>
+                    </div>
+                    {!hd.operatorPhoto ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صورة للمشغل</div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, hd.operatorPhoto)
+                        }
+                        className="w-full aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900 block"
+                      >
+                        <img src={hd.operatorPhoto} alt="صورة المشغل" className="w-full h-full object-cover" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 3. Operator License Images (Front & Back) */}
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">3. رخصة المشغل (وش وضهر)</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.operatorLicenseImages.length} صور
+                      </span>
+                    </div>
+                    {hd.operatorLicenseImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور لرخصة المشغل</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {hd.operatorLicenseImages.map((src, idx) => (
+                          <button
+                            key={`he-prof-lic-${idx}`}
+                            type="button"
+                            onClick={() => openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`رخصة المشغل ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Calibration Certificate Images */}
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-emerald-300">4. صور شهادة المعايرة</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.calibrationCertImages.length} صور
+                      </span>
+                    </div>
+                    {hd.calibrationCertImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور لشهادة المعايرة</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {hd.calibrationCertImages.map((src, idx) => (
+                          <button
+                            key={`he-prof-cal-${idx}`}
+                            type="button"
+                            onClick={() => openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-emerald-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`شهادة المعايرة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5. Checklist Images */}
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5 md:col-span-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">5. صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.checklistImages.length} صور
+                      </span>
+                    </div>
+                    {hd.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {hd.checklistImages.map((src, idx) => (
+                          <button
+                            key={`he-prof-chk-${idx}`}
+                            type="button"
+                            onClick={() => openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        الخط الزمني للمعدة الثقيلة (دخول الموقع ← الفحوصات الدورية ← صيانة / إصلاح ← آخر فحص ومعايرة)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {hd.timeline.length} أحداث
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {hd.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-400 border-sky-200'
+                          : ev.status === 'Fail'
+                            ? 'bg-rose-500 border-rose-200'
+                            : ev.status === 'InProgress' || ev.type === 'maintenance'
+                              ? 'bg-amber-400 border-amber-200'
+                              : 'bg-emerald-400 border-emerald-200';
+                      const labelBadgeCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          : ev.type === 'maintenance'
+                            ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                            : 'bg-white/10 border-white/20 text-slate-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {HEAVY_EQUIP_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Fail'
+                                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                        : ev.status === 'InProgress'
+                                          ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                    }`}
+                                  >
+                                    {ev.status === 'Fail'
+                                      ? 'مرفوض'
+                                      : ev.status === 'InProgress'
+                                        ? 'صيانة'
+                                        : 'مقبول'}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.notes || ev.performedBy) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.performedBy && <span>الفاحص: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add New Event to Heavy Equipment Timeline */}
+                <form
+                  onSubmit={(ev) => void handleAddHeavyEquipTimelineEvent(ev, viewingHeavyEquipEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <Wrench className="w-4 h-4" />
+                    <span>إضافة فحص دوري أو صيانة أو معايرة جديدة إلى الخط الزمني للمعدة</span>
+                  </div>
+
+                  {heavyTimelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {heavyTimelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الحدث</label>
+                      <select
+                        value={newHeavyTimelineType}
+                        onChange={(e) =>
+                          setNewHeavyTimelineType(e.target.value as HeavyEquipTimelineEventType)
+                        }
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="inspection" className="bg-slate-900">الفحوصات الدورية</option>
+                        <option value="maintenance" className="bg-slate-900">صيانة / إصلاح</option>
+                        <option value="calibration" className="bg-slate-900">آخر فحص ومعايرة</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newHeavyTimelineDate}
+                        onChange={(e) => setNewHeavyTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الحالة الناتجة</label>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setNewHeavyTimelineStatus('Pass')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newHeavyTimelineStatus === 'Pass'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewHeavyTimelineStatus('InProgress')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newHeavyTimelineStatus === 'InProgress'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          صيانة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewHeavyTimelineStatus('Fail')}
+                          className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                            newHeavyTimelineStatus === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={newHeavyTimelineTitle}
+                      onChange={(e) => setNewHeavyTimelineTitle(e.target.value)}
+                      placeholder="عنوان الحدث (مثال: صيانة الهيدروليك / تجديد شهادة المعايرة)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newHeavyTimelineBy}
+                      onChange={(e) => setNewHeavyTimelineBy(e.target.value)}
+                      placeholder="اسم الفاحص / مهندس الصيانة"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newHeavyTimelineNotes}
+                      onChange={(e) => setNewHeavyTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات وتوصيات الفحص أو الصيانة..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingHeavyTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingHeavyTimeline ? 'جاري الإضافة...' : 'إضافة للخط الزمني'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -9587,7 +11519,8 @@ export function PortalModuleView({
                 !isElectricPanel &&
                 !isSafetyHarness &&
                 !isLiftingAcc &&
-                !isLiftingEquip && (
+                !isLiftingEquip &&
+                !isHeavyEquip && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -10373,6 +12306,791 @@ export function PortalModuleView({
                   </div>
                 </div>
               )}
+
+              {/* Dedicated Approved Heavy Equipment Boxes ONLY (heavy_equipment) */}
+              {isHeavyEquip && (() => {
+                const formHeavyInduction = checkHeavyOperatorInduction(
+                  heavyEquipData.operatorLicenseNumber,
+                  form.workerCode,
+                  form.workerName,
+                );
+                return (
+                  <div className="space-y-4">
+                    {/* Box 1 & 2: Unique Equipment Code + Serial Number (independent boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div
+                        className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                          duplicateHeavyEquipMatch ? 'border-rose-400/75' : 'border-white/20'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-amber-300">
+                            كود المعدة (فريد وغير مكرر — Unique) *
+                          </label>
+                          {heavyEquipData.equipmentCode.trim() && !duplicateHeavyEquipMatch && (
+                            <span className="text-[11px] font-bold text-emerald-300">
+                              كود متاح وفريد ✓
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={heavyEquipData.equipmentCode}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, equipmentCode: val }));
+                            setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                          }}
+                          placeholder="#HE-0101"
+                          className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                            duplicateHeavyEquipMatch
+                              ? 'border-rose-400 focus:ring-rose-400/60'
+                              : 'border-white/20 focus:ring-amber-400/60'
+                          }`}
+                        />
+                        {duplicateHeavyEquipMatch && (
+                          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-extrabold">
+                            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+                            <span>هذا الكود مسجّل بالفعل لمعدة أخرى — لا يمكن تكرار الكود</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                        <label className="block text-xs font-bold text-amber-300">
+                          الرقم التسلسلي للمعدة *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={heavyEquipData.serialNumber}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, serialNumber: val }));
+                            setForm((p) => ({ ...p, serial: val }));
+                          }}
+                          placeholder="CAT-320D-SN99841"
+                          className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 3 & 4: Company Name + Inspector Name (independent boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          اسم الشركة / المقاول *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={heavyEquipData.companyName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, companyName: val }));
+                            setForm((p) => ({ ...p, contractor: val }));
+                          }}
+                          placeholder="أدخل اسم الشركة أو المقاول..."
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          اسم الفاحص *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={heavyEquipData.inspectorName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, inspectorName: val }));
+                            setForm((p) => ({ ...p, owner: val }));
+                          }}
+                          placeholder="أدخل اسم الفاحص المسؤول..."
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 5: Equipment Type (13 exact choices) */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        نوع المعدة (اختيار من متعدد — 13 نوعاً) *
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {HEAVY_EQUIP_TYPES.map((eqType) => {
+                          const active = heavyEquipData.equipmentType === eqType;
+                          return (
+                            <button
+                              key={eqType}
+                              type="button"
+                              onClick={() => {
+                                setHeavyEquipData((prev) => ({ ...prev, equipmentType: eqType }));
+                                setForm((p) => ({ ...p, subType: eqType }));
+                              }}
+                              className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer text-right ${
+                                active
+                                  ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md shadow-amber-950/40'
+                                  : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {eqType}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Box 6, 7, 8: Brand + Model + Manufacturer (3 independent boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          الماركة *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={heavyEquipData.brand}
+                          onChange={(e) =>
+                            setHeavyEquipData((prev) => ({ ...prev, brand: e.target.value }))
+                          }
+                          placeholder="CAT / Komatsu / JCB / Schwing"
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          الموديل *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={heavyEquipData.model}
+                          onChange={(e) =>
+                            setHeavyEquipData((prev) => ({ ...prev, model: e.target.value }))
+                          }
+                          placeholder="320D / WA470 / SANY SY365"
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          الشركة المصنّعة *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={heavyEquipData.manufacturer}
+                          onChange={(e) =>
+                            setHeavyEquipData((prev) => ({ ...prev, manufacturer: e.target.value }))
+                          }
+                          placeholder="Caterpillar / Komatsu / Liebherr"
+                          className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 9 & 10: Operator License Number (+ Auto Induction Check) + Expiry (2 independent boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                        <label className="block text-xs font-bold text-sky-300">
+                          رقم رخصة المشغل / كود المشغل (مربوط بسجل التوعية)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={heavyEquipData.operatorLicenseNumber}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, operatorLicenseNumber: val }));
+                            setForm((p) => ({ ...p, operator: val }));
+                          }}
+                          placeholder="OP-LIC-44210 / أو كود أو اسم المشغل"
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+                        />
+                        {formHeavyInduction.attended ? (
+                          <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-bold">
+                            <ShieldCheck className="w-4 h-4 shrink-0" />
+                            <span>تم حضور محاضرة التوعية</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-extrabold">
+                            <ShieldAlert className="w-4 h-4 shrink-0" />
+                            <span>تنبيه: المشغل غير مسجل في محاضرة التوعية والسلامة</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-sky-300">
+                          تاريخ انتهاء رخصة المشغل
+                        </label>
+                        <input
+                          type="date"
+                          value={heavyEquipData.operatorLicenseExpiry}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, operatorLicenseExpiry: val }));
+                            setForm((p) => ({ ...p, dueDate: val }));
+                          }}
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 11, 12, 13: Calibration Certificate Number + Date + Expiry (3 independent boxes) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          رقم شهادة المعايرة
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={heavyEquipData.calibrationCertNumber}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, calibrationCertNumber: val }));
+                            setForm((p) => ({ ...p, classification: val }));
+                          }}
+                          placeholder="CAL-HE-2026-205"
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          تاريخ المعايرة *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={heavyEquipData.calibrationDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, calibrationDate: val }));
+                            setForm((p) => ({ ...p, date: val }));
+                          }}
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                        <label className="block text-xs font-bold text-amber-300">
+                          تاريخ انتهاء المعايرة *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={heavyEquipData.calibrationExpiryDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHeavyEquipData((prev) => ({ ...prev, calibrationExpiryDate: val }));
+                            setForm((p) => ({ ...p, calExpiry: val }));
+                          }}
+                          className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Box 14: Status (3 choices: مقبول / مرفوض / صيانة) */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-amber-300">
+                          الحالة (مقبول / مرفوض / صيانة) *
+                        </label>
+                        {form.status === 'InProgress' && (
+                          <span className="text-[11px] font-bold text-amber-200">
+                            سيتم تسجيل حدث «صيانة» تلقائياً في الخط الزمني للمعدة ✓
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => handleStatusSelect('Pass')}
+                          className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            form.status === 'Pass' || (!form.status && form.status !== 'Fail')
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusSelect('InProgress')}
+                          className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            form.status === 'InProgress'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-md shadow-amber-950/40'
+                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          صيانة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusSelect('Fail')}
+                          className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            form.status === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Image Section 1: Equipment Images */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-300">
+                          1. صور المعدة (رفع متعدد)
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-amber-500/20 border border-amber-400/45 text-amber-200">
+                          {heavyEquipData.equipmentImages.length} / 6 صور
+                        </span>
+                      </div>
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyImg(true);
+                        }}
+                        onDragLeave={() => setIsDraggingHeavyImg(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyImg(false);
+                          void handleHeavyEquipMultiFiles('equipmentImages', e.dataTransfer.files);
+                        }}
+                        onClick={() => heavyEquipImgInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingHeavyImg
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-amber-400'
+                        }`}
+                      >
+                        <input
+                          ref={heavyEquipImgInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) =>
+                            void handleHeavyEquipMultiFiles('equipmentImages', e.target.files)
+                          }
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs
+                            ? 'جاري ضغط وتجهيز الصور...'
+                            : 'اضغط لاختيار صور المعدة أو اسحبها هنا'}
+                        </div>
+                      </div>
+
+                      {heavyEquipData.equipmentImages.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                          {heavyEquipData.equipmentImages.map((src, idx) => (
+                            <div
+                              key={`he-eq-prev-${idx}`}
+                              className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    heavyEquipData.equipmentImages,
+                                    heavyEquipData.equipmentImages.map(
+                                      (_, i) => `صورة المعدة (${i + 1} / ${heavyEquipData.equipmentImages.length})`,
+                                    ),
+                                    idx,
+                                    heavyEquipData.equipmentCode || 'معدة ثقيلة',
+                                    heavyEquipData.equipmentCode,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`صورة المعدة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHeavyEquipData((prev) => ({
+                                    ...prev,
+                                    equipmentImages: prev.equipmentImages.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Image Section 2 & 3: Operator Photo (single) + Operator License Images (Front & Back) */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-amber-300">
+                            2. صورة المشغل (صورة شخصية)
+                          </span>
+                          {heavyEquipData.operatorPhoto && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHeavyEquipData((prev) => ({ ...prev, operatorPhoto: '' }))
+                              }
+                              className="text-[11px] font-bold text-rose-300 hover:underline cursor-pointer"
+                            >
+                              حذف الصورة
+                            </button>
+                          )}
+                        </div>
+
+                        {heavyEquipData.operatorPhoto && (
+                          <div className="relative w-32 h-32 mx-auto rounded-xl overflow-hidden border border-white/25 bg-slate-900">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  [heavyEquipData.operatorPhoto],
+                                  ['صورة المشغل'],
+                                  0,
+                                  heavyEquipData.equipmentCode || 'صورة المشغل',
+                                  heavyEquipData.equipmentCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img
+                                src={heavyEquipData.operatorPhoto}
+                                alt="صورة المشغل"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHeavyEquipData((prev) => ({ ...prev, operatorPhoto: '' }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف صورة المشغل"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+
+                        <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 border border-white/20 hover:bg-white/15 text-xs font-bold text-white">
+                          <Upload className="w-4 h-4 text-amber-300" />
+                          <span>
+                            {heavyEquipData.operatorPhoto ? 'تغيير صورة المشغل' : 'رفع صورة المشغل'}
+                          </span>
+                          <input
+                            ref={heavyOpPhotoInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleHeavyOpPhotoFile(e.target.files?.[0])}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-sky-300">
+                            3. صور رخصة المشغل (وش وضهر)
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-sky-500/20 border border-sky-400/45 text-sky-200">
+                            {heavyEquipData.operatorLicenseImages.length} / 4 صور
+                          </span>
+                        </div>
+
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDraggingHeavyLic(true);
+                          }}
+                          onDragLeave={() => setIsDraggingHeavyLic(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDraggingHeavyLic(false);
+                            void handleHeavyEquipMultiFiles(
+                              'operatorLicenseImages',
+                              e.dataTransfer.files,
+                            );
+                          }}
+                          onClick={() => heavyOpLicInputRef.current?.click()}
+                          className={`border-2 border-dashed rounded-xl p-3 text-center cursor-pointer transition-colors ${
+                            isDraggingHeavyLic
+                              ? 'border-sky-400 bg-sky-500/15'
+                              : 'border-white/25 bg-white/5 hover:border-sky-400'
+                          }`}
+                        >
+                          <input
+                            ref={heavyOpLicInputRef}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={(e) =>
+                              void handleHeavyEquipMultiFiles('operatorLicenseImages', e.target.files)
+                            }
+                            className="hidden"
+                          />
+                          <Upload className="w-4 h-4 mx-auto text-sky-300 mb-1" />
+                          <div className="text-xs font-bold text-white">
+                            اضغط لاختيار صور رخصة المشغل (وش وضهر)
+                          </div>
+                        </div>
+
+                        {heavyEquipData.operatorLicenseImages.length > 0 && (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {heavyEquipData.operatorLicenseImages.map((src, idx) => (
+                              <div
+                                key={`he-lic-prev-${idx}`}
+                                className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openSingleOrGroupLightbox(
+                                      heavyEquipData.operatorLicenseImages,
+                                      heavyEquipData.operatorLicenseImages.map((_, i) =>
+                                        i === 0 ? 'رخصة المشغل (وش)' : i === 1 ? 'رخصة المشغل (ظهر)' : `رخصة المشغل (${i + 1})`,
+                                      ),
+                                      idx,
+                                      heavyEquipData.equipmentCode || 'رخصة المشغل',
+                                      heavyEquipData.equipmentCode,
+                                    )
+                                  }
+                                  className="w-full h-full block cursor-pointer"
+                                >
+                                  <img src={src} alt={`رخصة المشغل ${idx + 1}`} className="w-full h-full object-cover" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setHeavyEquipData((prev) => ({
+                                      ...prev,
+                                      operatorLicenseImages: prev.operatorLicenseImages.filter(
+                                        (_, i) => i !== idx,
+                                      ),
+                                    }))
+                                  }
+                                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                  title="حذف الصورة"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Image Section 4: Calibration Certificate Images */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-emerald-300">
+                          4. صور شهادة المعايرة (رفع متعدد)
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-emerald-500/20 border border-emerald-400/45 text-emerald-200">
+                          {heavyEquipData.calibrationCertImages.length} / 6 صور
+                        </span>
+                      </div>
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyCal(true);
+                        }}
+                        onDragLeave={() => setIsDraggingHeavyCal(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyCal(false);
+                          void handleHeavyEquipMultiFiles(
+                            'calibrationCertImages',
+                            e.dataTransfer.files,
+                          );
+                        }}
+                        onClick={() => heavyCalCertInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingHeavyCal
+                            ? 'border-emerald-400 bg-emerald-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-emerald-400'
+                        }`}
+                      >
+                        <input
+                          ref={heavyCalCertInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) =>
+                            void handleHeavyEquipMultiFiles('calibrationCertImages', e.target.files)
+                          }
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-emerald-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs
+                            ? 'جاري ضغط وتجهيز الصور...'
+                            : 'اضغط لاختيار صور شهادة المعايرة أو اسحبها هنا'}
+                        </div>
+                      </div>
+
+                      {heavyEquipData.calibrationCertImages.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                          {heavyEquipData.calibrationCertImages.map((src, idx) => (
+                            <div
+                              key={`he-cal-prev-${idx}`}
+                              className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    heavyEquipData.calibrationCertImages,
+                                    heavyEquipData.calibrationCertImages.map(
+                                      (_, i) =>
+                                        `شهادة المعايرة (${i + 1} / ${heavyEquipData.calibrationCertImages.length})`,
+                                    ),
+                                    idx,
+                                    heavyEquipData.equipmentCode || 'شهادة المعايرة',
+                                    heavyEquipData.equipmentCode,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`شهادة المعايرة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHeavyEquipData((prev) => ({
+                                    ...prev,
+                                    calibrationCertImages: prev.calibrationCertImages.filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                  }))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Image Section 5: Checklist Images */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-sky-300">
+                          5. صور قائمة الفحص (رفع متعدد)
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-sky-500/20 border border-sky-400/45 text-sky-200">
+                          {heavyEquipData.checklistImages.length} / 6 صور
+                        </span>
+                      </div>
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyChk(true);
+                        }}
+                        onDragLeave={() => setIsDraggingHeavyChk(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingHeavyChk(false);
+                          void handleHeavyEquipMultiFiles('checklistImages', e.dataTransfer.files);
+                        }}
+                        onClick={() => heavyEquipChkInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingHeavyChk
+                            ? 'border-sky-400 bg-sky-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-sky-400'
+                        }`}
+                      >
+                        <input
+                          ref={heavyEquipChkInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) =>
+                            void handleHeavyEquipMultiFiles('checklistImages', e.target.files)
+                          }
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs
+                            ? 'جاري ضغط وتجهيز الصور...'
+                            : 'اضغط لاختيار صور قائمة الفحص أو اسحبها هنا'}
+                        </div>
+                      </div>
+
+                      {heavyEquipData.checklistImages.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                          {heavyEquipData.checklistImages.map((src, idx) => (
+                            <div
+                              key={`he-chk-prev-${idx}`}
+                              className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    heavyEquipData.checklistImages,
+                                    heavyEquipData.checklistImages.map(
+                                      (_, i) =>
+                                        `قائمة الفحص (${i + 1} / ${heavyEquipData.checklistImages.length})`,
+                                    ),
+                                    idx,
+                                    heavyEquipData.equipmentCode || 'قائمة فحص المعدة',
+                                    heavyEquipData.equipmentCode,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHeavyEquipData((prev) => ({
+                                    ...prev,
+                                    checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Dedicated Approved Lifting Accessories Boxes ONLY (lifting_accessories) */}
               {isLiftingAcc && (
@@ -12434,7 +15152,8 @@ export function PortalModuleView({
                 !isElectricPanel &&
                 !isSafetyHarness &&
                 !isLiftingAcc &&
-                !isLiftingEquip && (
+                !isLiftingEquip &&
+                !isHeavyEquip && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -12462,13 +15181,14 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, and lifting_equipment) */}
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, lifting_equipment, and heavy_equipment) */}
               {!isStoreInspection &&
                 !isFireExtinguisher &&
                 !isElectricPanel &&
                 !isSafetyHarness &&
                 !isLiftingAcc &&
-                !isLiftingEquip && (
+                !isLiftingEquip &&
+                !isHeavyEquip && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -12982,7 +15702,8 @@ export function PortalModuleView({
                 !isElectricPanel &&
                 !isSafetyHarness &&
                 !isLiftingAcc &&
-                !isLiftingEquip && (
+                !isLiftingEquip &&
+                !isHeavyEquip && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -13088,7 +15809,8 @@ export function PortalModuleView({
                 !isElectricPanel &&
                 !isSafetyHarness &&
                 !isLiftingAcc &&
-                !isLiftingEquip && (
+                !isLiftingEquip &&
+                !isHeavyEquip && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
@@ -13137,7 +15859,8 @@ export function PortalModuleView({
                     saving ||
                     (isSafetyHarness && Boolean(duplicateHarnessMatch)) ||
                     (isLiftingAcc && Boolean(duplicateLiftingToolMatch)) ||
-                    (isLiftingEquip && Boolean(duplicateLiftingEquipMatch))
+                    (isLiftingEquip && Boolean(duplicateLiftingEquipMatch)) ||
+                    (isHeavyEquip && Boolean(duplicateHeavyEquipMatch))
                   }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
