@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import {
   Trophy,
   Upload,
   UserCheck,
+  Warehouse,
   X,
   ZoomIn,
   ZoomOut,
@@ -332,6 +334,135 @@ function getLicenseExpiryBadge(dateStr?: string, isDarkGlass = true): {
   };
 }
 
+const LOCAL_STORE_MEDIA_KEY = 'rmed_store_inspection_media_v1';
+
+interface StoreInspectionExtraData {
+  storekeeperName: string;
+  nextInspectionDate: string;
+  warehouseImages: string[];
+  checklistImages: string[];
+}
+
+function readLocalStoreMediaMap(): Record<string, Partial<StoreInspectionExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORE_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<StoreInspectionExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalStoreMedia(keys: string[]): Partial<StoreInspectionExtraData> {
+  const map = readLocalStoreMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalStoreMedia(keys: string[], media: StoreInspectionExtraData): void {
+  try {
+    const map = readLocalStoreMediaMap();
+    const compact: Partial<StoreInspectionExtraData> = {
+      storekeeperName: media.storekeeperName,
+      nextInspectionDate: media.nextInspectionDate,
+      warehouseImages: media.warehouseImages.slice(0, 4),
+      checklistImages: media.checklistImages.slice(0, 4),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 60) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 60));
+      window.localStorage.setItem(LOCAL_STORE_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_STORE_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractStoreInspectionData(entry: PortalEntry): StoreInspectionExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalStoreMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const collect = (candidates: unknown[]): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, 4);
+  };
+
+  return {
+    storekeeperName: String(
+      parsed.storekeeperName ||
+        local.storekeeperName ||
+        dyn.storekeeperName ||
+        entry.operator ||
+        dyn.inspector ||
+        entry.owner ||
+        '',
+    ).trim(),
+    nextInspectionDate: String(
+      parsed.nextInspectionDate ||
+        local.nextInspectionDate ||
+        dyn.nextInspectionDate ||
+        entry.calExpiry ||
+        '',
+    ).trim(),
+    warehouseImages: collect([
+      parsed.warehouseImages,
+      local.warehouseImages,
+      dyn.warehouseImages,
+      dyn.storeImgs,
+      dyn.storeImages,
+      parsed.images,
+    ]),
+    checklistImages: collect([
+      parsed.checklistImages,
+      local.checklistImages,
+      dyn.checklistImages,
+      dyn.checkImgs,
+      dyn.checklistImgs,
+    ]),
+  };
+}
+
+function buildSafeStoreExtraJson(data: StoreInspectionExtraData): string {
+  const base: Record<string, unknown> = {
+    storekeeperName: data.storekeeperName.trim(),
+    nextInspectionDate: data.nextInspectionDate.trim(),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.warehouseImages.length > 0) {
+    tryAttach('warehouseImages', data.warehouseImages.slice(0, 4));
+  }
+  if (data.checklistImages.length > 0) {
+    tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  }
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -389,7 +520,8 @@ export function PortalModuleView({
   const isInspection = INSPECTION_MODULE_IDS.includes(moduleId);
   const isViolations = moduleId === 'contractor_violation';
   const isVehicles = moduleId === 'vehicles';
-  const isDarkGlass = isViolations || isVehicles;
+  const isStoreInspection = moduleId === 'store_inspection';
+  const isDarkGlass = isViolations || isVehicles || isStoreInspection;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -398,6 +530,7 @@ export function PortalModuleView({
   const [printingNcw, setPrintingNcw] = useState<PortalEntry | null>(null);
   const [qrScaffold, setQrScaffold] = useState<PortalEntry | null>(null);
   const [qrVehicleEntry, setQrVehicleEntry] = useState<PortalEntry | null>(null);
+  const [viewingStoreEntry, setViewingStoreEntry] = useState<PortalEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
@@ -456,11 +589,25 @@ export function PortalModuleView({
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const checklistInputRef = useRef<HTMLInputElement | null>(null);
+  const storeWarehouseInputRef = useRef<HTMLInputElement | null>(null);
+  const storeChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Store Inspection Dedicated State (In-Place)
+  const [storeData, setStoreData] = useState<StoreInspectionExtraData>({
+    storekeeperName: '',
+    nextInspectionDate: '',
+    warehouseImages: [],
+    checklistImages: [],
+  });
+  const [isDraggingStoreWh, setIsDraggingStoreWh] = useState(false);
+  const [isDraggingStoreChk, setIsDraggingStoreChk] = useState(false);
+  const [storeWhWarning, setStoreWhWarning] = useState<string | null>(null);
+  const [storeChkWarning, setStoreChkWarning] = useState<string | null>(null);
 
   // Vehicle Inspection Dedicated State (In-Place)
   const [vehicleData, setVehicleData] = useState<VehicleExtraData>({
@@ -516,9 +663,15 @@ export function PortalModuleView({
   const filtered = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
     return moduleEntries.filter((e) => {
-      if (statusFilter !== 'all' && e.status !== statusFilter) return false;
+      if (isStoreInspection && statusFilter !== 'all') {
+        const normalizedStoreStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
+        if (normalizedStoreStatus !== statusFilter) return false;
+      } else if (statusFilter !== 'all' && e.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       const vExtra = isVehicles ? extractVehicleData(e) : null;
+      const sExtra = isStoreInspection ? extractStoreInspectionData(e) : null;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.reference || '').toLowerCase().includes(q) ||
@@ -531,10 +684,11 @@ export function PortalModuleView({
         (e.subType || '').toLowerCase().includes(q) ||
         (e.workerCode || '').toLowerCase().includes(q) ||
         (e.workerName || '').toLowerCase().includes(q) ||
-        (vExtra ? `${vExtra.driverName} ${vExtra.vehicleType}`.toLowerCase().includes(q) : false)
+        (vExtra ? `${vExtra.driverName} ${vExtra.vehicleType}`.toLowerCase().includes(q) : false) ||
+        (sExtra ? `${sExtra.storekeeperName} ${sExtra.nextInspectionDate}`.toLowerCase().includes(q) : false)
       );
     });
-  }, [moduleEntries, statusFilter, localSearch, globalSearch, isVehicles]);
+  }, [moduleEntries, statusFilter, localSearch, globalSearch, isVehicles, isStoreInspection]);
 
   // Module KPI summaries
   const kpis = useMemo(() => {
@@ -673,6 +827,25 @@ export function PortalModuleView({
     return { expiringLicenses, inductionOk, inductionMissing };
   }, [isVehicles, moduleEntries, inductionIndex]);
 
+  const storeStats = useMemo(() => {
+    if (!isStoreInspection) {
+      return { accepted: 0, rejected: 0, upcomingOrDue: 0, totalPhotos: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let upcomingOrDue = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      if (e.status === 'Fail') rejected += 1;
+      else accepted += 1;
+      const sd = extractStoreInspectionData(e);
+      const d = daysUntil(sd.nextInspectionDate);
+      if (d !== null && d <= 30) upcomingOrDue += 1;
+      totalPhotos += sd.warehouseImages.length + sd.checklistImages.length;
+    }
+    return { accepted, rejected, upcomingOrDue, totalPhotos };
+  }, [isStoreInspection, moduleEntries]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -734,6 +907,16 @@ export function PortalModuleView({
     setIsDraggingImg(false);
     setIsDraggingChecklist(false);
     setChecklistWarning(null);
+    setIsDraggingStoreWh(false);
+    setIsDraggingStoreChk(false);
+    setStoreWhWarning(null);
+    setStoreChkWarning(null);
+    setStoreData({
+      storekeeperName: '',
+      nextInspectionDate: '',
+      warehouseImages: [],
+      checklistImages: [],
+    });
     setVehicleData({
       driverName: '',
       vehicleType: VEHICLE_TYPE_OPTIONS[0],
@@ -756,7 +939,7 @@ export function PortalModuleView({
       owner: '',
       workerCode: '',
       workerName: '',
-      status: meta.defaultStatus,
+      status: isStoreInspection ? 'Pass' : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
@@ -764,8 +947,11 @@ export function PortalModuleView({
       dueDate: moduleId === 'ncr' ? addDaysIso(getTodayIso(), 7) : '',
       closeDate: '',
       closedByCompany: '',
-      colorCode: isInspection ? 'Green' : '',
-      itemCode: isInspection ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}` : '',
+      colorCode: isInspection && !isStoreInspection ? 'Green' : '',
+      itemCode:
+        isInspection && !isStoreInspection
+          ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
+          : '',
       serial: '',
       calExpiry: '',
       operator: '',
@@ -806,9 +992,17 @@ export function PortalModuleView({
     setIsDraggingImg(false);
     setIsDraggingChecklist(false);
     setChecklistWarning(null);
+    setIsDraggingStoreWh(false);
+    setIsDraggingStoreChk(false);
+    setStoreWhWarning(null);
+    setStoreChkWarning(null);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
+    }
+    const extractedS = isStoreInspection ? extractStoreInspectionData(entry) : null;
+    if (extractedS) {
+      setStoreData(extractedS);
     }
     setForm({
       module: moduleId,
@@ -819,7 +1013,7 @@ export function PortalModuleView({
       owner: entry.owner || '',
       workerCode: entry.workerCode || '',
       workerName: entry.workerName || '',
-      status: entry.status,
+      status: isStoreInspection ? (entry.status === 'Fail' ? 'Fail' : 'Pass') : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date: entry.date,
@@ -827,11 +1021,11 @@ export function PortalModuleView({
       dueDate: entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
-      colorCode: entry.colorCode || '',
+      colorCode: isStoreInspection ? '' : entry.colorCode || '',
       itemCode: entry.itemCode || '',
-      serial: entry.serial || '',
-      calExpiry: entry.calExpiry || '',
-      operator: entry.operator || extractedV?.driverName || '',
+      serial: isStoreInspection ? '' : entry.serial || '',
+      calExpiry: extractedS?.nextInspectionDate || entry.calExpiry || '',
+      operator: isStoreInspection ? '' : entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
       correctiveAction: entry.correctiveAction || '',
@@ -869,7 +1063,7 @@ export function PortalModuleView({
       ...p,
       status: nextStatus,
       // Auto-lock Red color code when rejected/fail in inspection modules
-      colorCode: isInspection && nextStatus === 'Fail' ? 'Red' : p.colorCode,
+      colorCode: isInspection && !isStoreInspection && nextStatus === 'Fail' ? 'Red' : p.colorCode,
       closeDate: nextStatus === 'Closed' && !p.closeDate ? getTodayIso() : p.closeDate,
     }));
   };
@@ -894,14 +1088,31 @@ export function PortalModuleView({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const resolvedTitle =
-      form.title.trim() ||
-      (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-        ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-        : '');
+      isStoreInspection
+        ? `تفتيش مخزن — ${storeData.storekeeperName.trim() || form.reference || 'سجل'}`
+        : form.title.trim() ||
+          (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+            ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+            : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isStoreInspection) {
+      if (!storeData.storekeeperName.trim()) {
+        setError('يرجى إدخال اسم أمين المخزن في الحقل المخصص.');
+        return;
+      }
+      if (!storeData.nextInspectionDate.trim()) {
+        setError('يرجى تحديد تاريخ الفحص القادم.');
+        return;
+      }
+      if (storeData.warehouseImages.length > 4 || storeData.checklistImages.length > 4) {
+        setError('الحد الأقصى 4 صور في كل من صور المخزن وصور قائمة الفحص.');
+        return;
+      }
     }
 
     if (isVehicles) {
@@ -950,12 +1161,21 @@ export function PortalModuleView({
         : form.hours;
 
     const lockedColor: SafetyColorCode =
-      isInspection && form.status === 'Fail' ? 'Red' : form.colorCode || '';
+      isInspection && !isStoreInspection && form.status === 'Fail' ? 'Red' : form.colorCode || '';
 
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
+    const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
-      : form.calExpiry;
+      : isStoreInspection
+        ? storeData.nextInspectionDate.trim()
+        : form.calExpiry;
+
+    const finalStatus: PortalEntryStatus = isStoreInspection
+      ? form.status === 'Fail'
+        ? 'Fail'
+        : 'Pass'
+      : form.status;
 
     try {
       if (isVehicles) {
@@ -964,22 +1184,37 @@ export function PortalModuleView({
           vehicleData,
         );
       }
+      if (isStoreInspection) {
+        writeLocalStoreMedia(
+          [editing?.id || '', form.reference || '', form.itemCode || ''],
+          storeData,
+        );
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
-          operator: isVehicles ? vehicleData.driverName.trim() : form.operator,
+          status: finalStatus,
+          severity: isStoreInspection ? 'Medium' : form.severity,
+          serial: isStoreInspection ? '' : form.serial,
+          operator: isVehicles
+            ? vehicleData.driverName.trim()
+            : isStoreInspection
+              ? storeData.storekeeperName.trim()
+              : form.operator,
           subType: isVehicles ? vehicleData.vehicleType.trim() : form.subType,
           calExpiry: vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
-          colorCode: lockedColor,
+          colorCode: isStoreInspection ? '' : lockedColor,
           extraJson: isVehicles
             ? vehicleExtraJsonStr
-            : Object.keys(extraObj).length > 0
-              ? JSON.stringify(extraObj)
-              : form.extraJson || '',
+            : isStoreInspection
+              ? storeExtraJsonStr
+              : Object.keys(extraObj).length > 0
+                ? JSON.stringify(extraObj)
+                : form.extraJson || '',
         },
         editing?.id,
       );
@@ -989,6 +1224,12 @@ export function PortalModuleView({
           vehicleData,
         );
       }
+      if (isStoreInspection && savedId) {
+        writeLocalStoreMedia(
+          [savedId, form.reference || '', form.itemCode || ''],
+          storeData,
+        );
+      }
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
@@ -996,6 +1237,78 @@ export function PortalModuleView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleStoreFiles = async (
+    target: 'warehouseImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const currentLen = storeData[target].length;
+    const setWarn = target === 'warehouseImages' ? setStoreWhWarning : setStoreChkWarning;
+    const remainingSlots = Math.max(0, 4 - currentLen);
+    if (remainingSlots === 0) {
+      setWarn('الحد الأقصى 4 صور لهذا القسم فقط — احذف صورة أولاً لإضافة صورة أخرى.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      setWarn(`تمت إضافة ${accepted.length} صور فقط لأن الحد الأقصى لهذا القسم 4 صور.`);
+    } else {
+      setWarn(null);
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 560, 0.5);
+        compressed.push(dataUrl);
+      }
+      setStoreData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 4),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'warehouseImages' && storeWarehouseInputRef.current) {
+        storeWarehouseInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && storeChecklistInputRef.current) {
+        storeChecklistInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openStoreLightbox = (
+    entry: PortalEntry,
+    sData: StoreInspectionExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    sData.warehouseImages.forEach((src, i) => {
+      items.push({ src, label: `صورة المخزن (${i + 1} / ${sData.warehouseImages.length})` });
+    });
+    sData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${sData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `تفتيش المخزن — ${sData.storekeeperName || entry.reference || ''}`,
+      refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
+    });
   };
 
   const handleVehicleSinglePhoto = async (
@@ -1252,13 +1565,16 @@ export function PortalModuleView({
             }`}
           >
             {isVehicles && <Car className="w-6 h-6 text-[#f97316]" />}
+            {isStoreInspection && <Warehouse className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
           <p className={`text-xs mt-1 ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             {isVehicles
               ? 'NEWKAIRO • فحص المركبات والسائقين ورخص القيادة والمركبة وربط محاضرات التوعية وبطاقات QR'
-              : meta.description}
+              : isStoreInspection
+                ? 'NEWKAIRO • تفتيش المخازن: أمين المخزن، حالة التفتيش (مقبول / مرفوض)، تاريخ الفحص القادم، وتوثيق الصور'
+                : meta.description}
           </p>
         </div>
 
@@ -1294,7 +1610,11 @@ export function PortalModuleView({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] whitespace-nowrap cursor-pointer shadow-lg"
           >
             <Plus className="w-4 h-4" />
-            {isVehicles ? 'تسجيل فحص مركبة جديدة' : 'إضافة سجل جديد'}
+            {isVehicles
+              ? 'تسجيل فحص مركبة جديدة'
+              : isStoreInspection
+                ? 'تسجيل تفتيش مخزن جديد'
+                : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -1309,7 +1629,13 @@ export function PortalModuleView({
           }
         >
           <div className={`text-xs font-semibold ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
-            {isViolations ? 'إجمالي المخالفات' : isVehicles ? 'إجمالي المركبات المفحوصة' : 'إجمالي السجلات'}
+            {isViolations
+              ? 'إجمالي المخالفات'
+              : isVehicles
+                ? 'إجمالي المركبات المفحوصة'
+                : isStoreInspection
+                  ? 'إجمالي فحوصات المخازن'
+                  : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -1373,6 +1699,27 @@ export function PortalModuleView({
               </div>
               <div className="text-[11px] text-emerald-300 mt-0.5">
                 حضر التوعية: {vehicleStats.inductionOk}
+              </div>
+            </div>
+          </>
+        ) : isStoreInspection ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {storeStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {storeStats.rejected}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">موعد الفحص القادم ≤ 30 يوم</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {storeStats.upcomingOrDue}
               </div>
             </div>
           </>
@@ -1565,7 +1912,9 @@ export function PortalModuleView({
               placeholder={
                 isVehicles
                   ? 'بحث بالكود، اسم السائق، نوع المركبة، المقاول، الموقع...'
-                  : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                  : isStoreInspection
+                    ? 'بحث بالكود، اسم أمين المخزن، تاريخ الفحص القادم...'
+                    : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -1586,11 +1935,18 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
-                <option key={st} value={st} className="bg-slate-900 text-white">
-                  {PORTAL_STATUS_LABELS[st]}
-                </option>
-              ))}
+              {isStoreInspection ? (
+                <>
+                  <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
+                  <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
+                </>
+              ) : (
+                (Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
+                  <option key={st} value={st} className="bg-slate-900 text-white">
+                    {PORTAL_STATUS_LABELS[st]}
+                  </option>
+                ))
+              )}
             </select>
           )}
         </div>
@@ -1612,6 +1968,162 @@ export function PortalModuleView({
         ) : filtered.length === 0 ? (
           <div className={`p-10 text-center text-sm ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             لا توجد نتائج مطابقة للبحث.
+          </div>
+        ) : isStoreInspection ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم أمين المخزن</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الفحص القادم</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور المخزن</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const sd = extractStoreInspectionData(item);
+                  const displayCode = item.reference || item.itemCode || item.id.slice(0, 10);
+                  const isRejected = item.status === 'Fail';
+                  const nextBadge = getLicenseExpiryBadge(sd.nextInspectionDate, true);
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {displayCode}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5" dir="ltr">
+                          {item.date || '—'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-extrabold text-white">
+                          {sd.storekeeperName || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-white" dir="ltr">
+                            {sd.nextInspectionDate || '—'}
+                          </span>
+                          {sd.nextInspectionDate && (
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${nextBadge.cls}`}>
+                              {nextBadge.label}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {sd.warehouseImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {sd.warehouseImages.map((src, idx) => (
+                              <button
+                                key={`${item.id}-wh-${idx}`}
+                                type="button"
+                                onClick={() => openStoreLightbox(item, sd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة المخزن ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`مخزن ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {sd.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {sd.checklistImages.map((src, idx) => (
+                              <button
+                                key={`${item.id}-stchk-${idx}`}
+                                type="button"
+                                onClick={() => openStoreLightbox(item, sd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingStoreEntry(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-white hover:bg-white/20 text-xs font-bold cursor-pointer"
+                            title="عرض التقرير"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            عرض
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingStoreEntry(item);
+                              window.setTimeout(() => window.print(), 180);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer"
+                            title="طباعة التقرير"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            طباعة
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : isVehicles ? (
           <div className="overflow-x-auto">
@@ -2442,6 +2954,141 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* View & Print Warehouse Inspection Report Modal (store_inspection only) */}
+      {viewingStoreEntry && (() => {
+        const sd = extractStoreInspectionData(viewingStoreEntry);
+        const displayCode = viewingStoreEntry.reference || viewingStoreEntry.itemCode || viewingStoreEntry.id.slice(0, 10);
+        const isRejected = viewingStoreEntry.status === 'Fail';
+        const nextBadge = getLicenseExpiryBadge(sd.nextInspectionDate, true);
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingStoreEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full p-6 space-y-5 text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-white/15 pb-3">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-white">تقرير تفتيش المخزن</h3>
+                    <p className="text-[11px] font-mono text-amber-300" dir="ltr">
+                      NEWKAIRO • {displayCode} · {viewingStoreEntry.date || '—'}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingStoreEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">اسم أمين المخزن</div>
+                  <div className="text-sm font-extrabold text-white mt-1">
+                    {sd.storekeeperName || 'غير محدد'}
+                  </div>
+                </div>
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">الحالة</div>
+                  <div className="mt-1.5">
+                    {isRejected ? (
+                      <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                        مرفوض
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                        مقبول
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-3.5">
+                  <div className="text-[11px] text-amber-300 font-bold">تاريخ الفحص القادم</div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="font-mono text-sm font-extrabold text-white" dir="ltr">
+                      {sd.nextInspectionDate || '—'}
+                    </span>
+                    {sd.nextInspectionDate && (
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${nextBadge.cls}`}>
+                        {nextBadge.label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-300">صور المخزن</span>
+                    <span className="text-[11px] font-mono text-slate-300">{sd.warehouseImages.length} / 4</span>
+                  </div>
+                  {sd.warehouseImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة للمخزن</div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {sd.warehouseImages.map((src, idx) => (
+                        <button
+                          key={`view-wh-${idx}`}
+                          type="button"
+                          onClick={() => openStoreLightbox(viewingStoreEntry, sd, src)}
+                          className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                        >
+                          <img src={src} alt={`صورة المخزن ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                    <span className="text-[11px] font-mono text-slate-300">{sd.checklistImages.length} / 4</span>
+                  </div>
+                  {sd.checklistImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة لقائمة الفحص</div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {sd.checklistImages.map((src, idx) => (
+                        <button
+                          key={`view-chk-${idx}`}
+                          type="button"
+                          onClick={() => openStoreLightbox(viewingStoreEntry, sd, src)}
+                          className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                        >
+                          <img src={src} alt={`صورة قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Add / Edit Modal */}
       {modalOpen && (
         <div className="no-print fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setModalOpen(false)}>
@@ -2473,23 +3120,317 @@ export function PortalModuleView({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-              <div>
-                <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
-                  العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
-                </label>
-                <input
-                  type="text"
-                  required={!isVehicles}
-                  value={form.title}
-                  onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-                  placeholder={meta.placeholder}
-                  className={`w-full px-3.5 py-2 text-sm rounded-xl focus:outline-none focus:ring-2 ${
-                    isDarkGlass
-                      ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400 focus:ring-amber-400/60'
-                      : 'border border-slate-300 focus:ring-[#0f223d]'
-                  }`}
-                />
-              </div>
+              {!isStoreInspection && (
+                <div>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
+                    العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
+                  </label>
+                  <input
+                    type="text"
+                    required={!isVehicles}
+                    value={form.title}
+                    onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+                    placeholder={meta.placeholder}
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl focus:outline-none focus:ring-2 ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400 focus:ring-amber-400/60'
+                        : 'border border-slate-300 focus:ring-[#0f223d]'
+                    }`}
+                  />
+                </div>
+              )}
+
+              {/* Dedicated Approved Store Inspection Boxes ONLY (store_inspection) */}
+              {isStoreInspection && (
+                <div className="space-y-4">
+                  {/* Reference Code + Inspection Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">الكود</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={form.reference}
+                        onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-3.5 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">تاريخ التفتيش</label>
+                      <input
+                        type="date"
+                        required
+                        value={form.date}
+                        onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Storekeeper Name (independent box) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      اسم أمين المخزن *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={storeData.storekeeperName}
+                      onChange={(e) =>
+                        setStoreData((s) => ({ ...s, storekeeperName: e.target.value }))
+                      }
+                      placeholder="اكتب اسم أمين المخزن المسؤول..."
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                    />
+                  </div>
+
+                  {/* Approved 2-Option Status + Next Inspection Date (independent boxes) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        الحالة (اختيار من اثنين فقط) *
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => handleStatusSelect('Pass')}
+                          className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            form.status !== 'Fail'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusSelect('Fail')}
+                          className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            form.status === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ الفحص القادم *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={storeData.nextInspectionDate}
+                        onChange={(e) =>
+                          setStoreData((s) => ({ ...s, nextInspectionDate: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Warehouse Images Uploader Box (max 4 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صور المخزن (بحد أقصى 4 صور)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          storeData.warehouseImages.length >= 4
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-emerald-500/20 border border-emerald-400/45 text-emerald-200'
+                        }`}
+                      >
+                        {storeData.warehouseImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    {storeWhWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {storeWhWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingStoreWh(true);
+                      }}
+                      onDragLeave={() => setIsDraggingStoreWh(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingStoreWh(false);
+                        void handleStoreFiles('warehouseImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => storeWarehouseInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingStoreWh
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={storeWarehouseInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleStoreFiles('warehouseImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور المخزن (حتى 4 صور) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {storeData.warehouseImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {storeData.warehouseImages.map((src, idx) => (
+                          <div
+                            key={`st-wh-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  storeData.warehouseImages,
+                                  storeData.warehouseImages.map((_, i) => `صورة المخزن (${i + 1} / ${storeData.warehouseImages.length})`),
+                                  idx,
+                                  storeData.storekeeperName || 'صور المخزن',
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة المخزن ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStoreWhWarning(null);
+                                setStoreData((s) => ({
+                                  ...s,
+                                  warehouseImages: s.warehouseImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Checklist Images Uploader Box (max 4 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-300">
+                        صور قائمة الفحص الورقية (بحد أقصى 4 صور)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          storeData.checklistImages.length >= 4
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-sky-500/20 border border-sky-400/45 text-sky-200'
+                        }`}
+                      >
+                        {storeData.checklistImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    {storeChkWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {storeChkWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingStoreChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingStoreChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingStoreChk(false);
+                        void handleStoreFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => storeChecklistInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingStoreChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={storeChecklistInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleStoreFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص (حتى 4 صور) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {storeData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {storeData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`st-chk-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  storeData.checklistImages,
+                                  storeData.checklistImages.map((_, i) => `صورة قائمة الفحص (${i + 1} / ${storeData.checklistImages.length})`),
+                                  idx,
+                                  storeData.storekeeperName || 'صور قائمة الفحص',
+                                  form.reference,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStoreChkWarning(null);
+                                setStoreData((s) => ({
+                                  ...s,
+                                  checklistImages: s.checklistImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Dedicated Separated Driver & Vehicle Boxes (vehicles only) */}
               {isVehicles && (() => {
@@ -2843,33 +3784,36 @@ export function PortalModuleView({
               })()}
 
               {/* Worker selector linking to QR */}
-              <div
-                className={`rounded-xl p-3 space-y-1.5 border ${
-                  isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <label className={`block text-xs font-bold ${isDarkGlass ? 'text-amber-300' : 'text-[#0f223d]'}`}>
-                  ربط بعامل (اختياري — يظهر تلقائياً على كود الـ QR الخاص به)
-                </label>
-                <select
-                  value={form.workerCode || ''}
-                  onChange={(e) => handleWorkerSelect(e.target.value)}
-                  className={`w-full px-3.5 py-2 text-sm rounded-lg ${
-                    isDarkGlass
-                      ? 'bg-slate-900/75 border border-white/20 text-white'
-                      : 'border border-slate-300 bg-white'
+              {!isStoreInspection && (
+                <div
+                  className={`rounded-xl p-3 space-y-1.5 border ${
+                    isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
                   }`}
                 >
-                  <option value="" className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>بدون ربط بعامل محدد</option>
-                  {workers.map((w) => (
-                    <option key={w.code} value={w.code} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
-                      {w.name} ({w.code}) — {w.job}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <label className={`block text-xs font-bold ${isDarkGlass ? 'text-amber-300' : 'text-[#0f223d]'}`}>
+                    ربط بعامل (اختياري — يظهر تلقائياً على كود الـ QR الخاص به)
+                  </label>
+                  <select
+                    value={form.workerCode || ''}
+                    onChange={(e) => handleWorkerSelect(e.target.value)}
+                    className={`w-full px-3.5 py-2 text-sm rounded-lg ${
+                      isDarkGlass
+                        ? 'bg-slate-900/75 border border-white/20 text-white'
+                        : 'border border-slate-300 bg-white'
+                    }`}
+                  >
+                    <option value="" className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>بدون ربط بعامل محدد</option>
+                    {workers.map((w) => (
+                      <option key={w.code} value={w.code} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
+                        {w.name} ({w.code}) — {w.job}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-              {/* Core Fields */}
+              {/* Core Fields (hidden for store_inspection where obsolete fields were removed) */}
+              {!isStoreInspection && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -3017,6 +3961,7 @@ export function PortalModuleView({
                   </div>
                 )}
               </div>
+              )}
 
               {/* Module-Specific Legacy Fields */}
               {moduleId === 'ncr' && (
@@ -3375,7 +4320,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {isInspection && !isVehicles && (
+              {isInspection && !isVehicles && !isStoreInspection && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -3476,21 +4421,23 @@ export function PortalModuleView({
                 </div>
               )}
 
-              <div>
-                <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
-                  ملاحظات وتوصيات
-                </label>
-                <textarea
-                  rows={2}
-                  value={form.notes}
-                  onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                  className={`w-full px-3.5 py-2 text-sm rounded-xl ${
-                    isDarkGlass
-                      ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
-                      : 'border border-slate-300'
-                  }`}
-                />
-              </div>
+              {!isStoreInspection && (
+                <div>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
+                    ملاحظات وتوصيات
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={form.notes}
+                    onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                        : 'border border-slate-300'
+                    }`}
+                  />
+                </div>
+              )}
 
               <div className={`flex items-center justify-end gap-3 pt-3 border-t ${isDarkGlass ? 'border-white/15' : 'border-slate-200'}`}>
                 <button
