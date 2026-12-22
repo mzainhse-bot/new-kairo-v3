@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } 
 import {
   AlertTriangle,
   BellRing,
+  Building2,
   Calendar,
   Car,
   CheckCircle2,
@@ -46,8 +47,6 @@ import {
   PORTAL_MODULES,
   PORTAL_STATUS_LABELS,
   SAFETY_COLOR_CODES,
-  SCAFFOLD_LOADS,
-  SCAFFOLD_TYPES,
   SEVERITY_LABELS,
   type HseRecord,
   type InventoryItem,
@@ -2739,6 +2738,318 @@ const FIRST_AID_CLINIC_ACTIONS = [
   'راحة مع المتابعة',
 ] as const;
 
+type ScaffoldStatus = 'Pass' | 'Fail' | 'InProgress';
+type ScaffoldTimelineEventType = 'erection' | 'inspection' | 'maintenance' | 'dismantling';
+
+interface ScaffoldTimelineEvent {
+  id: string;
+  date: string;
+  type: ScaffoldTimelineEventType;
+  title: string;
+  status?: ScaffoldStatus;
+  performedBy?: string;
+  notes?: string;
+}
+
+const SCAFFOLD_TIMELINE_LABELS: Record<ScaffoldTimelineEventType, string> = {
+  erection: 'تاريخ الإنشاء',
+  inspection: 'فحص دوري',
+  maintenance: 'صيانة / تعديل',
+  dismantling: 'فك السقالة',
+};
+
+interface ScaffoldExtraData {
+  scaffoldCode: string;
+  companyName: string;
+  location: string;
+  building: string;
+  floor: string;
+  erectionDate: string;
+  dismantlingDate: string;
+  scaffoldStatus: ScaffoldStatus;
+  scaffoldImages: string[];
+  checklistImages: string[];
+  timeline: ScaffoldTimelineEvent[];
+}
+
+const LOCAL_SCAFFOLDS_MEDIA_KEY = 'rmed_scaffolds_media_v1';
+
+function normalizeScaffoldStatus(raw?: unknown): ScaffoldStatus {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (s === 'Fail' || low === 'fail' || s.includes('مرفوض') || s.includes('أحمر')) return 'Fail';
+  if (
+    s === 'InProgress' ||
+    low === 'inprogress' ||
+    low === 'maintenance' ||
+    s.includes('تحت الفك') ||
+    s.includes('صيانة')
+  ) {
+    return 'InProgress';
+  }
+  return 'Pass';
+}
+
+function getScaffoldStatusLabel(status: ScaffoldStatus): string {
+  if (status === 'Fail') return 'مرفوض / كارت أحمر';
+  if (status === 'InProgress') return 'تحت الفك أو الصيانة';
+  return 'مقبول / كارت أخضر';
+}
+
+function normalizeScaffoldCodeKey(raw?: unknown): string {
+  return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function readLocalScaffoldMediaMap(): Record<string, Partial<ScaffoldExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SCAFFOLDS_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<ScaffoldExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalScaffoldMedia(keys: string[]): Partial<ScaffoldExtraData> {
+  const map = readLocalScaffoldMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalScaffoldMedia(keys: string[], data: ScaffoldExtraData): void {
+  try {
+    const map = readLocalScaffoldMediaMap();
+    const compact: Partial<ScaffoldExtraData> = {
+      scaffoldCode: data.scaffoldCode,
+      companyName: data.companyName,
+      location: data.location,
+      building: data.building,
+      floor: data.floor,
+      erectionDate: data.erectionDate,
+      dismantlingDate: data.dismantlingDate,
+      scaffoldStatus: data.scaffoldStatus,
+      scaffoldImages: data.scaffoldImages.slice(0, 6),
+      checklistImages: data.checklistImages.slice(0, 6),
+      timeline: data.timeline.slice(-25),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_SCAFFOLDS_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_SCAFFOLDS_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractScaffoldData(entry: PortalEntry): ScaffoldExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalScaffoldMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const scaffoldCode = String(
+    local.scaffoldCode ||
+      parsed.scaffoldCode ||
+      dyn.scaffoldCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#SCF-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const companyName = String(
+    local.companyName ||
+      parsed.companyName ||
+      dyn.companyName ||
+      entry.contractor ||
+      '',
+  ).trim();
+
+  const location = String(
+    local.location ||
+      parsed.location ||
+      dyn.location ||
+      entry.location ||
+      '',
+  ).trim();
+
+  const building = String(
+    local.building ||
+      parsed.building ||
+      dyn.building ||
+      '',
+  ).trim();
+
+  const floor = String(
+    local.floor ||
+      parsed.floor ||
+      dyn.floor ||
+      '',
+  ).trim();
+
+  const erectionDate = String(
+    local.erectionDate ||
+      parsed.erectionDate ||
+      dyn.erectionDate ||
+      entry.date ||
+      getTodayIso(),
+  ).trim();
+
+  const dismantlingDate = String(
+    local.dismantlingDate ??
+      parsed.dismantlingDate ??
+      dyn.dismantlingDate ??
+      entry.closeDate ??
+      '',
+  ).trim();
+
+  const scaffoldStatus = normalizeScaffoldStatus(
+    local.scaffoldStatus || parsed.scaffoldStatus || parsed.status || entry.status,
+  );
+
+  const scaffoldImages = collect(
+    [local.scaffoldImages, parsed.scaffoldImages, dyn.scaffoldImages],
+    6,
+  );
+  const checklistImages = collect(
+    [local.checklistImages, parsed.checklistImages, dyn.checklistImages],
+    6,
+  );
+
+  const rawTimeline = (
+    Array.isArray(local.timeline) && local.timeline.length > 0
+      ? local.timeline
+      : Array.isArray(parsed.timeline)
+        ? parsed.timeline
+        : []
+  ) as unknown[];
+
+  const timeline: ScaffoldTimelineEvent[] = [];
+  for (let i = 0; i < rawTimeline.length; i += 1) {
+    const item = rawTimeline[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawType = String(obj.type || 'inspection') as ScaffoldTimelineEventType;
+    const validType: ScaffoldTimelineEventType =
+      rawType === 'erection' || rawType === 'maintenance' || rawType === 'dismantling'
+        ? rawType
+        : 'inspection';
+    const evDate = String(obj.date || erectionDate || getTodayIso()).slice(0, 10);
+    const evTitle = String(obj.title || SCAFFOLD_TIMELINE_LABELS[validType]).trim();
+    timeline.push({
+      id: String(obj.id || `scf-ev-${i}-${evDate}`),
+      date: evDate,
+      type: validType,
+      title: evTitle,
+      status: obj.status ? normalizeScaffoldStatus(obj.status) : undefined,
+      performedBy: obj.performedBy ? String(obj.performedBy).trim() : undefined,
+      notes: obj.notes ? String(obj.notes).trim() : undefined,
+    });
+  }
+
+  if (timeline.length === 0) {
+    const baseDate = erectionDate || entry.date || getTodayIso();
+    timeline.push({
+      id: `scf-erect-${entry.id}`,
+      date: baseDate,
+      type: 'erection',
+      title: 'إنشاء وتركيب السقالة بالموقع',
+      status: scaffoldStatus,
+      notes: [
+        location ? `المكان: ${location}` : '',
+        building ? `المبنى: ${building}` : '',
+        floor ? `الدور: ${floor}` : '',
+        companyName ? `الشركة: ${companyName}` : '',
+      ]
+        .filter(Boolean)
+        .join(' — '),
+    });
+    timeline.push({
+      id: `scf-check-${entry.id}`,
+      date: baseDate,
+      type: 'inspection',
+      title: 'الفحص الدوري المسجّل للسقالة',
+      status: scaffoldStatus,
+      notes: `الحالة: ${getScaffoldStatusLabel(scaffoldStatus)}`,
+    });
+    if (dismantlingDate) {
+      timeline.push({
+        id: `scf-dism-${entry.id}`,
+        date: dismantlingDate,
+        type: 'dismantling',
+        title: 'تاريخ فك السقالة من الموقع',
+        status: scaffoldStatus,
+        notes: 'تم تسجيل تاريخ فك السقالة',
+      });
+    }
+  }
+
+  return {
+    scaffoldCode,
+    companyName,
+    location,
+    building,
+    floor,
+    erectionDate,
+    dismantlingDate,
+    scaffoldStatus,
+    scaffoldImages,
+    checklistImages,
+    timeline,
+  };
+}
+
+function buildSafeScaffoldExtraJson(data: ScaffoldExtraData): string {
+  const base: Record<string, unknown> = {
+    scaffoldCode: data.scaffoldCode,
+    companyName: data.companyName,
+    location: data.location,
+    building: data.building,
+    floor: data.floor,
+    erectionDate: data.erectionDate,
+    dismantlingDate: data.dismantlingDate,
+    scaffoldStatus: data.scaffoldStatus,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.scaffoldImages.length > 0) tryAttach('scaffoldImages', data.scaffoldImages.slice(0, 4));
+  if (data.checklistImages.length > 0) tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  return JSON.stringify(base);
+}
+
 interface FirstAidExtraData {
   injuredName: string;
   workerCode: string;
@@ -2754,6 +3065,7 @@ interface FirstAidExtraData {
   dispensedQty: number;
   dispensedUnit: string;
   incidentDescription: string;
+  injuryImages: string[];
 }
 
 const LOCAL_FIRST_AID_KEY = 'rmed_first_aid_records_v1';
@@ -3074,6 +3386,23 @@ function extractFirstAidData(entry: PortalEntry): FirstAidExtraData {
       '',
   ).trim();
 
+  const injuryImages: string[] = [];
+  for (const cand of [local.injuryImages, parsed.injuryImages, dyn.injuryImages]) {
+    if (!Array.isArray(cand)) continue;
+    for (const rawImg of cand) {
+      if (isValidImageUrl(rawImg) && !injuryImages.includes(rawImg.trim())) {
+        injuryImages.push(rawImg.trim());
+      }
+    }
+  }
+  if (injuryImages.length === 0) {
+    for (const fallbackImg of extractEntryImages(entry)) {
+      if (isValidImageUrl(fallbackImg) && !injuryImages.includes(fallbackImg)) {
+        injuryImages.push(fallbackImg);
+      }
+    }
+  }
+
   return {
     injuredName,
     workerCode,
@@ -3089,11 +3418,12 @@ function extractFirstAidData(entry: PortalEntry): FirstAidExtraData {
     dispensedQty,
     dispensedUnit,
     incidentDescription,
+    injuryImages: injuryImages.slice(0, 4),
   };
 }
 
 function buildSafeFirstAidExtraJson(data: FirstAidExtraData): string {
-  return JSON.stringify({
+  const base: Record<string, unknown> = {
     injuredName: data.injuredName,
     workerCode: data.workerCode,
     jobTitle: data.jobTitle,
@@ -3108,7 +3438,18 @@ function buildSafeFirstAidExtraJson(data: FirstAidExtraData): string {
     dispensedQty: data.dispensedQty,
     dispensedUnit: data.dispensedUnit,
     incidentDescription: data.incidentDescription.slice(0, 1200),
-  }).slice(0, 3900);
+  };
+  const attached: string[] = [];
+  for (const img of data.injuryImages.slice(0, 4)) {
+    const candidate = { ...base, injuryImages: [...attached, img] };
+    if (JSON.stringify(candidate).length <= 3900) {
+      attached.push(img);
+    }
+  }
+  if (attached.length > 0) {
+    base.injuryImages = attached;
+  }
+  return JSON.stringify(base);
 }
 
 function normalizeArabicLookup(text?: string): string {
@@ -3177,6 +3518,7 @@ export function PortalModuleView({
   const isHeavyEquip = moduleId === 'heavy_equipment';
   const isPowerTool = moduleId === 'power_tools';
   const isFirstAid = moduleId === 'first_aid';
+  const isScaffold = moduleId === 'scaffolds';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -3188,14 +3530,14 @@ export function PortalModuleView({
     isLiftingEquip ||
     isHeavyEquip ||
     isPowerTool ||
-    isFirstAid;
+    isFirstAid ||
+    isScaffold;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PortalEntry | null>(null);
   const [printingNcw, setPrintingNcw] = useState<PortalEntry | null>(null);
-  const [qrScaffold, setQrScaffold] = useState<PortalEntry | null>(null);
   const [qrVehicleEntry, setQrVehicleEntry] = useState<PortalEntry | null>(null);
   const [viewingStoreEntry, setViewingStoreEntry] = useState<PortalEntry | null>(null);
   const [viewingFireEntry, setViewingFireEntry] = useState<PortalEntry | null>(null);
@@ -3206,6 +3548,7 @@ export function PortalModuleView({
   const [viewingHeavyEquipEntry, setViewingHeavyEquipEntry] = useState<PortalEntry | null>(null);
   const [viewingPowerToolEntry, setViewingPowerToolEntry] = useState<PortalEntry | null>(null);
   const [viewingFirstAidEntry, setViewingFirstAidEntry] = useState<PortalEntry | null>(null);
+  const [viewingScaffoldEntry, setViewingScaffoldEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
@@ -3214,6 +3557,7 @@ export function PortalModuleView({
   const [heavyEquipLocalVersion, setHeavyEquipLocalVersion] = useState(0);
   const [powerToolLocalVersion, setPowerToolLocalVersion] = useState(0);
   const [firstAidLocalVersion, setFirstAidLocalVersion] = useState(0);
+  const [scaffoldLocalVersion, setScaffoldLocalVersion] = useState(0);
   const [firstAidData, setFirstAidData] = useState<FirstAidExtraData>({
     injuredName: '',
     workerCode: '',
@@ -3229,7 +3573,9 @@ export function PortalModuleView({
     dispensedQty: 1,
     dispensedUnit: '',
     incidentDescription: '',
+    injuryImages: [],
   });
+  const [isDraggingFirstAidImg, setIsDraggingFirstAidImg] = useState(false);
   const [liftingAccAudioMuted, setLiftingAccAudioMuted] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(LIFTING_ACC_AUDIO_MUTED_KEY) === '1';
@@ -3317,6 +3663,9 @@ export function PortalModuleView({
   const heavyEquipChkInputRef = useRef<HTMLInputElement | null>(null);
   const powerToolImgInputRef = useRef<HTMLInputElement | null>(null);
   const powerToolChkInputRef = useRef<HTMLInputElement | null>(null);
+  const firstAidImgInputRef = useRef<HTMLInputElement | null>(null);
+  const scaffoldImgInputRef = useRef<HTMLInputElement | null>(null);
+  const scaffoldChkInputRef = useRef<HTMLInputElement | null>(null);
   const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
@@ -3324,10 +3673,37 @@ export function PortalModuleView({
   const liftingEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
   const heavyEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
   const powerToolQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const scaffoldQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Scaffolding Inspection Dedicated State (In-Place)
+  const [scaffoldData, setScaffoldData] = useState<ScaffoldExtraData>({
+    scaffoldCode: '',
+    companyName: '',
+    location: '',
+    building: '',
+    floor: '',
+    erectionDate: getTodayIso(),
+    dismantlingDate: '',
+    scaffoldStatus: 'Pass',
+    scaffoldImages: [],
+    checklistImages: [],
+    timeline: [],
+  });
+  const [isDraggingScaffoldImg, setIsDraggingScaffoldImg] = useState(false);
+  const [isDraggingScaffoldChk, setIsDraggingScaffoldChk] = useState(false);
+  const [newScfTimelineType, setNewScfTimelineType] =
+    useState<ScaffoldTimelineEventType>('inspection');
+  const [newScfTimelineDate, setNewScfTimelineDate] = useState<string>(getTodayIso());
+  const [newScfTimelineStatus, setNewScfTimelineStatus] = useState<ScaffoldStatus>('Pass');
+  const [newScfTimelineTitle, setNewScfTimelineTitle] = useState<string>('');
+  const [newScfTimelineBy, setNewScfTimelineBy] = useState<string>('');
+  const [newScfTimelineNotes, setNewScfTimelineNotes] = useState<string>('');
+  const [savingScfTimeline, setSavingScfTimeline] = useState(false);
+  const [scfTimelineMsg, setScfTimelineMsg] = useState<string | null>(null);
 
   // Power Tools Inspection Dedicated State (In-Place)
   const [powerToolData, setPowerToolData] = useState<PowerToolExtraData>({
@@ -3578,8 +3954,12 @@ export function PortalModuleView({
       const heExtra = isHeavyEquip ? extractHeavyEquipData(e) : null;
       const ptExtra = isPowerTool ? extractPowerToolData(e) : null;
       const faExtra = isFirstAid ? extractFirstAidData(e) : null;
+      const scfExtra = isScaffold ? extractScaffoldData(e) : null;
       if (isFirstAid) {
         // Status field is removed from First Aid; never drop entries on statusFilter
+      } else if (isScaffold && statusFilter !== 'all') {
+        const effectiveScaffoldStatus = scfExtra?.scaffoldStatus || normalizeScaffoldStatus(e.status);
+        if (effectiveScaffoldStatus !== statusFilter) return false;
       } else if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
@@ -3648,6 +4028,11 @@ export function PortalModuleView({
           : false) ||
         (faExtra
           ? `${faExtra.injuredName} ${faExtra.workerCode} ${faExtra.jobTitle} ${faExtra.companyName} ${faExtra.injuryTime} ${faExtra.injuryType} ${faExtra.injuredBodyPart} ${faExtra.actionTaken} ${faExtra.firstAiderName} ${faExtra.dispensedMedication} ${faExtra.incidentDescription}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (scfExtra
+          ? `${scfExtra.scaffoldCode} ${scfExtra.companyName} ${scfExtra.location} ${scfExtra.building} ${scfExtra.floor} ${scfExtra.erectionDate} ${scfExtra.dismantlingDate}`
               .toLowerCase()
               .includes(q)
           : false)
@@ -4480,6 +4865,97 @@ export function PortalModuleView({
     return findDuplicatePowerToolEntry(powerToolData.toolCode, editing?.id);
   }, [isPowerTool, modalOpen, powerToolData.toolCode, editing?.id, moduleEntries, powerToolLocalVersion]);
 
+  const scaffoldStats = useMemo(() => {
+    if (!isScaffold) {
+      return { accepted: 0, rejected: 0, maintenance: 0, dismantled: 0, activeStanding: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let maintenance = 0;
+    let dismantled = 0;
+    let activeStanding = 0;
+    for (const e of moduleEntries) {
+      const sd = extractScaffoldData(e);
+      const st = sd.scaffoldStatus || normalizeScaffoldStatus(e.status);
+      if (st === 'Fail') rejected += 1;
+      else if (st === 'InProgress') maintenance += 1;
+      else accepted += 1;
+      if (sd.dismantlingDate) dismantled += 1;
+      else activeStanding += 1;
+    }
+    return { accepted, rejected, maintenance, dismantled, activeStanding };
+  }, [isScaffold, moduleEntries, scaffoldLocalVersion]);
+
+  const findDuplicateScaffoldEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeScaffoldCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const sd = extractScaffoldData(item);
+      const itemKeys = [
+        normalizeScaffoldCodeKey(sd.scaffoldCode),
+        normalizeScaffoldCodeKey(item.reference),
+        normalizeScaffoldCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Inspect 30-min localStorage/sessionStorage snapshot caches (0 extra Firestore reads)
+    const checkCachedList = (cachedPortal: unknown) => {
+      if (!Array.isArray(cachedPortal)) return null;
+      for (const ce of cachedPortal as PortalEntry[]) {
+        if (!ce || ce.module !== 'scaffolds') continue;
+        if (excludeId && ce.id === excludeId) continue;
+        const sd = extractScaffoldData(ce);
+        const ceKeys = [
+          normalizeScaffoldCodeKey(sd.scaffoldCode),
+          normalizeScaffoldCodeKey(ce.reference),
+          normalizeScaffoldCodeKey(ce.itemCode),
+        ].filter(Boolean);
+        if (ceKeys.includes(key)) {
+          return ce;
+        }
+      }
+      return null;
+    };
+
+    try {
+      const rawV3 = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawV3) {
+        const parsed = JSON.parse(rawV3) as { data?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.data?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoLocal = window.localStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoLocal) {
+        const parsed = JSON.parse(rawRoLocal) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoSession = window.sessionStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoSession) {
+        const parsed = JSON.parse(rawRoSession) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateScaffoldMatch = useMemo(() => {
+    if (!isScaffold || !modalOpen) return null;
+    return findDuplicateScaffoldEntry(scaffoldData.scaffoldCode, editing?.id);
+  }, [isScaffold, modalOpen, scaffoldData.scaffoldCode, editing?.id, moduleEntries, scaffoldLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -4698,6 +5174,31 @@ export function PortalModuleView({
     });
     setIsDraggingPowerTool(false);
     setIsDraggingPowerChk(false);
+    setIsDraggingFirstAidImg(false);
+    setIsDraggingScaffoldImg(false);
+    setIsDraggingScaffoldChk(false);
+    // Generate non-colliding unique default code for scaffolds
+    let nextScaffoldCode = `#SCF-${String(1041 + moduleEntries.length).padStart(4, '0')}`;
+    if (isScaffold) {
+      let seq = 1041 + moduleEntries.length;
+      while (findDuplicateScaffoldEntry(`#SCF-${String(seq).padStart(4, '0')}`)) {
+        seq += 1;
+      }
+      nextScaffoldCode = `#SCF-${String(seq).padStart(4, '0')}`;
+    }
+    setScaffoldData({
+      scaffoldCode: nextScaffoldCode,
+      companyName: '',
+      location: '',
+      building: '',
+      floor: '',
+      erectionDate: getTodayIso(),
+      dismantlingDate: '',
+      scaffoldStatus: 'Pass',
+      scaffoldImages: [],
+      checklistImages: [],
+      timeline: [],
+    });
     setFirstAidData({
       injuredName: '',
       workerCode: '',
@@ -4713,6 +5214,7 @@ export function PortalModuleView({
       dispensedQty: 1,
       dispensedUnit: '',
       incidentDescription: '',
+      injuryImages: [],
     });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
@@ -4755,9 +5257,11 @@ export function PortalModuleView({
                   ? nextHeavyCode
                   : isPowerTool
                     ? nextPowerToolCode
-                    : isFirstAid
-                      ? ''
-                      : refCode,
+                    : isScaffold
+                      ? nextScaffoldCode
+                      : isFirstAid
+                        ? ''
+                        : refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -4771,7 +5275,8 @@ export function PortalModuleView({
         isLiftingAcc ||
         isLiftingEquip ||
         isHeavyEquip ||
-        isPowerTool
+        isPowerTool ||
+        isScaffold
           ? 'Pass'
           : isFirstAid
             ? 'Closed'
@@ -4792,7 +5297,8 @@ export function PortalModuleView({
         !isLiftingAcc &&
         !isLiftingEquip &&
         !isHeavyEquip &&
-        !isPowerTool
+        !isPowerTool &&
+        !isScaffold
           ? 'Green'
           : '',
       itemCode:
@@ -4804,7 +5310,8 @@ export function PortalModuleView({
         !isLiftingAcc &&
         !isLiftingEquip &&
         !isHeavyEquip &&
-        !isPowerTool
+        !isPowerTool &&
+        !isScaffold
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -4824,25 +5331,23 @@ export function PortalModuleView({
       subType:
         moduleId === 'vehicles'
           ? VEHICLE_TYPE_OPTIONS[0]
-          : moduleId === 'scaffolds'
-            ? SCAFFOLD_TYPES[0]
-            : moduleId === 'employee_violation'
-              ? EMP_VIOLATION_ACTIONS[0]
-              : moduleId === 'first_aid'
-                ? FIRST_AID_CLINIC_ACTIONS[0]
-                : isFireExtinguisher
-                  ? FIRE_EXTINGUISHER_TYPES[0]
-                  : isElectricPanel
-                    ? ELECTRIC_PANEL_TYPES[0]
-                    : isLiftingAcc
-                      ? LIFTING_ACCESSORY_TYPES[0]
-                      : isLiftingEquip
-                        ? LIFTING_EQUIP_TYPES[0]
-                        : isHeavyEquip
-                          ? HEAVY_EQUIP_TYPES[0]
-                          : isPowerTool
-                            ? POWER_TOOL_TYPES[0]
-                            : '',
+          : moduleId === 'employee_violation'
+            ? EMP_VIOLATION_ACTIONS[0]
+            : moduleId === 'first_aid'
+              ? FIRST_AID_CLINIC_ACTIONS[0]
+              : isFireExtinguisher
+                ? FIRE_EXTINGUISHER_TYPES[0]
+                : isElectricPanel
+                  ? ELECTRIC_PANEL_TYPES[0]
+                  : isLiftingAcc
+                    ? LIFTING_ACCESSORY_TYPES[0]
+                    : isLiftingEquip
+                      ? LIFTING_EQUIP_TYPES[0]
+                      : isHeavyEquip
+                        ? HEAVY_EQUIP_TYPES[0]
+                        : isPowerTool
+                          ? POWER_TOOL_TYPES[0]
+                          : '',
       extraJson: '',
     });
     setError(null);
@@ -4885,6 +5390,9 @@ export function PortalModuleView({
     setIsDraggingHeavyChk(false);
     setIsDraggingPowerTool(false);
     setIsDraggingPowerChk(false);
+    setIsDraggingFirstAidImg(false);
+    setIsDraggingScaffoldImg(false);
+    setIsDraggingScaffoldChk(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -4921,6 +5429,10 @@ export function PortalModuleView({
     if (extractedPT) {
       setPowerToolData(extractedPT);
     }
+    const extractedSCF = isScaffold ? extractScaffoldData(entry) : null;
+    if (extractedSCF) {
+      setScaffoldData(extractedSCF);
+    }
     const extractedFA = isFirstAid ? extractFirstAidData(entry) : null;
     if (extractedFA) {
       const indLookup = lookupFirstAidWorkerAndInduction(extractedFA.injuredName, extractedFA.workerCode);
@@ -4935,6 +5447,7 @@ export function PortalModuleView({
       module: moduleId,
       title: entry.title,
       reference:
+        extractedSCF?.scaffoldCode ||
         extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
@@ -4944,27 +5457,31 @@ export function PortalModuleView({
         entry.reference ||
         entry.itemCode ||
         '',
-      location: extractedF
-        ? extractedF.location
-        : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isFirstAid
-          ? ''
-          : entry.location || '',
-      contractor: extractedPT
-        ? extractedPT.companyName
-        : extractedHE
-          ? extractedHE.companyName
-          : extractedLE
-            ? extractedLE.companyName
-            : extractedH
-              ? extractedH.company
-              : extractedF
-                ? extractedF.company
-                : extractedFA
-                  ? extractedFA.companyName
-                  : isLiftingAcc
-                    ? ''
-                    : entry.contractor || '',
-      owner: isSafetyHarness
+      location: extractedSCF
+        ? extractedSCF.location
+        : extractedF
+          ? extractedF.location
+          : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isFirstAid
+            ? ''
+            : entry.location || '',
+      contractor: extractedSCF
+        ? extractedSCF.companyName
+        : extractedPT
+          ? extractedPT.companyName
+          : extractedHE
+            ? extractedHE.companyName
+            : extractedLE
+              ? extractedLE.companyName
+              : extractedH
+                ? extractedH.company
+                : extractedF
+                  ? extractedF.company
+                  : extractedFA
+                    ? extractedFA.companyName
+                    : isLiftingAcc
+                      ? ''
+                      : entry.contractor || '',
+      owner: isSafetyHarness || isScaffold
         ? ''
         : extractedPT?.inspectorName ||
           extractedHE?.inspectorName ||
@@ -4974,31 +5491,34 @@ export function PortalModuleView({
           entry.owner ||
           '',
       workerCode:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
           ? ''
           : extractedFA?.workerCode || entry.workerCode || '',
       workerName:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
+        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
           ? ''
           : extractedFA?.injuredName || entry.workerName || '',
-      status: isFireExtinguisher
-        ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
-        : isLiftingEquip
-          ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
-          : isHeavyEquip
-            ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
-            : isPowerTool
-              ? extractedPT?.toolStatus || normalizePowerToolStatus(entry.status)
-              : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-                ? entry.status === 'Fail'
-                  ? 'Fail'
-                  : 'Pass'
-                : isFirstAid
-                  ? 'Closed'
-                  : entry.status,
+      status: isScaffold
+        ? extractedSCF?.scaffoldStatus || normalizeScaffoldStatus(entry.status)
+        : isFireExtinguisher
+          ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
+          : isLiftingEquip
+            ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
+            : isHeavyEquip
+              ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
+              : isPowerTool
+                ? extractedPT?.toolStatus || normalizePowerToolStatus(entry.status)
+                : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+                  ? entry.status === 'Fail'
+                    ? 'Fail'
+                    : 'Pass'
+                  : isFirstAid
+                    ? 'Closed'
+                    : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
+        extractedSCF?.erectionDate ||
         extractedHE?.calibrationDate ||
         extractedLE?.calibrationDate ||
         extractedL?.calibrationDate ||
@@ -5006,14 +5526,14 @@ export function PortalModuleView({
         (extractedFA?.injuryTime ? extractedFA.injuryTime.slice(0, 10) : '') ||
         entry.date,
       notes:
-        isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool
+        isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
           ? ''
           : extractedFA
             ? extractedFA.incidentDescription
             : entry.notes || '',
       dueDate:
         extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
-      closeDate: entry.closeDate || '',
+      closeDate: extractedSCF ? extractedSCF.dismantlingDate : entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
       colorCode:
         isStoreInspection ||
@@ -5024,10 +5544,12 @@ export function PortalModuleView({
         isLiftingEquip ||
         isHeavyEquip ||
         isPowerTool ||
+        isScaffold ||
         isFirstAid
           ? ''
           : entry.colorCode || '',
       itemCode:
+        extractedSCF?.scaffoldCode ||
         extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
         extractedLE?.equipmentCode ||
@@ -5036,7 +5558,7 @@ export function PortalModuleView({
         entry.itemCode ||
         '',
       serial:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingEquip
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingEquip || isScaffold
           ? ''
           : extractedPT?.serialNumber ||
             extractedHE?.serialNumber ||
@@ -5044,7 +5566,7 @@ export function PortalModuleView({
             entry.serial ||
             '',
       calExpiry:
-        isElectricPanel || isSafetyHarness || isPowerTool
+        isElectricPanel || isSafetyHarness || isPowerTool || isScaffold
           ? ''
           : extractedHE?.calibrationExpiryDate ||
             extractedLE?.calibrationExpiryDate ||
@@ -5053,7 +5575,7 @@ export function PortalModuleView({
             entry.calExpiry ||
             '',
       operator:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isPowerTool
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isPowerTool || isScaffold
           ? ''
           : extractedHE?.operatorLicenseNumber ||
             extractedLE?.operatorLicenseNumber ||
@@ -5122,6 +5644,7 @@ export function PortalModuleView({
         !isLiftingEquip &&
         !isHeavyEquip &&
         !isPowerTool &&
+        !isScaffold &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -5165,16 +5688,51 @@ export function PortalModuleView({
                 ? `معدة ثقيلة (${heavyEquipData.equipmentType}) — ${heavyEquipData.equipmentCode.trim() || 'HE'}`
                 : isPowerTool
                   ? `أداة كهربائية (${powerToolData.toolType.trim() || 'أداة'}) — ${powerToolData.toolCode.trim() || 'PT'}`
-                  : isFirstAid
-                    ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
-                    : form.title.trim() ||
-                      (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                        ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                        : '');
+                  : isScaffold
+                    ? `سقالة (${scaffoldData.scaffoldCode.trim() || 'SCF'})${scaffoldData.location.trim() ? ` — ${scaffoldData.location.trim()}` : ''}`
+                    : isFirstAid
+                      ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
+                      : form.title.trim() ||
+                        (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                          ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                          : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isScaffold) {
+      const cleanScfCode = scaffoldData.scaffoldCode.trim();
+      if (!cleanScfCode) {
+        setError('يرجى إدخال كود السقالة.');
+        return;
+      }
+      const dupScf = findDuplicateScaffoldEntry(cleanScfCode, editing?.id);
+      if (dupScf) {
+        setError('هذا الكود مسجّل بالفعل لسقالة أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!scaffoldData.companyName.trim()) {
+        setError('يرجى إدخال اسم الشركة / المقاول.');
+        return;
+      }
+      if (!scaffoldData.location.trim()) {
+        setError('يرجى إدخال المكان / المنطقة.');
+        return;
+      }
+      if (!scaffoldData.building.trim()) {
+        setError('يرجى إدخال المبنى.');
+        return;
+      }
+      if (!scaffoldData.floor.trim()) {
+        setError('يرجى إدخال الدور.');
+        return;
+      }
+      if (!scaffoldData.erectionDate.trim()) {
+        setError('يرجى تحديد تاريخ الإنشاء.');
+        return;
+      }
     }
 
     if (isFirstAid) {
@@ -5529,7 +6087,8 @@ export function PortalModuleView({
               isSafetyHarness ||
               isLiftingAcc ||
               isHeavyEquip ||
-              isPowerTool
+              isPowerTool ||
+              isScaffold
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
@@ -5552,26 +6111,29 @@ export function PortalModuleView({
       !isLiftingEquip &&
       !isHeavyEquip &&
       !isPowerTool &&
+      !isScaffold &&
       !isFirstAid &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
-    const finalStatus: PortalEntryStatus = isFireExtinguisher
-      ? normalizeFireStatus(form.status)
-      : isLiftingEquip
-        ? normalizeLiftingEquipStatus(form.status)
-        : isHeavyEquip
-          ? normalizeHeavyEquipStatus(form.status)
-          : isPowerTool
-            ? normalizePowerToolStatus(form.status)
-            : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-              ? form.status === 'Fail'
-                ? 'Fail'
-                : 'Pass'
-              : isFirstAid
-                ? 'Closed'
-                : form.status;
+    const finalStatus: PortalEntryStatus = isScaffold
+      ? normalizeScaffoldStatus(scaffoldData.scaffoldStatus || form.status)
+      : isFireExtinguisher
+        ? normalizeFireStatus(form.status)
+        : isLiftingEquip
+          ? normalizeLiftingEquipStatus(form.status)
+          : isHeavyEquip
+            ? normalizeHeavyEquipStatus(form.status)
+            : isPowerTool
+              ? normalizePowerToolStatus(form.status)
+              : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+                ? form.status === 'Fail'
+                  ? 'Fail'
+                  : 'Pass'
+                : isFirstAid
+                  ? 'Closed'
+                  : form.status;
 
     const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
     const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
@@ -6048,9 +6610,89 @@ export function PortalModuleView({
         : 0,
       dispensedUnit: firstAidData.dispensedUnit.trim(),
       incidentDescription: firstAidData.incidentDescription.trim(),
+      injuryImages: firstAidData.injuryImages.slice(0, 4),
     };
     const firstAidExtraJsonStr = isFirstAid
       ? buildSafeFirstAidExtraJson(firstAidPayloadData)
+      : '';
+
+    const scaffoldStatusNormalized: ScaffoldStatus = normalizeScaffoldStatus(
+      scaffoldData.scaffoldStatus || finalStatus,
+    );
+    let normalizedScaffoldTimeline: ScaffoldTimelineEvent[] = [];
+    if (isScaffold) {
+      const erectDt = scaffoldData.erectionDate.trim() || getTodayIso();
+      const dismDt = scaffoldData.dismantlingDate.trim();
+      if (scaffoldData.timeline.length > 0) {
+        normalizedScaffoldTimeline = [...scaffoldData.timeline];
+        const lastEv = normalizedScaffoldTimeline[normalizedScaffoldTimeline.length - 1];
+        if (!lastEv || lastEv.status !== scaffoldStatusNormalized) {
+          normalizedScaffoldTimeline.push({
+            id: `scf-status-${Date.now()}`,
+            date: getTodayIso(),
+            type: scaffoldStatusNormalized === 'InProgress' ? 'maintenance' : 'inspection',
+            title: `تحديث حالة السقالة: ${getScaffoldStatusLabel(scaffoldStatusNormalized)}`,
+            status: scaffoldStatusNormalized,
+            notes: `تم تحديث حالة السقالة إلى: ${getScaffoldStatusLabel(scaffoldStatusNormalized)}`,
+          });
+        }
+        if (dismDt && !normalizedScaffoldTimeline.some((ev) => ev.type === 'dismantling')) {
+          normalizedScaffoldTimeline.push({
+            id: `scf-dism-${Date.now() + 1}`,
+            date: dismDt,
+            type: 'dismantling',
+            title: 'تاريخ فك السقالة من الموقع',
+            status: scaffoldStatusNormalized,
+            notes: 'تم تسجيل تاريخ فك السقالة',
+          });
+        }
+      } else {
+        normalizedScaffoldTimeline = [
+          {
+            id: `scf-erect-${Date.now()}`,
+            date: erectDt,
+            type: 'erection',
+            title: 'إنشاء وتركيب السقالة بالموقع',
+            status: scaffoldStatusNormalized,
+            notes: `${scaffoldData.location.trim()} · ${scaffoldData.building.trim()} · ${scaffoldData.floor.trim()}`,
+          },
+          {
+            id: `scf-check-${Date.now() + 1}`,
+            date: getTodayIso(),
+            type: scaffoldStatusNormalized === 'InProgress' ? 'maintenance' : 'inspection',
+            title: `الفحص الدوري: ${getScaffoldStatusLabel(scaffoldStatusNormalized)}`,
+            status: scaffoldStatusNormalized,
+            notes: `الشركة: ${scaffoldData.companyName.trim()}`,
+          },
+        ];
+        if (dismDt) {
+          normalizedScaffoldTimeline.push({
+            id: `scf-dism-${Date.now() + 2}`,
+            date: dismDt,
+            type: 'dismantling',
+            title: 'تاريخ فك السقالة من الموقع',
+            status: scaffoldStatusNormalized,
+            notes: 'تم تسجيل تاريخ فك السقالة',
+          });
+        }
+      }
+    }
+
+    const scaffoldPayloadData: ScaffoldExtraData = {
+      scaffoldCode: scaffoldData.scaffoldCode.trim(),
+      companyName: scaffoldData.companyName.trim(),
+      location: scaffoldData.location.trim(),
+      building: scaffoldData.building.trim(),
+      floor: scaffoldData.floor.trim(),
+      erectionDate: scaffoldData.erectionDate.trim() || getTodayIso(),
+      dismantlingDate: scaffoldData.dismantlingDate.trim(),
+      scaffoldStatus: scaffoldStatusNormalized,
+      scaffoldImages: scaffoldData.scaffoldImages.slice(0, 6),
+      checklistImages: scaffoldData.checklistImages.slice(0, 6),
+      timeline: normalizedScaffoldTimeline,
+    };
+    const scaffoldExtraJsonStr = isScaffold
+      ? buildSafeScaffoldExtraJson(scaffoldPayloadData)
       : '';
 
     const vehicleEarliestExpiry = isVehicles
@@ -6121,6 +6763,13 @@ export function PortalModuleView({
         );
         setPowerToolLocalVersion((v) => v + 1);
       }
+      if (isScaffold) {
+        writeLocalScaffoldMedia(
+          [editing?.id || '', scaffoldPayloadData.scaffoldCode],
+          scaffoldPayloadData,
+        );
+        setScaffoldLocalVersion((v) => v + 1);
+      }
       if (isFirstAid) {
         writeLocalFirstAidData(
           [editing?.id || '', firstAidPayloadData.workerCode],
@@ -6131,72 +6780,83 @@ export function PortalModuleView({
         {
           ...form,
           title: resolvedTitle,
-          reference: isSafetyHarness
-            ? harnessPayloadData.harnessCode
-            : isLiftingAcc
-              ? liftingAccPayloadData.toolCode
-              : isLiftingEquip
-                ? liftingEquipPayloadData.equipmentCode
-                : isHeavyEquip
-                  ? heavyEquipPayloadData.equipmentCode
-                  : isPowerTool
-                    ? powerToolPayloadData.toolCode
-                    : isFirstAid
-                      ? firstAidPayloadData.workerCode
-                      : form.reference,
-          itemCode: isSafetyHarness
-            ? harnessPayloadData.harnessCode
-            : isLiftingAcc
-              ? liftingAccPayloadData.toolCode
-              : isLiftingEquip
-                ? liftingEquipPayloadData.equipmentCode
-                : isHeavyEquip
-                  ? heavyEquipPayloadData.equipmentCode
-                  : isPowerTool
-                    ? powerToolPayloadData.toolCode
-                    : isFirstAid
-                      ? firstAidPayloadData.workerCode
-                      : form.itemCode,
-          date: isSafetyHarness
-            ? harnessPayloadData.inspectionDate
-            : isLiftingAcc
-              ? liftingAccPayloadData.calibrationDate || getTodayIso()
-              : isLiftingEquip
-                ? liftingEquipPayloadData.calibrationDate || getTodayIso()
-                : isHeavyEquip
-                  ? heavyEquipPayloadData.calibrationDate || getTodayIso()
-                  : isPowerTool
-                    ? getTodayIso()
-                    : isFirstAid
-                      ? firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso()
-                      : form.date,
-          location: isFireExtinguisher
-            ? fireData.location.trim()
-            : isElectricPanel ||
-                isSafetyHarness ||
-                isLiftingAcc ||
-                isLiftingEquip ||
-                isHeavyEquip ||
-                isPowerTool ||
-                isFirstAid
-              ? ''
-              : form.location,
-          contractor: isSafetyHarness
-            ? harnessPayloadData.company
+          reference: isScaffold
+            ? scaffoldPayloadData.scaffoldCode
+            : isSafetyHarness
+              ? harnessPayloadData.harnessCode
+              : isLiftingAcc
+                ? liftingAccPayloadData.toolCode
+                : isLiftingEquip
+                  ? liftingEquipPayloadData.equipmentCode
+                  : isHeavyEquip
+                    ? heavyEquipPayloadData.equipmentCode
+                    : isPowerTool
+                      ? powerToolPayloadData.toolCode
+                      : isFirstAid
+                        ? firstAidPayloadData.workerCode
+                        : form.reference,
+          itemCode: isScaffold
+            ? scaffoldPayloadData.scaffoldCode
+            : isSafetyHarness
+              ? harnessPayloadData.harnessCode
+              : isLiftingAcc
+                ? liftingAccPayloadData.toolCode
+                : isLiftingEquip
+                  ? liftingEquipPayloadData.equipmentCode
+                  : isHeavyEquip
+                    ? heavyEquipPayloadData.equipmentCode
+                    : isPowerTool
+                      ? powerToolPayloadData.toolCode
+                      : isFirstAid
+                        ? firstAidPayloadData.workerCode
+                        : form.itemCode,
+          date: isScaffold
+            ? scaffoldPayloadData.erectionDate || getTodayIso()
+            : isSafetyHarness
+              ? harnessPayloadData.inspectionDate
+              : isLiftingAcc
+                ? liftingAccPayloadData.calibrationDate || getTodayIso()
+                : isLiftingEquip
+                  ? liftingEquipPayloadData.calibrationDate || getTodayIso()
+                  : isHeavyEquip
+                    ? heavyEquipPayloadData.calibrationDate || getTodayIso()
+                    : isPowerTool
+                      ? getTodayIso()
+                      : isFirstAid
+                        ? firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso()
+                        : form.date,
+          closeDate: isScaffold ? scaffoldPayloadData.dismantlingDate : form.closeDate,
+          location: isScaffold
+            ? scaffoldPayloadData.location
             : isFireExtinguisher
-              ? fireData.company.trim()
-              : isLiftingEquip
-                ? liftingEquipPayloadData.companyName
-                : isHeavyEquip
-                  ? heavyEquipPayloadData.companyName
-                  : isPowerTool
-                    ? powerToolPayloadData.companyName
-                    : isFirstAid
-                      ? firstAidPayloadData.companyName
-                      : isElectricPanel || isLiftingAcc
-                        ? ''
-                        : form.contractor,
-          owner: isSafetyHarness
+              ? fireData.location.trim()
+              : isElectricPanel ||
+                  isSafetyHarness ||
+                  isLiftingAcc ||
+                  isLiftingEquip ||
+                  isHeavyEquip ||
+                  isPowerTool ||
+                  isFirstAid
+                ? ''
+                : form.location,
+          contractor: isScaffold
+            ? scaffoldPayloadData.companyName
+            : isSafetyHarness
+              ? harnessPayloadData.company
+              : isFireExtinguisher
+                ? fireData.company.trim()
+                : isLiftingEquip
+                  ? liftingEquipPayloadData.companyName
+                  : isHeavyEquip
+                    ? heavyEquipPayloadData.companyName
+                    : isPowerTool
+                      ? powerToolPayloadData.companyName
+                      : isFirstAid
+                        ? firstAidPayloadData.companyName
+                        : isElectricPanel || isLiftingAcc
+                          ? ''
+                          : form.contractor,
+          owner: isSafetyHarness || isScaffold
             ? ''
             : isLiftingAcc
               ? liftingAccPayloadData.inspectorName
@@ -6219,6 +6879,7 @@ export function PortalModuleView({
             isLiftingEquip ||
             isHeavyEquip ||
             isPowerTool ||
+            isScaffold ||
             isFirstAid
               ? 'Medium'
               : form.severity,
@@ -6228,6 +6889,7 @@ export function PortalModuleView({
             isElectricPanel ||
             isSafetyHarness ||
             isLiftingEquip ||
+            isScaffold ||
             isFirstAid
               ? ''
               : isLiftingAcc
@@ -6244,7 +6906,8 @@ export function PortalModuleView({
             isLiftingAcc ||
             isLiftingEquip ||
             isHeavyEquip ||
-            isPowerTool
+            isPowerTool ||
+            isScaffold
               ? ''
               : isFirstAid
                 ? firstAidPayloadData.workerCode
@@ -6256,7 +6919,8 @@ export function PortalModuleView({
             isLiftingAcc ||
             isLiftingEquip ||
             isHeavyEquip ||
-            isPowerTool
+            isPowerTool ||
+            isScaffold
               ? ''
               : isFirstAid
                 ? firstAidPayloadData.injuredName
@@ -6266,7 +6930,8 @@ export function PortalModuleView({
             isLiftingAcc ||
             isLiftingEquip ||
             isHeavyEquip ||
-            isPowerTool
+            isPowerTool ||
+            isScaffold
               ? ''
               : isFirstAid
                 ? firstAidPayloadData.incidentDescription
@@ -6284,6 +6949,7 @@ export function PortalModuleView({
                       isSafetyHarness ||
                       isLiftingAcc ||
                       isPowerTool ||
+                      isScaffold ||
                       isFirstAid
                     ? ''
                     : form.operator,
@@ -6300,7 +6966,7 @@ export function PortalModuleView({
               ? fireData.extinguisherType
               : isElectricPanel
                 ? electricData.panelType
-                : isSafetyHarness
+                : isSafetyHarness || isScaffold
                   ? ''
                   : isLiftingAcc
                     ? liftingAccPayloadData.accessoryType
@@ -6323,9 +6989,11 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.calibrationCertNumber
                   : isFirstAid
                     ? firstAidPayloadData.jobTitle
-                    : form.classification,
+                    : isScaffold
+                      ? ''
+                      : form.classification,
           calExpiry:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool || isFirstAid
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool || isScaffold || isFirstAid
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.calibrationExpiryDate
@@ -6346,6 +7014,7 @@ export function PortalModuleView({
             isLiftingEquip ||
             isHeavyEquip ||
             isPowerTool ||
+            isScaffold ||
             isFirstAid
               ? ''
               : lockedColor,
@@ -6367,11 +7036,13 @@ export function PortalModuleView({
                           ? heavyEquipExtraJsonStr
                           : isPowerTool
                             ? powerToolExtraJsonStr
-                            : isFirstAid
-                              ? firstAidExtraJsonStr
-                              : Object.keys(extraObj).length > 0
-                                ? JSON.stringify(extraObj)
-                                : form.extraJson || '',
+                            : isScaffold
+                              ? scaffoldExtraJsonStr
+                              : isFirstAid
+                                ? firstAidExtraJsonStr
+                                : Object.keys(extraObj).length > 0
+                                  ? JSON.stringify(extraObj)
+                                  : form.extraJson || '',
         },
         editing?.id,
       );
@@ -6429,6 +7100,13 @@ export function PortalModuleView({
           powerToolPayloadData,
         );
         setPowerToolLocalVersion((v) => v + 1);
+      }
+      if (isScaffold && savedId) {
+        writeLocalScaffoldMedia(
+          [savedId, scaffoldPayloadData.scaffoldCode],
+          scaffoldPayloadData,
+        );
+        setScaffoldLocalVersion((v) => v + 1);
       }
       if (isFirstAid && savedId) {
         writeLocalFirstAidData([savedId, firstAidPayloadData.workerCode], firstAidPayloadData);
@@ -6719,6 +7397,279 @@ export function PortalModuleView({
         powerToolChkInputRef.current.value = '';
       }
     }
+  };
+
+  const handleFirstAidInjuryFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 4 - firstAidData.injuryImages.length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (4 صور) لصور الإصابة.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setFirstAidData((prev) => ({
+        ...prev,
+        injuryImages: [...prev.injuryImages, ...compressed].slice(0, 4),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة صور الإصابة المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (firstAidImgInputRef.current) {
+        firstAidImgInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openFirstAidLightbox = (
+    entry: PortalEntry,
+    faData: FirstAidExtraData,
+    targetSrc: string,
+  ) => {
+    if (faData.injuryImages.length === 0) return;
+    const idx = Math.max(0, faData.injuryImages.indexOf(targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: faData.injuryImages,
+      labels: faData.injuryImages.map(
+        (_, i) => `صورة الإصابة (${i + 1} / ${faData.injuryImages.length})`,
+      ),
+      index: idx,
+      title: `إسعاف أولي: ${faData.injuredName || 'مصاب'} — ${faData.injuryType || 'إصابة'}`,
+      refCode: faData.workerCode || entry.reference || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleScaffoldFiles = async (
+    target: 'scaffoldImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const existing = scaffoldData[target];
+    const remainingSlots = Math.max(0, 6 - existing.length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا الحقل.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setScaffoldData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'scaffoldImages' && scaffoldImgInputRef.current) {
+        scaffoldImgInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && scaffoldChkInputRef.current) {
+        scaffoldChkInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openScaffoldLightbox = (
+    entry: PortalEntry,
+    sData: ScaffoldExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    sData.scaffoldImages.forEach((src, i) => {
+      items.push({ src, label: `صورة السقالة (${i + 1} / ${sData.scaffoldImages.length})` });
+    });
+    sData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${sData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `سقالة ${sData.scaffoldCode} — ${sData.location || sData.building || ''}`,
+      refCode: sData.scaffoldCode || entry.reference || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleOpenScaffoldProfile = (entry: PortalEntry) => {
+    const sd = extractScaffoldData(entry);
+    const currentStatus = sd.scaffoldStatus || normalizeScaffoldStatus(entry.status);
+    setScfTimelineMsg(null);
+    setNewScfTimelineType(currentStatus === 'InProgress' ? 'maintenance' : 'inspection');
+    setNewScfTimelineDate(getTodayIso());
+    setNewScfTimelineStatus(currentStatus);
+    setNewScfTimelineTitle('');
+    setNewScfTimelineBy('');
+    setNewScfTimelineNotes('');
+    setViewingScaffoldEntry(entry);
+  };
+
+  const handleAddScaffoldTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractScaffoldData(targetEntry);
+    const evDate = newScfTimelineDate || getTodayIso();
+    const resolvedTitle =
+      newScfTimelineTitle.trim() ||
+      `${SCAFFOLD_TIMELINE_LABELS[newScfTimelineType]} — ${currentData.scaffoldCode}`;
+
+    const newEv: ScaffoldTimelineEvent = {
+      id: `scf-ev-${Date.now()}`,
+      date: evDate,
+      type: newScfTimelineType,
+      title: resolvedTitle,
+      status: newScfTimelineStatus,
+      performedBy: newScfTimelineBy.trim() || undefined,
+      notes: newScfTimelineNotes.trim() || undefined,
+    };
+
+    const nextDismantlingDate =
+      newScfTimelineType === 'dismantling' ? evDate : currentData.dismantlingDate;
+
+    const updatedData: ScaffoldExtraData = {
+      ...currentData,
+      dismantlingDate: nextDismantlingDate,
+      scaffoldStatus: newScfTimelineStatus,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingScfTimeline(true);
+    setScfTimelineMsg(null);
+
+    const keys = [targetEntry.id, currentData.scaffoldCode, targetEntry.reference || ''];
+    writeLocalScaffoldMedia(keys, updatedData);
+    setScaffoldLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafeScaffoldExtraJson(updatedData);
+    setViewingScaffoldEntry({
+      ...targetEntry,
+      contractor: currentData.companyName,
+      location: currentData.location,
+      closeDate: nextDismantlingDate,
+      status: newScfTimelineStatus,
+      extraJson: nextExtraJson,
+    });
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'scaffolds',
+            title: targetEntry.title,
+            reference: currentData.scaffoldCode,
+            itemCode: currentData.scaffoldCode,
+            location: currentData.location,
+            contractor: currentData.companyName,
+            owner: '',
+            workerCode: '',
+            workerName: '',
+            status: newScfTimelineStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: currentData.erectionDate || targetEntry.date || getTodayIso(),
+            notes: '',
+            dueDate: '',
+            closeDate: nextDismantlingDate,
+            closedByCompany: '',
+            colorCode: '',
+            serial: '',
+            calExpiry: '',
+            operator: '',
+            subType: '',
+            classification: '',
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setScfTimelineMsg('تمت إضافة الحدث إلى الخط الزمني للسقالة بنجاح.');
+    } catch {
+      setScfTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewScfTimelineTitle('');
+      setNewScfTimelineNotes('');
+      setSavingScfTimeline(false);
+    }
+  };
+
+  const handleDownloadScaffoldQrPng = (entry: PortalEntry, sData: ScaffoldExtraData) => {
+    const svgEl = scaffoldQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(sData.scaffoldCode || entry.reference || '#SCF', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(
+        `${sData.location || '—'}${sData.building ? ` · ${sData.building}` : ''}${sData.companyName ? ` · ${sData.companyName}` : ''}`,
+        240,
+        510,
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO SCAFFOLDING QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (sData.scaffoldCode || entry.reference || 'scaffold').replace(
+        /[^a-zA-Z0-9-_]/g,
+        '_',
+      );
+      a.download = `qr-scaffold-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
   };
 
   const openPowerToolLightbox = (
@@ -8080,7 +9031,9 @@ export function PortalModuleView({
   const handleExportCsv = () => {
     const header = isFirstAid
       ? 'WorkerCode,InjuredName,JobTitle,Company,InjuryTime,InjuryType,BodyPart,ActionTaken,FirstAider,DispensedMedication,DispensedQty,InductionStatus,IncidentDescription'
-      : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
+      : isScaffold
+        ? 'ScaffoldCode,Company,Location,Building,Floor,ErectionDate,DismantlingDate,Status'
+        : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
     const rows = filtered.map((e) => {
       if (isFirstAid) {
         const faCsv = extractFirstAidData(e);
@@ -8101,6 +9054,21 @@ export function PortalModuleView({
             ? 'تم حضور محاضرة التوعية'
             : 'تنبيه: المصاب غير مسجل في محاضرة التوعية والسلامة',
           faCsv.incidentDescription || '',
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
+      if (isScaffold) {
+        const scfCsv = extractScaffoldData(e);
+        return [
+          scfCsv.scaffoldCode,
+          scfCsv.companyName,
+          scfCsv.location,
+          scfCsv.building,
+          scfCsv.floor,
+          scfCsv.erectionDate,
+          scfCsv.dismantlingDate || 'ما زالت قائمة بالموقع',
+          getScaffoldStatusLabel(scfCsv.scaffoldStatus || normalizeScaffoldStatus(e.status)),
         ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
           .join(',');
@@ -8168,6 +9136,7 @@ export function PortalModuleView({
             {(isLiftingAcc || isPowerTool) && <Wrench className="w-6 h-6 text-[#f97316]" />}
             {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
             {isFirstAid && <Stethoscope className="w-6 h-6 text-[#f97316]" />}
+            {isScaffold && <Building2 className="w-6 h-6 text-[#f97316]" />}
             <span>{isFirstAid ? 'سجل الإسعافات الأولية والعيادة' : meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -8192,7 +9161,9 @@ export function PortalModuleView({
                               ? 'NEWKAIRO • فحص العدد والأدوات الكهربائية: كود فريد، السيريال، اسم الشركة، النوع، الفاحص، الحالة وسبب الصيانة، الصور، الخط الزمني وQR'
                               : isFirstAid
                                 ? 'NEWKAIRO • سجل الإسعافات الأولية والعيادة: ربط تلقائي بالتوعية والسلامة، تعبئة بيانات المصاب، وصرف العلاج مع الخصم التلقائي من رصيد العيادة'
-                                : meta.description}
+                                : isScaffold
+                                  ? 'NEWKAIRO • فحص السقالات: كود فريد غير مكرر، اسم الشركة، المكان والمبنى والدور، تاريخ الإنشاء والفك، الحالة (كارت أخضر / كارت أحمر / تحت الفك أو الصيانة)، الصور، الخط الزمني وQR'
+                                  : meta.description}
           </p>
         </div>
 
@@ -8248,7 +9219,9 @@ export function PortalModuleView({
                               ? 'تسجيل أداة كهربائية جديدة'
                               : isFirstAid
                                 ? 'تسجيل حالة إسعافات أولية جديدة'
-                                : 'إضافة سجل جديد'}
+                                : isScaffold
+                                  ? 'تسجيل فحص سقالة جديدة'
+                                  : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -8289,7 +9262,9 @@ export function PortalModuleView({
                                 ? 'إجمالي العدد والأدوات الكهربائية'
                                 : isFirstAid
                                   ? 'إجمالي حالات الإسعافات الأولية'
-                                  : 'إجمالي السجلات'}
+                                  : isScaffold
+                                    ? 'إجمالي السقالات'
+                                    : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -8579,6 +9554,33 @@ export function PortalModuleView({
               </div>
               <div className="text-[11px] text-emerald-300 mt-0.5">
                 تم حضور التوعية: {firstAidStats.registeredCount}
+              </div>
+            </div>
+          </>
+        ) : isScaffold ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول / كارت أخضر</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {scaffoldStats.accepted}
+              </div>
+              <div className="text-[11px] text-sky-300 mt-0.5">
+                قائمة بالموقع: {scaffoldStats.activeStanding}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">تحت الفك أو الصيانة</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {scaffoldStats.maintenance}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-0.5">
+                تم فكها: {scaffoldStats.dismantled}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض / كارت أحمر</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {scaffoldStats.rejected}
               </div>
             </div>
           </>
@@ -8878,7 +9880,9 @@ export function PortalModuleView({
                                   ? 'بحث بكود الأداة، الرقم المتسلسل، اسم الشركة، نوع المعدة، الفاحص، سبب الصيانة...'
                                   : isFirstAid
                                     ? 'بحث باسم المصاب، الكود، المهنة، الشركة، نوع الإصابة، الجزء المصاب، المسعف، العلاج...'
-                                    : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                                    : isScaffold
+                                      ? 'بحث بكود السقالة، اسم الشركة، المكان، المبنى، الدور، تاريخ الإنشاء أو الفك...'
+                                      : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -8899,13 +9903,17 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isFireExtinguisher || isLiftingEquip || isHeavyEquip || isPowerTool ? (
+              {isFireExtinguisher || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold ? (
                 <>
-                  <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
-                  <option value="InProgress" className="bg-slate-900 text-white">
-                    {isPowerTool ? 'تحت الصيانة' : 'صيانة'}
+                  <option value="Pass" className="bg-slate-900 text-white">
+                    {isScaffold ? 'مقبول / كارت أخضر' : 'مقبول'}
                   </option>
-                  <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
+                  <option value="InProgress" className="bg-slate-900 text-white">
+                    {isScaffold ? 'تحت الفك أو الصيانة' : isPowerTool ? 'تحت الصيانة' : 'صيانة'}
+                  </option>
+                  <option value="Fail" className="bg-slate-900 text-white">
+                    {isScaffold ? 'مرفوض / كارت أحمر' : 'مرفوض'}
+                  </option>
                 </>
               ) : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc ? (
                 <>
@@ -9865,6 +10873,7 @@ export function PortalModuleView({
                   <th className="py-3 px-4 whitespace-nowrap">الإجراء المتخذ</th>
                   <th className="py-3 px-4 whitespace-nowrap">اسم المسعف</th>
                   <th className="py-3 px-4 whitespace-nowrap">العلاج المنصرف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الإصابة</th>
                   <th className="py-3 px-4 whitespace-nowrap">حالة التوعية</th>
                   <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
                 </tr>
@@ -9954,6 +10963,40 @@ export function PortalModuleView({
                         )}
                       </td>
 
+                      <td className="py-3 px-4">
+                        {fa.injuryImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">لا توجد صور</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {fa.injuryImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`fa-tbl-img-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openFirstAidLightbox(item, fa, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة الإصابة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img
+                                  src={src}
+                                  alt={`صورة الإصابة ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                            {fa.injuryImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openFirstAidLightbox(item, fa, fa.injuryImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي صور الإصابة"
+                              >
+                                +{fa.injuryImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
                       <td className="py-3 px-4 min-w-[210px]">
                         {ind.attended ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-[11px] font-bold whitespace-nowrap">
@@ -9978,6 +11021,163 @@ export function PortalModuleView({
                           >
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isScaffold ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الشركة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المكان</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المبنى</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الدور</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الإنشاء</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الفك</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور السقالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const scf = extractScaffoldData(item);
+                  const sStatus = scf.scaffoldStatus || normalizeScaffoldStatus(item.status);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                        {scf.scaffoldCode}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-bold text-white">
+                        {scf.companyName || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-slate-100">
+                        {scf.location || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-slate-100">
+                        {scf.building || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-slate-200">
+                        {scf.floor || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {scf.erectionDate || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs" dir="ltr">
+                        {scf.dismantlingDate ? (
+                          <span className="text-sky-200 font-semibold">{scf.dismantlingDate}</span>
+                        ) : (
+                          <span className="text-slate-400 font-sans text-[11px]">ما زالت قائمة بالموقع</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {sStatus === 'Fail' ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-rose-500/25 border border-rose-400/55 text-rose-100 text-[11px] font-bold">
+                            مرفوض / كارت أحمر
+                          </span>
+                        ) : sStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-amber-500/25 border border-amber-400/55 text-amber-200 text-[11px] font-bold">
+                            تحت الفك أو الصيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-[11px] font-bold">
+                            مقبول / كارت أخضر
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {scf.scaffoldImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">لا توجد صور</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {scf.scaffoldImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`scf-tbl-img-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openScaffoldLightbox(item, scf, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة السقالة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`سقالة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {scf.scaffoldImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openScaffoldLightbox(item, scf, scf.scaffoldImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي صور السقالة"
+                              >
+                                +{scf.scaffoldImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {scf.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400">لا توجد صور</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {scf.checklistImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`scf-tbl-chk-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openScaffoldLightbox(item, scf, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {scf.checklistImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openScaffoldLightbox(item, scf, scf.checklistImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-sky-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي صور قائمة الفحص"
+                              >
+                                +{scf.checklistImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenScaffoldProfile(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض الملف والخط الزمني وQR"
+                          >
+                            <QrCode className="w-3.5 h-3.5 shrink-0" />
+                            عرض الملف والخط الزمني وQR
                           </button>
                           <button
                             type="button"
@@ -10927,9 +12127,6 @@ export function PortalModuleView({
                             <div className="text-[11px] text-slate-500">{item.warningNo}</div>
                           </div>
                         )}
-                        {moduleId === 'scaffolds' && (
-                          <div>{item.subType} · {item.classification}</div>
-                        )}
                         {moduleId === 'observation' && <div>{item.classification || '—'}</div>}
                         {moduleId === 'accident' && <div>{item.injuryNature} · {item.bodyPart}</div>}
                         {moduleId === 'minutes' && <div>{item.quantity} بنود عمل</div>}
@@ -10979,16 +12176,6 @@ export function PortalModuleView({
                               <Printer className="w-4 h-4" />
                             </button>
                           )}
-                          {moduleId === 'scaffolds' && (
-                            <button
-                              type="button"
-                              onClick={() => setQrScaffold(item)}
-                              className="p-1.5 text-[#f97316] hover:bg-orange-50 rounded cursor-pointer"
-                              title="عرض QR السقالة"
-                            >
-                              <QrCode className="w-4 h-4" />
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => openEdit(item)}
@@ -11015,30 +12202,6 @@ export function PortalModuleView({
           </div>
         )}
       </section>
-
-      {/* Scaffold QR Modal */}
-      {qrScaffold && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4" onClick={() => setQrScaffold(null)}>
-          <div className="bg-white rounded-xl p-6 max-w-xs w-full text-center space-y-3" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-bold text-[#0f223d]">{qrScaffold.reference || qrScaffold.title}</h3>
-            <p className="text-xs text-slate-600">{qrScaffold.location} · {qrScaffold.subType} · {qrScaffold.classification}</p>
-            <div className="flex justify-center p-3 border border-slate-200 rounded-lg">
-              <QRCodeSVG
-                value={`RMED-SCAFFOLD:${qrScaffold.reference || qrScaffold.id}|${qrScaffold.location}|${qrScaffold.status}`}
-                size={150}
-                level="M"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setQrScaffold(null)}
-              className="w-full py-2 text-xs font-bold bg-[#0f223d] text-white rounded-lg cursor-pointer"
-            >
-              إغلاق
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Printable A4 NCW Form (F-P-SF-01-07) */}
       {printingNcw && (
@@ -13717,6 +14880,431 @@ export function PortalModuleView({
                     {fa.incidentDescription || 'لا يوجد وصف مسجل.'}
                   </p>
                 </div>
+
+                {/* Injury Photos Gallery (Clickable to Fullscreen Lightbox) */}
+                <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-amber-300 font-bold">صور الإصابة</span>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {fa.injuryImages.length} صور
+                    </span>
+                  </div>
+                  {fa.injuryImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-3 text-center">
+                      لا توجد صور مرفقة للإصابة
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {fa.injuryImages.map((src, idx) => (
+                        <button
+                          key={`fa-prof-img-${idx}`}
+                          type="button"
+                          onClick={() => openFirstAidLightbox(viewingFirstAidEntry, fa, src)}
+                          className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          title={`عرض صورة الإصابة ${idx + 1} بملء الشاشة`}
+                        >
+                          <img
+                            src={src}
+                            alt={`صورة الإصابة ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Scaffold Profile & Vertical Timeline + QR Modal (scaffolds only — In-Place) */}
+      {viewingScaffoldEntry && (() => {
+        const scf = extractScaffoldData(viewingScaffoldEntry);
+        const sStatus = scf.scaffoldStatus || normalizeScaffoldStatus(viewingScaffoldEntry.status);
+        const qrPayload = `${window.location.origin}/?scaffold=${encodeURIComponent(scf.scaffoldCode)}&comp=${encodeURIComponent(scf.companyName || '')}&loc=${encodeURIComponent(scf.location || '')}&bld=${encodeURIComponent(scf.building || '')}&flr=${encodeURIComponent(scf.floor || '')}&erect=${encodeURIComponent(scf.erectionDate || '')}&dism=${encodeURIComponent(scf.dismantlingDate || 'active')}&status=${sStatus}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingScaffoldEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف السقالة والخط الزمني وبطاقة QR
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {scf.scaffoldCode} · {scf.location || '—'} · {scf.building || '—'} · {scf.floor || '—'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadScaffoldQrPng(viewingScaffoldEntry, scf)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingScaffoldEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Specs Boxes + Scannable QR Card */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود السقالة والشركة</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {scf.scaffoldCode}
+                      </div>
+                      <div className="text-xs font-bold text-amber-200 mt-1.5">
+                        الشركة: {scf.companyName || 'غير محدد'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">المكان والمبنى والدور</div>
+                      <div className="text-xs font-extrabold text-sky-200 mt-1">
+                        {scf.location || '—'}
+                      </div>
+                      <div className="text-xs text-slate-200 mt-1">
+                        المبنى: {scf.building || '—'} · الدور: {scf.floor || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة وتواريخ الإنشاء والفك</div>
+                      <div className="mt-1.5">
+                        {sStatus === 'Fail' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض / كارت أحمر
+                          </span>
+                        ) : sStatus === 'InProgress' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                            تحت الفك أو الصيانة
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول / كارت أخضر
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-300 mt-2" dir="ltr">
+                        الإنشاء: {scf.erectionDate || '—'}
+                      </div>
+                      <div className="text-[11px] font-mono text-sky-200 mt-0.5" dir="ltr">
+                        الفك: {scf.dismantlingDate || 'ما زالت قائمة بالموقع'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Card */}
+                  <div
+                    ref={scaffoldQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {scf.scaffoldCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600 text-center">
+                      NEWKAIRO · {scf.location || scf.building}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Both Photo Galleries (Clickable to Fullscreen Lightbox) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">صور السقالة</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {scf.scaffoldImages.length} صور
+                      </span>
+                    </div>
+                    {scf.scaffoldImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور للسقالة</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {scf.scaffoldImages.map((src, idx) => (
+                          <button
+                            key={`scf-prof-img-${idx}`}
+                            type="button"
+                            onClick={() => openScaffoldLightbox(viewingScaffoldEntry, scf, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة السقالة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {scf.checklistImages.length} صور
+                      </span>
+                    </div>
+                    {scf.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {scf.checklistImages.map((src, idx) => (
+                          <button
+                            key={`scf-prof-chk-${idx}`}
+                            type="button"
+                            onClick={() => openScaffoldLightbox(viewingScaffoldEntry, scf, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        الخط الزمني للسقالة (تاريخ الإنشاء ← الفحوصات الدورية وحالتها ← صيانة أو تعديل ← تاريخ الفك)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {scf.timeline.length} أحداث
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {scf.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'erection'
+                          ? 'bg-sky-400 border-sky-200'
+                          : ev.type === 'dismantling'
+                            ? 'bg-indigo-400 border-indigo-200'
+                            : ev.status === 'Fail'
+                              ? 'bg-rose-500 border-rose-200'
+                              : ev.status === 'InProgress' || ev.type === 'maintenance'
+                                ? 'bg-amber-400 border-amber-200'
+                                : 'bg-emerald-400 border-emerald-200';
+                      const labelBadgeCls =
+                        ev.type === 'erection'
+                          ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          : ev.type === 'dismantling'
+                            ? 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200'
+                            : ev.type === 'maintenance'
+                              ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                              : 'bg-white/10 border-white/20 text-slate-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {SCAFFOLD_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Fail'
+                                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                        : ev.status === 'InProgress'
+                                          ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                    }`}
+                                  >
+                                    {getScaffoldStatusLabel(ev.status)}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.performedBy || ev.notes) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.performedBy && <span>المفتش / المسؤول: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add New Event to Scaffold Timeline */}
+                <form
+                  onSubmit={(ev) => void handleAddScaffoldTimelineEvent(ev, viewingScaffoldEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <Building2 className="w-4 h-4" />
+                    <span>إضافة فحص دوري أو تعديل / صيانة أو فك إلى الخط الزمني للسقالة</span>
+                  </div>
+
+                  {scfTimelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {scfTimelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الحدث</label>
+                      <select
+                        value={newScfTimelineType}
+                        onChange={(e) => {
+                          const t = e.target.value as ScaffoldTimelineEventType;
+                          setNewScfTimelineType(t);
+                          if (t === 'dismantling') setNewScfTimelineStatus('InProgress');
+                        }}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="inspection" className="bg-slate-900">فحص دوري</option>
+                        <option value="maintenance" className="bg-slate-900">صيانة / تعديل</option>
+                        <option value="dismantling" className="bg-slate-900">فك السقالة</option>
+                        <option value="erection" className="bg-slate-900">تاريخ الإنشاء</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newScfTimelineDate}
+                        onChange={(e) => setNewScfTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الحالة الناتجة</label>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setNewScfTimelineStatus('Pass')}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer ${
+                            newScfTimelineStatus === 'Pass'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مقبول / أخضر
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewScfTimelineStatus('InProgress')}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer ${
+                            newScfTimelineStatus === 'InProgress'
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          تحت الفك / صيانة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewScfTimelineStatus('Fail')}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer ${
+                            newScfTimelineStatus === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مرفوض / أحمر
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={newScfTimelineTitle}
+                      onChange={(e) => setNewScfTimelineTitle(e.target.value)}
+                      placeholder="عنوان الحدث (مثال: فحص بعد التعديل / تثبيت الدرابزين)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newScfTimelineBy}
+                      onChange={(e) => setNewScfTimelineBy(e.target.value)}
+                      placeholder="اسم المفتش / المسؤول"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newScfTimelineNotes}
+                      onChange={(e) => setNewScfTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات وتوصيات الفحص أو الفك..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingScfTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingScfTimeline ? 'جاري الإضافة...' : 'إضافة للخط الزمني'}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           </div>
@@ -14194,6 +15782,7 @@ export function PortalModuleView({
                 !isLiftingEquip &&
                 !isHeavyEquip &&
                 !isPowerTool &&
+                !isScaffold &&
                 !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -14211,6 +15800,375 @@ export function PortalModuleView({
                         : 'border border-slate-300 focus:ring-[#0f223d]'
                     }`}
                   />
+                </div>
+              )}
+
+              {/* Dedicated Approved Scaffolding Inspection Boxes ONLY (scaffolds) */}
+              {isScaffold && (
+                <div className="space-y-4">
+                  {/* Box 1: Unique Scaffold Code */}
+                  <div
+                    className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                      duplicateScaffoldMatch ? 'border-rose-400/75' : 'border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        كود السقالة (فريد وغير مكرر — Unique) *
+                      </label>
+                      <span className="text-[11px] text-slate-300">مثال: #SCF-1048</span>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={scaffoldData.scaffoldCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setScaffoldData((prev) => ({ ...prev, scaffoldCode: val }));
+                        setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                      }}
+                      placeholder="#SCF-1048"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 text-white placeholder:text-slate-400 border ${
+                        duplicateScaffoldMatch ? 'border-rose-400' : 'border-white/20'
+                      }`}
+                    />
+                    {duplicateScaffoldMatch && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-bold">
+                        <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+                        <span>هذا الكود مسجّل بالفعل لسقالة أخرى — لا يمكن تكرار الكود</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 2: Company Name */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      اسم الشركة / المقاول *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={scaffoldData.companyName}
+                      onChange={(e) =>
+                        setScaffoldData((prev) => ({ ...prev, companyName: e.target.value }))
+                      }
+                      placeholder="أدخل اسم الشركة المنفذة أو المقاول المسؤول"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Boxes 3, 4, 5: Location, Building, Floor */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        المكان / المنطقة *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={scaffoldData.location}
+                        onChange={(e) =>
+                          setScaffoldData((prev) => ({ ...prev, location: e.target.value }))
+                        }
+                        placeholder="مثال: Zone 08 / الواجهة الشمالية"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">المبنى *</label>
+                      <input
+                        type="text"
+                        required
+                        value={scaffoldData.building}
+                        onChange={(e) =>
+                          setScaffoldData((prev) => ({ ...prev, building: e.target.value }))
+                        }
+                        placeholder="مثال: B11 / مبنى الإدارة"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">الدور *</label>
+                      <input
+                        type="text"
+                        required
+                        value={scaffoldData.floor}
+                        onChange={(e) =>
+                          setScaffoldData((prev) => ({ ...prev, floor: e.target.value }))
+                        }
+                        placeholder="مثال: الدور الثالث / السطح"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Boxes 6 & 7: Erection Date & Optional Dismantling Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ الإنشاء *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={scaffoldData.erectionDate}
+                        onChange={(e) =>
+                          setScaffoldData((prev) => ({ ...prev, erectionDate: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-sky-300">
+                          تاريخ الفك (اختياري)
+                        </label>
+                        <span className="text-[10px] text-slate-300">
+                          يُترك فارغاً إذا ما زالت قائمة بالموقع
+                        </span>
+                      </div>
+                      <input
+                        type="date"
+                        value={scaffoldData.dismantlingDate}
+                        onChange={(e) =>
+                          setScaffoldData((prev) => ({ ...prev, dismantlingDate: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Box 8: 3-State Scaffold Status */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      حالة السقالة *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScaffoldData((prev) => ({ ...prev, scaffoldStatus: 'Pass' }));
+                          setForm((p) => ({ ...p, status: 'Pass' }));
+                        }}
+                        className={`py-3 px-3 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+                          scaffoldData.scaffoldStatus === 'Pass'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول / كارت أخضر
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScaffoldData((prev) => ({ ...prev, scaffoldStatus: 'Fail' }));
+                          setForm((p) => ({ ...p, status: 'Fail' }));
+                        }}
+                        className={`py-3 px-3 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+                          scaffoldData.scaffoldStatus === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض / كارت أحمر
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScaffoldData((prev) => ({ ...prev, scaffoldStatus: 'InProgress' }));
+                          setForm((p) => ({ ...p, status: 'InProgress' }));
+                        }}
+                        className={`py-3 px-3 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+                          scaffoldData.scaffoldStatus === 'InProgress'
+                            ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        تحت الفك أو الصيانة
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Boxes 9 & 10: Scaffold Photos & Checklist Photos */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Scaffold Images Box */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-amber-300">
+                          صور السقالة
+                        </label>
+                        <span className="text-[11px] font-mono text-slate-300">
+                          {scaffoldData.scaffoldImages.length} / 6 صور
+                        </span>
+                      </div>
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingScaffoldImg(true);
+                        }}
+                        onDragLeave={() => setIsDraggingScaffoldImg(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingScaffoldImg(false);
+                          void handleScaffoldFiles('scaffoldImages', e.dataTransfer.files);
+                        }}
+                        onClick={() => scaffoldImgInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingScaffoldImg
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-amber-400'
+                        }`}
+                      >
+                        <input
+                          ref={scaffoldImgInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => void handleScaffoldFiles('scaffoldImages', e.target.files)}
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs ? 'جاري ضغط وتجهيز الصور...' : 'اضغط لرفع صور السقالة أو اسحبها هنا'}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          يدعم تحديد عدة صور معاً وتُضغط تلقائياً (حتى 6 صور)
+                        </div>
+                      </div>
+
+                      {scaffoldData.scaffoldImages.length > 0 && (
+                        <div className="grid grid-cols-3 gap-2">
+                          {scaffoldData.scaffoldImages.map((src, idx) => (
+                            <div
+                              key={`scf-form-img-${idx}`}
+                              className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    scaffoldData.scaffoldImages,
+                                    scaffoldData.scaffoldImages.map((_, i) => `صورة السقالة ${i + 1}`),
+                                    idx,
+                                    `سقالة ${scaffoldData.scaffoldCode || ''}`,
+                                    scaffoldData.scaffoldCode,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`صورة السقالة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScaffoldData((prev) => ({
+                                    ...prev,
+                                    scaffoldImages: prev.scaffoldImages.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Checklist Images Box */}
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-sky-300">
+                          صور قائمة الفحص (Checklist)
+                        </label>
+                        <span className="text-[11px] font-mono text-slate-300">
+                          {scaffoldData.checklistImages.length} / 6 صور
+                        </span>
+                      </div>
+
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingScaffoldChk(true);
+                        }}
+                        onDragLeave={() => setIsDraggingScaffoldChk(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingScaffoldChk(false);
+                          void handleScaffoldFiles('checklistImages', e.dataTransfer.files);
+                        }}
+                        onClick={() => scaffoldChkInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingScaffoldChk
+                            ? 'border-sky-400 bg-sky-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-sky-400'
+                        }`}
+                      >
+                        <input
+                          ref={scaffoldChkInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => void handleScaffoldFiles('checklistImages', e.target.files)}
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs ? 'جاري ضغط وتجهيز الصور...' : 'اضغط لرفع صور قائمة الفحص أو اسحبها هنا'}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          يدعم تحديد عدة صور معاً وتُضغط تلقائياً (حتى 6 صور)
+                        </div>
+                      </div>
+
+                      {scaffoldData.checklistImages.length > 0 && (
+                        <div className="grid grid-cols-3 gap-2">
+                          {scaffoldData.checklistImages.map((src, idx) => (
+                            <div
+                              key={`scf-form-chk-${idx}`}
+                              className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleOrGroupLightbox(
+                                    scaffoldData.checklistImages,
+                                    scaffoldData.checklistImages.map((_, i) => `قائمة الفحص ${i + 1}`),
+                                    idx,
+                                    `قائمة فحص السقالة ${scaffoldData.scaffoldCode || ''}`,
+                                    scaffoldData.scaffoldCode,
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                              >
+                                <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScaffoldData((prev) => ({
+                                    ...prev,
+                                    checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -16176,6 +18134,98 @@ export function PortalModuleView({
                       placeholder="اشرح تفاصيل وقوع الإصابة والإسعافات الأولية المقدمة..."
                       className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
                     />
+                  </div>
+
+                  {/* Box 11: Injury Photo Upload (Optional — up to 4 images) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صورة الإصابة (اختياري — رفع متعدد)
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono bg-amber-500/20 border border-amber-400/45 text-amber-200">
+                        {firstAidData.injuryImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFirstAidImg(true);
+                      }}
+                      onDragLeave={() => setIsDraggingFirstAidImg(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFirstAidImg(false);
+                        void handleFirstAidInjuryFiles(e.dataTransfer.files);
+                      }}
+                      onClick={() => firstAidImgInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingFirstAidImg
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={firstAidImgInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleFirstAidInjuryFiles(e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز صور الإصابة...'
+                          : 'اضغط لاختيار صورة الإصابة أو اسحبها وأفلتها هنا'}
+                      </div>
+                    </div>
+
+                    {firstAidData.injuryImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {firstAidData.injuryImages.map((src, idx) => (
+                          <div
+                            key={`fa-img-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  firstAidData.injuryImages,
+                                  firstAidData.injuryImages.map(
+                                    (_, i) => `صورة الإصابة (${i + 1} / ${firstAidData.injuryImages.length})`,
+                                  ),
+                                  idx,
+                                  firstAidData.injuredName || 'صورة الإصابة',
+                                  firstAidData.workerCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img
+                                src={src}
+                                alt={`صورة الإصابة ${idx + 1}`}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFirstAidData((prev) => ({
+                                  ...prev,
+                                  injuryImages: prev.injuryImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -18681,6 +20731,7 @@ export function PortalModuleView({
                 !isLiftingEquip &&
                 !isHeavyEquip &&
                 !isPowerTool &&
+                !isScaffold &&
                 !isFirstAid && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
@@ -18709,7 +20760,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, lifting_equipment, heavy_equipment, power_tools, and first_aid) */}
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, safety_harness, lifting_accessories, lifting_equipment, heavy_equipment, power_tools, scaffolds, and first_aid) */}
               {!isStoreInspection &&
                 !isFireExtinguisher &&
                 !isElectricPanel &&
@@ -18718,6 +20769,7 @@ export function PortalModuleView({
                 !isLiftingEquip &&
                 !isHeavyEquip &&
                 !isPowerTool &&
+                !isScaffold &&
                 !isFirstAid && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -19099,25 +21151,6 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {moduleId === 'scaffolds' && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-2 gap-3">
-                  <select
-                    value={form.subType || SCAFFOLD_TYPES[0]}
-                    onChange={(e) => setForm((p) => ({ ...p, subType: e.target.value }))}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {SCAFFOLD_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                  <select
-                    value={form.classification || SCAFFOLD_LOADS[0]}
-                    onChange={(e) => setForm((p) => ({ ...p, classification: e.target.value }))}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {SCAFFOLD_LOADS.map((l) => <option key={l} value={l}>{l}</option>)}
-                  </select>
-                </div>
-              )}
-
               {moduleId === 'employee_violation' && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -19208,7 +21241,8 @@ export function PortalModuleView({
                 !isLiftingAcc &&
                 !isLiftingEquip &&
                 !isHeavyEquip &&
-                !isPowerTool && (
+                !isPowerTool &&
+                !isScaffold && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -19317,6 +21351,7 @@ export function PortalModuleView({
                 !isLiftingEquip &&
                 !isHeavyEquip &&
                 !isPowerTool &&
+                !isScaffold &&
                 !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -19368,7 +21403,8 @@ export function PortalModuleView({
                     (isLiftingAcc && Boolean(duplicateLiftingToolMatch)) ||
                     (isLiftingEquip && Boolean(duplicateLiftingEquipMatch)) ||
                     (isHeavyEquip && Boolean(duplicateHeavyEquipMatch)) ||
-                    (isPowerTool && Boolean(duplicatePowerToolMatch))
+                    (isPowerTool && Boolean(duplicatePowerToolMatch)) ||
+                    (isScaffold && Boolean(duplicateScaffoldMatch))
                   }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
