@@ -26,6 +26,7 @@ import { AuthLoginModal } from './components/AuthLoginModal';
 import { VisitorPendingScreen } from './components/VisitorPendingScreen';
 import { NewKairoBackdrop } from './components/NewKairoBackdrop';
 import { RmedLogo } from './components/RmedLogo';
+import { PortalModuleView } from './components/PortalModuleView';
 
 type PortalLang = 'ar' | 'en';
 
@@ -99,6 +100,11 @@ function readInitialCode(): string {
   return (params.get('code') || params.get('id') || '').trim();
 }
 
+function readIsPublicObsMode(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('public') === '1' || params.get('mode') === 'report';
+}
+
 function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -108,6 +114,7 @@ function AppContent() {
   const [lang, setLang] = useState<PortalLang>('ar');
 
   const [activeCode, setActiveCode] = useState<string>(() => readInitialCode());
+  const [isPublicObs, setIsPublicObs] = useState<boolean>(() => readIsPublicObsMode());
   const [lookupInput, setLookupInput] = useState('');
   const [publicStats, setPublicStats] = useState<PublicPortalStats | null>(null);
   const [qrSettings, setQrSettings] = useState<QrSettings>({
@@ -161,6 +168,7 @@ function AppContent() {
   useEffect(() => {
     const handlePopState = () => {
       setActiveCode(readInitialCode());
+      setIsPublicObs(readIsPublicObsMode());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -233,6 +241,26 @@ function AppContent() {
         onOpenProfile={navigateToCode}
         onQrSettingsChanged={setQrSettings}
       />
+    );
+  }
+
+  // Public / Guest Quick Reporting Mode for Safety Observations (Navigation Lock — NO new route/page/tab)
+  if (isPublicObs && !(user && isAdmin)) {
+    return (
+      <div dir="rtl" className="rmed-glass-theme relative isolate min-h-screen text-white p-4 sm:p-6">
+        <NewKairoBackdrop variant="hero" />
+        <div className="max-w-5xl mx-auto">
+          <PortalModuleView
+            moduleId="observation"
+            entries={[]}
+            workers={[]}
+            globalSearch=""
+            onOpenProfile={() => {}}
+            onRefresh={async () => {}}
+            isPublicGuestMode
+          />
+        </div>
+      </div>
     );
   }
 

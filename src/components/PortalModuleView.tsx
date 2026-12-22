@@ -77,6 +77,7 @@ interface PortalModuleViewProps {
   globalSearch: string;
   onOpenProfile: (code: string) => void;
   onRefresh: () => Promise<void>;
+  isPublicGuestMode?: boolean;
 }
 
 function addDaysIso(baseDate: string, days: number): string {
@@ -3050,6 +3051,491 @@ function buildSafeScaffoldExtraJson(data: ScaffoldExtraData): string {
   return JSON.stringify(base);
 }
 
+type NcrStatus = 'Open' | 'Closed';
+type NcrTimelineEventType = 'issue' | 'corrective' | 'inspection' | 'closure';
+
+interface NcrTimelineEvent {
+  id: string;
+  date: string;
+  type: NcrTimelineEventType;
+  title: string;
+  status?: NcrStatus;
+  performedBy?: string;
+  notes?: string;
+}
+
+const NCR_TIMELINE_LABELS: Record<NcrTimelineEventType, string> = {
+  issue: 'إصدار التقرير',
+  corrective: 'الإجراء التصحيحي',
+  inspection: 'المعاينة',
+  closure: 'الغلق النهائي',
+};
+
+interface NcrExtraData {
+  ncrCode: string;
+  companyName: string;
+  issueDate: string;
+  actualClosureDate: string;
+  status: NcrStatus;
+  description: string;
+  ncrImages: string[];
+  timeline: NcrTimelineEvent[];
+}
+
+const LOCAL_NCR_MEDIA_KEY = 'rmed_ncr_media_v1';
+
+function normalizeNcrStatus(raw?: unknown): NcrStatus {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (s === 'Closed' || low === 'closed' || s === 'Pass' || low === 'pass' || s.includes('مغلق')) {
+    return 'Closed';
+  }
+  return 'Open';
+}
+
+function getNcrStatusLabel(status: NcrStatus): string {
+  return status === 'Closed' ? 'مغلق' : 'مفتوح';
+}
+
+function normalizeNcrCodeKey(raw?: unknown): string {
+  return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function readLocalNcrMediaMap(): Record<string, Partial<NcrExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_NCR_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<NcrExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalNcrMedia(keys: string[]): Partial<NcrExtraData> {
+  const map = readLocalNcrMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalNcrMedia(keys: string[], data: NcrExtraData): void {
+  try {
+    const map = readLocalNcrMediaMap();
+    const compact: Partial<NcrExtraData> = {
+      ncrCode: data.ncrCode,
+      companyName: data.companyName,
+      issueDate: data.issueDate,
+      actualClosureDate: data.actualClosureDate,
+      status: data.status,
+      description: data.description,
+      ncrImages: data.ncrImages.slice(0, 6),
+      timeline: data.timeline.slice(-20),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_NCR_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_NCR_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractNcrData(entry: PortalEntry): NcrExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalNcrMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const ncrCode = String(
+    local.ncrCode ||
+      parsed.ncrCode ||
+      dyn.ncrCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `NCR-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const companyName = String(
+    local.companyName ||
+      parsed.companyName ||
+      dyn.companyName ||
+      entry.contractor ||
+      '',
+  ).trim();
+
+  const issueDate = String(
+    local.issueDate ||
+      parsed.issueDate ||
+      dyn.issueDate ||
+      entry.date ||
+      getTodayIso(),
+  ).trim();
+
+  const actualClosureDate = String(
+    local.actualClosureDate ??
+      parsed.actualClosureDate ??
+      dyn.actualClosureDate ??
+      entry.closeDate ??
+      '',
+  ).trim();
+
+  const status = normalizeNcrStatus(
+    local.status || parsed.status || entry.status,
+  );
+
+  const legacyDesc = [entry.title, entry.correctiveAction, entry.notes]
+    .map((v) => String(v || '').trim())
+    .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+    .join(' — ');
+
+  const description = String(
+    local.description ??
+      parsed.description ??
+      dyn.description ??
+      legacyDesc,
+  ).trim();
+
+  const ncrImages = collect(
+    [local.ncrImages, parsed.ncrImages, parsed.images, dyn.ncrImages],
+    6,
+  );
+
+  const rawTimeline = (
+    Array.isArray(local.timeline) && local.timeline.length > 0
+      ? local.timeline
+      : Array.isArray(parsed.timeline)
+        ? parsed.timeline
+        : []
+  ) as unknown[];
+
+  const timeline: NcrTimelineEvent[] = [];
+  for (let i = 0; i < rawTimeline.length; i += 1) {
+    const item = rawTimeline[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawType = String(obj.type || 'issue') as NcrTimelineEventType;
+    const validType: NcrTimelineEventType =
+      rawType === 'corrective' || rawType === 'inspection' || rawType === 'closure'
+        ? rawType
+        : 'issue';
+    const evDate = String(obj.date || issueDate || getTodayIso()).slice(0, 10);
+    const evTitle = String(obj.title || NCR_TIMELINE_LABELS[validType]).trim();
+    timeline.push({
+      id: String(obj.id || `ncr-ev-${i}-${evDate}`),
+      date: evDate,
+      type: validType,
+      title: evTitle,
+      status: obj.status ? normalizeNcrStatus(obj.status) : undefined,
+      performedBy: obj.performedBy ? String(obj.performedBy).trim() : undefined,
+      notes: obj.notes ? String(obj.notes).trim() : undefined,
+    });
+  }
+
+  if (timeline.length === 0) {
+    const baseDate = issueDate || entry.date || getTodayIso();
+    timeline.push({
+      id: `ncr-issue-${entry.id}`,
+      date: baseDate,
+      type: 'issue',
+      title: 'إصدار تقرير عدم المطابقة',
+      status: 'Open',
+      notes: companyName ? `الشركة: ${companyName}` : undefined,
+    });
+    if (description) {
+      timeline.push({
+        id: `ncr-corr-${entry.id}`,
+        date: baseDate,
+        type: 'corrective',
+        title: 'توثيق الوصف والإجراء التصحيحي المطلوب',
+        notes: description,
+      });
+    }
+    if (status === 'Closed' || actualClosureDate) {
+      const closeDt = actualClosureDate || baseDate;
+      timeline.push({
+        id: `ncr-insp-${entry.id}`,
+        date: closeDt,
+        type: 'inspection',
+        title: 'معاينة التنفيذ والتحقق من التصحيح',
+        status: 'Closed',
+      });
+      timeline.push({
+        id: `ncr-close-${entry.id}`,
+        date: closeDt,
+        type: 'closure',
+        title: 'الغلق النهائي لتقرير عدم المطابقة',
+        status: 'Closed',
+        notes: `تاريخ الغلق الفعلي: ${closeDt}`,
+      });
+    }
+  }
+
+  return {
+    ncrCode,
+    companyName,
+    issueDate,
+    actualClosureDate,
+    status,
+    description,
+    ncrImages,
+    timeline,
+  };
+}
+
+function buildSafeNcrExtraJson(data: NcrExtraData): string {
+  const base: Record<string, unknown> = {
+    ncrCode: data.ncrCode,
+    companyName: data.companyName,
+    issueDate: data.issueDate,
+    actualClosureDate: data.actualClosureDate,
+    status: data.status,
+    description: data.description,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.ncrImages.length > 0) tryAttach('ncrImages', data.ncrImages.slice(0, 4));
+  return JSON.stringify(base);
+}
+
+// ---------- Safety Observations Dedicated Helpers (In-Place) ----------
+type ObsClassification = 'Unsafe Condition' | 'Unsafe Act';
+type ObsStatus = 'Open' | 'Closed';
+
+interface ObservationExtraData {
+  observationCode: string;
+  observationTime: string;
+  classification: ObsClassification;
+  status: ObsStatus;
+  closureDate: string;
+  closureTime: string;
+  description: string;
+  beforeImages: string[];
+  afterImages: string[];
+}
+
+const LOCAL_OBS_MEDIA_KEY = 'rmed_observation_media_v1';
+const LOCAL_PUBLIC_OBS_KEY = 'rmed_public_observations_v1';
+
+function nowTimeHm(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function normalizeObsClassification(raw?: string): ObsClassification {
+  const v = (raw || '').trim().toLowerCase();
+  if (v === 'unsafe act' || v === 'سلوك غير آمن' || v === 'تصرف غير آمن' || v.includes('act')) {
+    return 'Unsafe Act';
+  }
+  return 'Unsafe Condition';
+}
+
+function normalizeObsStatus(raw?: string): ObsStatus {
+  const v = (raw || '').trim().toLowerCase();
+  if (v === 'closed' || v === 'pass' || v === 'مغلق' || v === 'مقبول') return 'Closed';
+  return 'Open';
+}
+
+function getObsClassLabel(c: ObsClassification): string {
+  return c === 'Unsafe Act' ? 'سلوك غير آمن' : 'ظرف غير آمن';
+}
+
+function getObsStatusLabel(s: ObsStatus): string {
+  return s === 'Closed' ? 'مغلق' : 'مفتوح';
+}
+
+function normalizeObsCodeKey(code?: string): string {
+  return (code || '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function readLocalObsMediaMap(): Record<string, Partial<ObservationExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_OBS_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalObsMedia(keys: string[]): Partial<ObservationExtraData> {
+  const map = readLocalObsMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalObsMedia(keys: string[], data: ObservationExtraData): void {
+  try {
+    const map = readLocalObsMediaMap();
+    const payload: Partial<ObservationExtraData> = {
+      observationCode: data.observationCode,
+      observationTime: data.observationTime,
+      classification: data.classification,
+      status: data.status,
+      closureDate: data.closureDate,
+      closureTime: data.closureTime,
+      description: data.description,
+      beforeImages: data.beforeImages.slice(0, 6),
+      afterImages: data.afterImages.slice(0, 6),
+    };
+    for (const k of keys) {
+      const clean = k.trim();
+      if (clean) map[clean] = payload;
+    }
+    window.localStorage.setItem(LOCAL_OBS_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLocalPublicObsEntries(): PortalEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PUBLIC_OBS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e) => e && typeof e.id === 'string' && e.module === 'observation') as PortalEntry[];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalPublicObsEntry(entry: PortalEntry): void {
+  try {
+    const list = readLocalPublicObsEntries();
+    const codeKey = normalizeObsCodeKey(entry.reference || entry.itemCode);
+    const idx = list.findIndex(
+      (item) =>
+        item.id === entry.id ||
+        (Boolean(codeKey) && normalizeObsCodeKey(item.reference || item.itemCode) === codeKey),
+    );
+    if (idx >= 0) {
+      list[idx] = entry;
+    } else {
+      list.unshift(entry);
+    }
+    window.localStorage.setItem(LOCAL_PUBLIC_OBS_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function deleteLocalPublicObsEntry(id: string): void {
+  try {
+    const list = readLocalPublicObsEntries().filter((e) => e.id !== id);
+    window.localStorage.setItem(LOCAL_PUBLIC_OBS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function extractObsData(entry: PortalEntry): ObservationExtraData {
+  const extra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const local = readLocalObsMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const observationCode = String(
+    extra.observationCode ||
+      local.observationCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#OBS-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const observationTime = String(extra.observationTime || local.observationTime || '').trim();
+  const classification = normalizeObsClassification(
+    String(extra.classification || local.classification || entry.classification || 'Unsafe Condition'),
+  );
+  const status = normalizeObsStatus(String(extra.status || local.status || entry.status || 'Open'));
+  const closureDate = String(extra.closureDate || local.closureDate || entry.closeDate || '').trim();
+  const closureTime = String(extra.closureTime || local.closureTime || '').trim();
+  const description = String(
+    extra.description || local.description || entry.notes || entry.correctiveAction || '',
+  ).trim();
+
+  const beforeImages =
+    Array.isArray(extra.beforeImages) && extra.beforeImages.length > 0
+      ? (extra.beforeImages as string[]).filter(Boolean)
+      : Array.isArray(local.beforeImages) && local.beforeImages.length > 0
+        ? local.beforeImages.filter(Boolean)
+        : [];
+
+  const afterImages =
+    Array.isArray(extra.afterImages) && extra.afterImages.length > 0
+      ? (extra.afterImages as string[]).filter(Boolean)
+      : Array.isArray(local.afterImages) && local.afterImages.length > 0
+        ? local.afterImages.filter(Boolean)
+        : [];
+
+  return {
+    observationCode,
+    observationTime,
+    classification,
+    status,
+    closureDate,
+    closureTime,
+    description,
+    beforeImages,
+    afterImages,
+  };
+}
+
+function buildSafeObsExtraJson(data: ObservationExtraData): string {
+  const base: Record<string, unknown> = {
+    observationCode: data.observationCode,
+    observationTime: data.observationTime,
+    classification: data.classification,
+    status: data.status,
+    closureDate: data.closureDate,
+    closureTime: data.closureTime,
+    description: data.description,
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.beforeImages.length > 0) tryAttach('beforeImages', data.beforeImages.slice(0, 3));
+  if (data.afterImages.length > 0) tryAttach('afterImages', data.afterImages.slice(0, 3));
+  return JSON.stringify(base);
+}
+
 interface FirstAidExtraData {
   injuredName: string;
   workerCode: string;
@@ -3504,6 +3990,7 @@ export function PortalModuleView({
   globalSearch,
   onOpenProfile,
   onRefresh,
+  isPublicGuestMode = false,
 }: PortalModuleViewProps) {
   const meta = PORTAL_MODULES[moduleId];
   const isInspection = INSPECTION_MODULE_IDS.includes(moduleId);
@@ -3519,6 +4006,8 @@ export function PortalModuleView({
   const isPowerTool = moduleId === 'power_tools';
   const isFirstAid = moduleId === 'first_aid';
   const isScaffold = moduleId === 'scaffolds';
+  const isNcr = moduleId === 'ncr';
+  const isObservation = moduleId === 'observation';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -3531,7 +4020,9 @@ export function PortalModuleView({
     isHeavyEquip ||
     isPowerTool ||
     isFirstAid ||
-    isScaffold;
+    isScaffold ||
+    isNcr ||
+    isObservation;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -3549,6 +4040,10 @@ export function PortalModuleView({
   const [viewingPowerToolEntry, setViewingPowerToolEntry] = useState<PortalEntry | null>(null);
   const [viewingFirstAidEntry, setViewingFirstAidEntry] = useState<PortalEntry | null>(null);
   const [viewingScaffoldEntry, setViewingScaffoldEntry] = useState<PortalEntry | null>(null);
+  const [viewingNcrEntry, setViewingNcrEntry] = useState<PortalEntry | null>(null);
+  const [viewingObsEntry, setViewingObsEntry] = useState<PortalEntry | null>(null);
+  const [obsQrModalOpen, setObsQrModalOpen] = useState(false);
+  const [guestFeedback, setGuestFeedback] = useState<string | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
   const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
@@ -3558,6 +4053,8 @@ export function PortalModuleView({
   const [powerToolLocalVersion, setPowerToolLocalVersion] = useState(0);
   const [firstAidLocalVersion, setFirstAidLocalVersion] = useState(0);
   const [scaffoldLocalVersion, setScaffoldLocalVersion] = useState(0);
+  const [ncrLocalVersion, setNcrLocalVersion] = useState(0);
+  const [obsLocalVersion, setObsLocalVersion] = useState(0);
   const [firstAidData, setFirstAidData] = useState<FirstAidExtraData>({
     injuredName: '',
     workerCode: '',
@@ -3666,6 +4163,9 @@ export function PortalModuleView({
   const firstAidImgInputRef = useRef<HTMLInputElement | null>(null);
   const scaffoldImgInputRef = useRef<HTMLInputElement | null>(null);
   const scaffoldChkInputRef = useRef<HTMLInputElement | null>(null);
+  const ncrImgInputRef = useRef<HTMLInputElement | null>(null);
+  const obsBeforeInputRef = useRef<HTMLInputElement | null>(null);
+  const obsAfterInputRef = useRef<HTMLInputElement | null>(null);
   const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
@@ -3674,10 +4174,49 @@ export function PortalModuleView({
   const heavyEquipQrWrapRef = useRef<HTMLDivElement | null>(null);
   const powerToolQrWrapRef = useRef<HTMLDivElement | null>(null);
   const scaffoldQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const ncrQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const obsPageQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const obsCardQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Safety Observations Dedicated State (In-Place)
+  const [obsData, setObsData] = useState<ObservationExtraData>({
+    observationCode: '',
+    observationTime: nowTimeHm(),
+    classification: 'Unsafe Condition',
+    status: 'Open',
+    closureDate: '',
+    closureTime: '',
+    description: '',
+    beforeImages: [],
+    afterImages: [],
+  });
+  const [isDraggingObsBefore, setIsDraggingObsBefore] = useState(false);
+  const [isDraggingObsAfter, setIsDraggingObsAfter] = useState(false);
+
+  // NCR Dedicated State (In-Place)
+  const [ncrData, setNcrData] = useState<NcrExtraData>({
+    ncrCode: '',
+    companyName: '',
+    issueDate: getTodayIso(),
+    actualClosureDate: '',
+    status: 'Open',
+    description: '',
+    ncrImages: [],
+    timeline: [],
+  });
+  const [isDraggingNcrImg, setIsDraggingNcrImg] = useState(false);
+  const [newNcrTimelineType, setNewNcrTimelineType] = useState<NcrTimelineEventType>('inspection');
+  const [newNcrTimelineDate, setNewNcrTimelineDate] = useState<string>(getTodayIso());
+  const [newNcrTimelineStatus, setNewNcrTimelineStatus] = useState<NcrStatus>('Open');
+  const [newNcrTimelineTitle, setNewNcrTimelineTitle] = useState<string>('');
+  const [newNcrTimelineBy, setNewNcrTimelineBy] = useState<string>('');
+  const [newNcrTimelineNotes, setNewNcrTimelineNotes] = useState<string>('');
+  const [savingNcrTimeline, setSavingNcrTimeline] = useState(false);
+  const [ncrTimelineMsg, setNcrTimelineMsg] = useState<string | null>(null);
 
   // Scaffolding Inspection Dedicated State (In-Place)
   const [scaffoldData, setScaffoldData] = useState<ScaffoldExtraData>({
@@ -3931,7 +4470,34 @@ export function PortalModuleView({
     setLightboxZoom(1);
   }, [lightboxState?.index, lightboxState?.title]);
 
-  const moduleEntries = useMemo(() => entries.filter((e) => e.module === moduleId), [entries, moduleId]);
+  const moduleEntries = useMemo(() => {
+    const base = entries.filter((e) => e.module === moduleId);
+    if (!isObservation) return base;
+    const localList = readLocalPublicObsEntries();
+    if (localList.length === 0) return base;
+    const byId = new Map<string, PortalEntry>();
+    const codeToId = new Map<string, string>();
+    for (const item of base) {
+      byId.set(item.id, item);
+      const ck = normalizeObsCodeKey(item.reference || item.itemCode);
+      if (ck) codeToId.set(ck, item.id);
+    }
+    for (const localItem of localList) {
+      const ck = normalizeObsCodeKey(localItem.reference || localItem.itemCode);
+      const existingId = byId.has(localItem.id)
+        ? localItem.id
+        : ck && codeToId.has(ck)
+          ? codeToId.get(ck)!
+          : null;
+      if (existingId) {
+        byId.set(existingId, { ...byId.get(existingId)!, ...localItem, id: existingId });
+      } else {
+        byId.set(localItem.id, localItem);
+        if (ck) codeToId.set(ck, localItem.id);
+      }
+    }
+    return Array.from(byId.values());
+  }, [entries, moduleId, isObservation, obsLocalVersion]);
 
   const activePermitZones = useMemo(
     () =>
@@ -3955,8 +4521,16 @@ export function PortalModuleView({
       const ptExtra = isPowerTool ? extractPowerToolData(e) : null;
       const faExtra = isFirstAid ? extractFirstAidData(e) : null;
       const scfExtra = isScaffold ? extractScaffoldData(e) : null;
+      const ncrExtra = isNcr ? extractNcrData(e) : null;
+      const obsExtra = isObservation ? extractObsData(e) : null;
       if (isFirstAid) {
         // Status field is removed from First Aid; never drop entries on statusFilter
+      } else if (isObservation && statusFilter !== 'all') {
+        const effectiveObsStatus = obsExtra?.status || normalizeObsStatus(e.status);
+        if (effectiveObsStatus !== statusFilter) return false;
+      } else if (isNcr && statusFilter !== 'all') {
+        const effectiveNcrStatus = ncrExtra?.status || normalizeNcrStatus(e.status);
+        if (effectiveNcrStatus !== statusFilter) return false;
       } else if (isScaffold && statusFilter !== 'all') {
         const effectiveScaffoldStatus = scfExtra?.scaffoldStatus || normalizeScaffoldStatus(e.status);
         if (effectiveScaffoldStatus !== statusFilter) return false;
@@ -4035,6 +4609,16 @@ export function PortalModuleView({
           ? `${scfExtra.scaffoldCode} ${scfExtra.companyName} ${scfExtra.location} ${scfExtra.building} ${scfExtra.floor} ${scfExtra.erectionDate} ${scfExtra.dismantlingDate}`
               .toLowerCase()
               .includes(q)
+          : false) ||
+        (ncrExtra
+          ? `${ncrExtra.ncrCode} ${ncrExtra.companyName} ${ncrExtra.issueDate} ${ncrExtra.actualClosureDate} ${ncrExtra.description}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (obsExtra
+          ? `${obsExtra.observationCode} ${obsExtra.observationTime} ${obsExtra.classification} ${getObsClassLabel(obsExtra.classification)} ${obsExtra.closureDate} ${obsExtra.closureTime} ${obsExtra.description}`
+              .toLowerCase()
+              .includes(q)
           : false)
       );
     });
@@ -4053,6 +4637,9 @@ export function PortalModuleView({
     isHeavyEquip,
     isPowerTool,
     isFirstAid,
+    isScaffold,
+    isNcr,
+    isObservation,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
@@ -4061,6 +4648,9 @@ export function PortalModuleView({
     heavyEquipLocalVersion,
     powerToolLocalVersion,
     firstAidLocalVersion,
+    scaffoldLocalVersion,
+    ncrLocalVersion,
+    obsLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -4956,6 +5546,219 @@ export function PortalModuleView({
     return findDuplicateScaffoldEntry(scaffoldData.scaffoldCode, editing?.id);
   }, [isScaffold, modalOpen, scaffoldData.scaffoldCode, editing?.id, moduleEntries, scaffoldLocalVersion]);
 
+  const ncrStats = useMemo(() => {
+    if (!isNcr) {
+      return { openCount: 0, closedCount: 0, closePct: 0, totalPhotos: 0 };
+    }
+    let openCount = 0;
+    let closedCount = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      const nd = extractNcrData(e);
+      const st = nd.status || normalizeNcrStatus(e.status);
+      if (st === 'Closed') closedCount += 1;
+      else openCount += 1;
+      totalPhotos += nd.ncrImages.length;
+    }
+    const total = moduleEntries.length;
+    const closePct = total > 0 ? Math.round((closedCount / total) * 100) : 0;
+    return { openCount, closedCount, closePct, totalPhotos };
+  }, [isNcr, moduleEntries, ncrLocalVersion]);
+
+  const findDuplicateNcrEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeNcrCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const nd = extractNcrData(item);
+      const itemKeys = [
+        normalizeNcrCodeKey(nd.ncrCode),
+        normalizeNcrCodeKey(item.reference),
+        normalizeNcrCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Inspect 30-min localStorage/sessionStorage snapshot caches (0 extra Firestore reads)
+    const checkCachedList = (cachedPortal: unknown) => {
+      if (!Array.isArray(cachedPortal)) return null;
+      for (const ce of cachedPortal as PortalEntry[]) {
+        if (!ce || ce.module !== 'ncr') continue;
+        if (excludeId && ce.id === excludeId) continue;
+        const nd = extractNcrData(ce);
+        const ceKeys = [
+          normalizeNcrCodeKey(nd.ncrCode),
+          normalizeNcrCodeKey(ce.reference),
+          normalizeNcrCodeKey(ce.itemCode),
+        ].filter(Boolean);
+        if (ceKeys.includes(key)) {
+          return ce;
+        }
+      }
+      return null;
+    };
+
+    try {
+      const rawV3 = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawV3) {
+        const parsed = JSON.parse(rawV3) as { data?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.data?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoLocal = window.localStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoLocal) {
+        const parsed = JSON.parse(rawRoLocal) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoSession = window.sessionStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoSession) {
+        const parsed = JSON.parse(rawRoSession) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateNcrMatch = useMemo(() => {
+    if (!isNcr || !modalOpen) return null;
+    return findDuplicateNcrEntry(ncrData.ncrCode, editing?.id);
+  }, [isNcr, modalOpen, ncrData.ncrCode, editing?.id, moduleEntries, ncrLocalVersion]);
+
+  const obsStats = useMemo(() => {
+    if (!isObservation) {
+      return {
+        openCount: 0,
+        closedCount: 0,
+        unsafeConditionCount: 0,
+        unsafeActCount: 0,
+        totalPhotos: 0,
+      };
+    }
+    let openCount = 0;
+    let closedCount = 0;
+    let unsafeConditionCount = 0;
+    let unsafeActCount = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      const od = extractObsData(e);
+      if (od.status === 'Closed') closedCount += 1;
+      else openCount += 1;
+      if (od.classification === 'Unsafe Act') unsafeActCount += 1;
+      else unsafeConditionCount += 1;
+      totalPhotos += od.beforeImages.length + od.afterImages.length;
+    }
+    return { openCount, closedCount, unsafeConditionCount, unsafeActCount, totalPhotos };
+  }, [isObservation, moduleEntries, obsLocalVersion]);
+
+  const findDuplicateObsEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeObsCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const od = extractObsData(item);
+      const itemKeys = [
+        normalizeObsCodeKey(od.observationCode),
+        normalizeObsCodeKey(item.reference),
+        normalizeObsCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) return item;
+    }
+
+    const checkCachedList = (cachedPortal: unknown) => {
+      if (!Array.isArray(cachedPortal)) return null;
+      for (const ce of cachedPortal as PortalEntry[]) {
+        if (!ce || ce.module !== 'observation') continue;
+        if (excludeId && ce.id === excludeId) continue;
+        const od = extractObsData(ce);
+        const ceKeys = [
+          normalizeObsCodeKey(od.observationCode),
+          normalizeObsCodeKey(ce.reference),
+          normalizeObsCodeKey(ce.itemCode),
+        ].filter(Boolean);
+        if (ceKeys.includes(key)) return ce;
+      }
+      return null;
+    };
+
+    try {
+      const localPublic = readLocalPublicObsEntries();
+      const pubHit = checkCachedList(localPublic);
+      if (pubHit) return pubHit;
+
+      const rawV3 = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawV3) {
+        const parsed = JSON.parse(rawV3) as { data?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.data?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoLocal = window.localStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoLocal) {
+        const parsed = JSON.parse(rawRoLocal) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoSession = window.sessionStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoSession) {
+        const parsed = JSON.parse(rawRoSession) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateObsMatch = useMemo(() => {
+    if (!isObservation || (!modalOpen && !isPublicGuestMode)) return null;
+    return findDuplicateObsEntry(obsData.observationCode, editing?.id);
+  }, [isObservation, modalOpen, isPublicGuestMode, obsData.observationCode, editing?.id, moduleEntries, obsLocalVersion]);
+
+  const generateNextObsCode = (): string => {
+    let seq = 1001 + moduleEntries.length;
+    while (findDuplicateObsEntry(`#OBS-${String(seq).padStart(4, '0')}`)) {
+      seq += 1;
+    }
+    return `#OBS-${String(seq).padStart(4, '0')}`;
+  };
+
+  // Pre-fill a unique observation code & time on mount when inside Public Guest Reporting Mode
+  useEffect(() => {
+    if (!isPublicGuestMode || !isObservation) return;
+    setObsData((prev) =>
+      prev.observationCode
+        ? prev
+        : {
+            observationCode: generateNextObsCode(),
+            observationTime: nowTimeHm(),
+            classification: 'Unsafe Condition',
+            status: 'Open',
+            closureDate: '',
+            closureTime: '',
+            description: '',
+            beforeImages: [],
+            afterImages: [],
+          },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPublicGuestMode, isObservation]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -5177,6 +5980,7 @@ export function PortalModuleView({
     setIsDraggingFirstAidImg(false);
     setIsDraggingScaffoldImg(false);
     setIsDraggingScaffoldChk(false);
+    setIsDraggingNcrImg(false);
     // Generate non-colliding unique default code for scaffolds
     let nextScaffoldCode = `#SCF-${String(1041 + moduleEntries.length).padStart(4, '0')}`;
     if (isScaffold) {
@@ -5199,6 +6003,39 @@ export function PortalModuleView({
       checklistImages: [],
       timeline: [],
     });
+    // Generate non-colliding unique default code for ncr
+    let nextNcrCode = `#NCR-${String(1001 + moduleEntries.length).padStart(4, '0')}`;
+    if (isNcr) {
+      let seq = 1001 + moduleEntries.length;
+      while (findDuplicateNcrEntry(`#NCR-${String(seq).padStart(4, '0')}`)) {
+        seq += 1;
+      }
+      nextNcrCode = `#NCR-${String(seq).padStart(4, '0')}`;
+    }
+    setNcrData({
+      ncrCode: nextNcrCode,
+      companyName: '',
+      issueDate: getTodayIso(),
+      actualClosureDate: '',
+      status: 'Open',
+      description: '',
+      ncrImages: [],
+      timeline: [],
+    });
+    setObsData({
+      observationCode: isObservation ? generateNextObsCode() : '',
+      observationTime: nowTimeHm(),
+      classification: 'Unsafe Condition',
+      status: 'Open',
+      closureDate: '',
+      closureTime: '',
+      description: '',
+      beforeImages: [],
+      afterImages: [],
+    });
+    setIsDraggingObsBefore(false);
+    setIsDraggingObsAfter(false);
+    setGuestFeedback(null);
     setFirstAidData({
       injuredName: '',
       workerCode: '',
@@ -5259,9 +6096,11 @@ export function PortalModuleView({
                     ? nextPowerToolCode
                     : isScaffold
                       ? nextScaffoldCode
-                      : isFirstAid
-                        ? ''
-                        : refCode,
+                      : isNcr
+                        ? nextNcrCode
+                        : isFirstAid
+                          ? ''
+                          : refCode,
       location: '',
       contractor: '',
       owner: '',
@@ -5278,14 +6117,16 @@ export function PortalModuleView({
         isPowerTool ||
         isScaffold
           ? 'Pass'
-          : isFirstAid
-            ? 'Closed'
-            : meta.defaultStatus,
+          : isNcr
+            ? 'Open'
+            : isFirstAid
+              ? 'Closed'
+              : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
       notes: '',
-      dueDate: moduleId === 'ncr' ? addDaysIso(getTodayIso(), 7) : '',
+      dueDate: '',
       closeDate: '',
       closedByCompany: '',
       colorCode:
@@ -5323,7 +6164,7 @@ export function PortalModuleView({
       preventiveAction: '',
       bodyPart: '',
       injuryNature: INJURY_NATURES[0],
-      classification: moduleId === 'ncr' ? 'Simple' : moduleId === 'observation' ? 'Unsafe Condition' : '',
+      classification: moduleId === 'observation' ? 'Unsafe Condition' : '',
       warningNo: 'إنذار #1',
       amount: 0,
       attendance: 10,
@@ -5393,6 +6234,7 @@ export function PortalModuleView({
     setIsDraggingFirstAidImg(false);
     setIsDraggingScaffoldImg(false);
     setIsDraggingScaffoldChk(false);
+    setIsDraggingNcrImg(false);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -5433,6 +6275,17 @@ export function PortalModuleView({
     if (extractedSCF) {
       setScaffoldData(extractedSCF);
     }
+    const extractedNCR = isNcr ? extractNcrData(entry) : null;
+    if (extractedNCR) {
+      setNcrData(extractedNCR);
+    }
+    const extractedOBS = isObservation ? extractObsData(entry) : null;
+    if (extractedOBS) {
+      setObsData(extractedOBS);
+    }
+    setIsDraggingObsBefore(false);
+    setIsDraggingObsAfter(false);
+    setGuestFeedback(null);
     const extractedFA = isFirstAid ? extractFirstAidData(entry) : null;
     if (extractedFA) {
       const indLookup = lookupFirstAidWorkerAndInduction(extractedFA.injuredName, extractedFA.workerCode);
@@ -5447,6 +6300,7 @@ export function PortalModuleView({
       module: moduleId,
       title: entry.title,
       reference:
+        extractedNCR?.ncrCode ||
         extractedSCF?.scaffoldCode ||
         extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
@@ -5461,27 +6315,35 @@ export function PortalModuleView({
         ? extractedSCF.location
         : extractedF
           ? extractedF.location
-          : isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isFirstAid
+          : isSafetyHarness ||
+              isLiftingAcc ||
+              isLiftingEquip ||
+              isHeavyEquip ||
+              isPowerTool ||
+              isFirstAid ||
+              isNcr
             ? ''
             : entry.location || '',
-      contractor: extractedSCF
-        ? extractedSCF.companyName
-        : extractedPT
-          ? extractedPT.companyName
-          : extractedHE
-            ? extractedHE.companyName
-            : extractedLE
-              ? extractedLE.companyName
-              : extractedH
-                ? extractedH.company
-                : extractedF
-                  ? extractedF.company
-                  : extractedFA
-                    ? extractedFA.companyName
-                    : isLiftingAcc
-                      ? ''
-                      : entry.contractor || '',
-      owner: isSafetyHarness || isScaffold
+      contractor: extractedNCR
+        ? extractedNCR.companyName
+        : extractedSCF
+          ? extractedSCF.companyName
+          : extractedPT
+            ? extractedPT.companyName
+            : extractedHE
+              ? extractedHE.companyName
+              : extractedLE
+                ? extractedLE.companyName
+                : extractedH
+                  ? extractedH.company
+                  : extractedF
+                    ? extractedF.company
+                    : extractedFA
+                      ? extractedFA.companyName
+                      : isLiftingAcc
+                        ? ''
+                        : entry.contractor || '',
+      owner: isSafetyHarness || isScaffold || isNcr
         ? ''
         : extractedPT?.inspectorName ||
           extractedHE?.inspectorName ||
@@ -5491,33 +6353,50 @@ export function PortalModuleView({
           entry.owner ||
           '',
       workerCode:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
+        isElectricPanel ||
+        isSafetyHarness ||
+        isLiftingAcc ||
+        isLiftingEquip ||
+        isHeavyEquip ||
+        isPowerTool ||
+        isScaffold ||
+        isNcr
           ? ''
           : extractedFA?.workerCode || entry.workerCode || '',
       workerName:
-        isElectricPanel || isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
+        isElectricPanel ||
+        isSafetyHarness ||
+        isLiftingAcc ||
+        isLiftingEquip ||
+        isHeavyEquip ||
+        isPowerTool ||
+        isScaffold ||
+        isNcr
           ? ''
           : extractedFA?.injuredName || entry.workerName || '',
-      status: isScaffold
-        ? extractedSCF?.scaffoldStatus || normalizeScaffoldStatus(entry.status)
-        : isFireExtinguisher
-          ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
-          : isLiftingEquip
-            ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
-            : isHeavyEquip
-              ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
-              : isPowerTool
-                ? extractedPT?.toolStatus || normalizePowerToolStatus(entry.status)
-                : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-                  ? entry.status === 'Fail'
-                    ? 'Fail'
-                    : 'Pass'
-                  : isFirstAid
-                    ? 'Closed'
-                    : entry.status,
+      status: isNcr
+        ? extractedNCR?.status || normalizeNcrStatus(entry.status)
+        : isScaffold
+          ? extractedSCF?.scaffoldStatus || normalizeScaffoldStatus(entry.status)
+          : isFireExtinguisher
+            ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
+            : isLiftingEquip
+              ? extractedLE?.equipStatus || normalizeLiftingEquipStatus(entry.status)
+              : isHeavyEquip
+                ? extractedHE?.equipStatus || normalizeHeavyEquipStatus(entry.status)
+                : isPowerTool
+                  ? extractedPT?.toolStatus || normalizePowerToolStatus(entry.status)
+                  : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+                    ? entry.status === 'Fail'
+                      ? 'Fail'
+                      : 'Pass'
+                    : isFirstAid
+                      ? 'Closed'
+                      : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
+        extractedNCR?.issueDate ||
         extractedSCF?.erectionDate ||
         extractedHE?.calibrationDate ||
         extractedLE?.calibrationDate ||
@@ -5528,12 +6407,20 @@ export function PortalModuleView({
       notes:
         isSafetyHarness || isLiftingAcc || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold
           ? ''
-          : extractedFA
-            ? extractedFA.incidentDescription
-            : entry.notes || '',
+          : extractedNCR
+            ? extractedNCR.description
+            : extractedFA
+              ? extractedFA.incidentDescription
+              : entry.notes || '',
       dueDate:
-        extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
-      closeDate: extractedSCF ? extractedSCF.dismantlingDate : entry.closeDate || '',
+        isNcr
+          ? ''
+          : extractedHE?.operatorLicenseExpiry || extractedLE?.operatorLicenseExpiry || entry.dueDate || '',
+      closeDate: extractedNCR
+        ? extractedNCR.actualClosureDate
+        : extractedSCF
+          ? extractedSCF.dismantlingDate
+          : entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
       colorCode:
         isStoreInspection ||
@@ -5545,10 +6432,12 @@ export function PortalModuleView({
         isHeavyEquip ||
         isPowerTool ||
         isScaffold ||
+        isNcr ||
         isFirstAid
           ? ''
           : entry.colorCode || '',
       itemCode:
+        extractedNCR?.ncrCode ||
         extractedSCF?.scaffoldCode ||
         extractedPT?.toolCode ||
         extractedHE?.equipmentCode ||
@@ -5558,7 +6447,13 @@ export function PortalModuleView({
         entry.itemCode ||
         '',
       serial:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingEquip || isScaffold
+        isStoreInspection ||
+        isFireExtinguisher ||
+        isElectricPanel ||
+        isSafetyHarness ||
+        isLiftingEquip ||
+        isScaffold ||
+        isNcr
           ? ''
           : extractedPT?.serialNumber ||
             extractedHE?.serialNumber ||
@@ -5566,7 +6461,7 @@ export function PortalModuleView({
             entry.serial ||
             '',
       calExpiry:
-        isElectricPanel || isSafetyHarness || isPowerTool || isScaffold
+        isElectricPanel || isSafetyHarness || isPowerTool || isScaffold || isNcr
           ? ''
           : extractedHE?.calibrationExpiryDate ||
             extractedLE?.calibrationExpiryDate ||
@@ -5575,7 +6470,14 @@ export function PortalModuleView({
             entry.calExpiry ||
             '',
       operator:
-        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness || isLiftingAcc || isPowerTool || isScaffold
+        isStoreInspection ||
+        isFireExtinguisher ||
+        isElectricPanel ||
+        isSafetyHarness ||
+        isLiftingAcc ||
+        isPowerTool ||
+        isScaffold ||
+        isNcr
           ? ''
           : extractedHE?.operatorLicenseNumber ||
             extractedLE?.operatorLicenseNumber ||
@@ -5584,17 +6486,19 @@ export function PortalModuleView({
             '',
       directCause: entry.directCause || '',
       rootCause: entry.rootCause || '',
-      correctiveAction: entry.correctiveAction || '',
+      correctiveAction: extractedNCR ? extractedNCR.description : entry.correctiveAction || '',
       preventiveAction: entry.preventiveAction || '',
       bodyPart: entry.bodyPart || '',
       injuryNature: entry.injuryNature || '',
       classification:
-        extractedHE?.calibrationCertNumber ||
-        extractedLE?.calibrationCertNumber ||
-        extractedL?.calibrationCertificateNumber ||
-        extractedF?.size ||
-        entry.classification ||
-        '',
+        isNcr
+          ? ''
+          : extractedHE?.calibrationCertNumber ||
+            extractedLE?.calibrationCertNumber ||
+            extractedL?.calibrationCertificateNumber ||
+            extractedF?.size ||
+            entry.classification ||
+            '',
       warningNo: entry.warningNo || 'إنذار #1',
       amount: entry.amount || 0,
       attendance: entry.attendance || entry.quantity || 0,
@@ -5645,6 +6549,8 @@ export function PortalModuleView({
         !isHeavyEquip &&
         !isPowerTool &&
         !isScaffold &&
+        !isNcr &&
+        !isObservation &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -5690,16 +6596,75 @@ export function PortalModuleView({
                   ? `أداة كهربائية (${powerToolData.toolType.trim() || 'أداة'}) — ${powerToolData.toolCode.trim() || 'PT'}`
                   : isScaffold
                     ? `سقالة (${scaffoldData.scaffoldCode.trim() || 'SCF'})${scaffoldData.location.trim() ? ` — ${scaffoldData.location.trim()}` : ''}`
-                    : isFirstAid
-                      ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
-                      : form.title.trim() ||
-                        (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                          ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                          : '');
+                    : isNcr
+                      ? `NCR (${ncrData.ncrCode.trim() || 'NCR'})${ncrData.companyName.trim() ? ` — ${ncrData.companyName.trim()}` : ''}`
+                      : isObservation
+                        ? `ملاحظة سلامة (${obsData.observationCode.trim() || 'OBS'}) — ${getObsClassLabel(obsData.classification)}`
+                        : isFirstAid
+                        ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
+                        : form.title.trim() ||
+                          (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                            ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                            : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isObservation) {
+      const cleanObsCode = obsData.observationCode.trim();
+      if (!cleanObsCode) {
+        setError('يرجى إدخال رقم / كود ملاحظة السلامة.');
+        return;
+      }
+      const dupObs = findDuplicateObsEntry(cleanObsCode, editing?.id);
+      if (dupObs) {
+        setError('هذا الكود مسجّل بالفعل لملاحظة سلامة أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!obsData.observationTime.trim()) {
+        setError('يرجى تحديد وقت الملاحظة.');
+        return;
+      }
+      if (obsData.status === 'Closed' && (!obsData.closureDate.trim() || !obsData.closureTime.trim())) {
+        setError('يرجى تحديد تاريخ ووقت الغلق عند اختيار حالة «مغلق».');
+        return;
+      }
+      if (!obsData.description.trim()) {
+        setError('يرجى إدخال وصف الملاحظة والإجراء التصحيحي.');
+        return;
+      }
+    }
+
+    if (isNcr) {
+      const cleanNcrCode = ncrData.ncrCode.trim();
+      if (!cleanNcrCode) {
+        setError('يرجى إدخال رقم / كود التقرير.');
+        return;
+      }
+      const dupNcr = findDuplicateNcrEntry(cleanNcrCode, editing?.id);
+      if (dupNcr) {
+        setError('هذا الكود مسجّل بالفعل لتقرير عدم مطابقة آخر — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!ncrData.companyName.trim()) {
+        setError('يرجى إدخال اسم الشركة المسؤولة / المقاول.');
+        return;
+      }
+      if (!ncrData.issueDate.trim()) {
+        setError('يرجى تحديد تاريخ الإصدار.');
+        return;
+      }
+      const resolvedNcrStatus = normalizeNcrStatus(ncrData.status || form.status);
+      if (resolvedNcrStatus === 'Closed' && !ncrData.actualClosureDate.trim()) {
+        setError('يرجى تحديد تاريخ الغلق الفعلي عند اختيار حالة «مغلق».');
+        return;
+      }
+      if (!ncrData.description.trim()) {
+        setError('يرجى إدخال وصف عدم المطابقة والإجراء التصحيحي.');
+        return;
+      }
     }
 
     if (isScaffold) {
@@ -6088,7 +7053,9 @@ export function PortalModuleView({
               isLiftingAcc ||
               isHeavyEquip ||
               isPowerTool ||
-              isScaffold
+              isScaffold ||
+              isNcr ||
+              isObservation
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
@@ -6112,28 +7079,34 @@ export function PortalModuleView({
       !isHeavyEquip &&
       !isPowerTool &&
       !isScaffold &&
+      !isNcr &&
+      !isObservation &&
       !isFirstAid &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
-    const finalStatus: PortalEntryStatus = isScaffold
-      ? normalizeScaffoldStatus(scaffoldData.scaffoldStatus || form.status)
-      : isFireExtinguisher
-        ? normalizeFireStatus(form.status)
-        : isLiftingEquip
-          ? normalizeLiftingEquipStatus(form.status)
-          : isHeavyEquip
-            ? normalizeHeavyEquipStatus(form.status)
-            : isPowerTool
-              ? normalizePowerToolStatus(form.status)
-              : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
-                ? form.status === 'Fail'
-                  ? 'Fail'
-                  : 'Pass'
-                : isFirstAid
-                  ? 'Closed'
-                  : form.status;
+    const finalStatus: PortalEntryStatus = isObservation
+      ? normalizeObsStatus(obsData.status)
+      : isNcr
+      ? normalizeNcrStatus(ncrData.status || form.status)
+      : isScaffold
+        ? normalizeScaffoldStatus(scaffoldData.scaffoldStatus || form.status)
+        : isFireExtinguisher
+          ? normalizeFireStatus(form.status)
+          : isLiftingEquip
+            ? normalizeLiftingEquipStatus(form.status)
+            : isHeavyEquip
+              ? normalizeHeavyEquipStatus(form.status)
+              : isPowerTool
+                ? normalizePowerToolStatus(form.status)
+                : isStoreInspection || isElectricPanel || isSafetyHarness || isLiftingAcc
+                  ? form.status === 'Fail'
+                    ? 'Fail'
+                    : 'Pass'
+                  : isFirstAid
+                    ? 'Closed'
+                    : form.status;
 
     const fireStatusNormalized: FireEntryStatus = normalizeFireStatus(finalStatus);
     const cleanedMaintType = fireStatusNormalized === 'InProgress' ? fireData.maintenanceType.trim() : fireData.maintenanceType.trim();
@@ -6695,6 +7668,121 @@ export function PortalModuleView({
       ? buildSafeScaffoldExtraJson(scaffoldPayloadData)
       : '';
 
+    const ncrStatusNormalized: NcrStatus = normalizeNcrStatus(ncrData.status || finalStatus);
+    const ncrIssueDateClean = ncrData.issueDate.trim() || getTodayIso();
+    const ncrClosureDateClean =
+      ncrStatusNormalized === 'Closed'
+        ? ncrData.actualClosureDate.trim() || getTodayIso()
+        : ncrData.actualClosureDate.trim();
+    let normalizedNcrTimeline: NcrTimelineEvent[] = [];
+    if (isNcr) {
+      if (ncrData.timeline.length > 0) {
+        normalizedNcrTimeline = [...ncrData.timeline];
+        const lastEv = normalizedNcrTimeline[normalizedNcrTimeline.length - 1];
+        if (ncrStatusNormalized === 'Closed') {
+          if (!normalizedNcrTimeline.some((ev) => ev.type === 'inspection')) {
+            normalizedNcrTimeline.push({
+              id: `ncr-insp-${Date.now()}`,
+              date: ncrClosureDateClean || getTodayIso(),
+              type: 'inspection',
+              title: 'معاينة التنفيذ والتحقق من الإجراء التصحيحي',
+              status: 'Closed',
+              notes: `الشركة: ${ncrData.companyName.trim()}`,
+            });
+          }
+          if (!lastEv || lastEv.status !== 'Closed' || !normalizedNcrTimeline.some((ev) => ev.type === 'closure')) {
+            normalizedNcrTimeline.push({
+              id: `ncr-close-${Date.now() + 1}`,
+              date: ncrClosureDateClean || getTodayIso(),
+              type: 'closure',
+              title: 'الغلق النهائي لتقرير عدم المطابقة',
+              status: 'Closed',
+              notes: `تاريخ الغلق الفعلي: ${ncrClosureDateClean || getTodayIso()}`,
+            });
+          }
+        } else if (lastEv && lastEv.status === 'Closed') {
+          normalizedNcrTimeline.push({
+            id: `ncr-reopen-${Date.now()}`,
+            date: getTodayIso(),
+            type: 'issue',
+            title: 'إعادة فتح تقرير عدم المطابقة للمتابعة',
+            status: 'Open',
+            notes: ncrData.description.trim() || undefined,
+          });
+        }
+      } else {
+        normalizedNcrTimeline = [
+          {
+            id: `ncr-issue-${Date.now()}`,
+            date: ncrIssueDateClean,
+            type: 'issue',
+            title: 'إصدار تقرير عدم المطابقة',
+            status: 'Open',
+            notes: `الشركة المسؤولة: ${ncrData.companyName.trim()}`,
+          },
+          {
+            id: `ncr-corr-${Date.now() + 1}`,
+            date: ncrIssueDateClean,
+            type: 'corrective',
+            title: 'توثيق الوصف والإجراء التصحيحي المطلوب',
+            notes: ncrData.description.trim(),
+          },
+        ];
+        if (ncrStatusNormalized === 'Closed') {
+          normalizedNcrTimeline.push(
+            {
+              id: `ncr-insp-${Date.now() + 2}`,
+              date: ncrClosureDateClean || getTodayIso(),
+              type: 'inspection',
+              title: 'معاينة التنفيذ والتحقق من الإجراء التصحيحي',
+              status: 'Closed',
+            },
+            {
+              id: `ncr-close-${Date.now() + 3}`,
+              date: ncrClosureDateClean || getTodayIso(),
+              type: 'closure',
+              title: 'الغلق النهائي لتقرير عدم المطابقة',
+              status: 'Closed',
+              notes: `تاريخ الغلق الفعلي: ${ncrClosureDateClean || getTodayIso()}`,
+            },
+          );
+        }
+      }
+    }
+
+    const ncrPayloadData: NcrExtraData = {
+      ncrCode: ncrData.ncrCode.trim(),
+      companyName: ncrData.companyName.trim(),
+      issueDate: ncrIssueDateClean,
+      actualClosureDate: ncrClosureDateClean,
+      status: ncrStatusNormalized,
+      description: ncrData.description.trim(),
+      ncrImages: ncrData.ncrImages.slice(0, 6),
+      timeline: normalizedNcrTimeline,
+    };
+    const ncrExtraJsonStr = isNcr ? buildSafeNcrExtraJson(ncrPayloadData) : '';
+
+    const obsStatusNormalized: ObsStatus = normalizeObsStatus(obsData.status);
+    const obsClassNormalized: ObsClassification = normalizeObsClassification(obsData.classification);
+    const obsPayloadData: ObservationExtraData = {
+      observationCode: obsData.observationCode.trim(),
+      observationTime: obsData.observationTime.trim() || nowTimeHm(),
+      classification: obsClassNormalized,
+      status: obsStatusNormalized,
+      closureDate:
+        obsStatusNormalized === 'Closed'
+          ? obsData.closureDate.trim() || getTodayIso()
+          : obsData.closureDate.trim(),
+      closureTime:
+        obsStatusNormalized === 'Closed'
+          ? obsData.closureTime.trim() || nowTimeHm()
+          : obsData.closureTime.trim(),
+      description: obsData.description.trim(),
+      beforeImages: obsData.beforeImages.slice(0, 6),
+      afterImages: obsData.afterImages.slice(0, 6),
+    };
+    const obsExtraJsonStr = isObservation ? buildSafeObsExtraJson(obsPayloadData) : '';
+
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
@@ -6770,62 +7858,166 @@ export function PortalModuleView({
         );
         setScaffoldLocalVersion((v) => v + 1);
       }
+      if (isNcr) {
+        writeLocalNcrMedia(
+          [editing?.id || '', ncrPayloadData.ncrCode],
+          ncrPayloadData,
+        );
+        setNcrLocalVersion((v) => v + 1);
+      }
       if (isFirstAid) {
         writeLocalFirstAidData(
           [editing?.id || '', firstAidPayloadData.workerCode],
           firstAidPayloadData,
         );
       }
+      if (isObservation) {
+        setSaving(true);
+        setError(null);
+        const obsEntryId = editing?.id || `pub-obs-${Date.now()}`;
+        const localObsRecord: PortalEntry = {
+          id: obsEntryId,
+          module: 'observation',
+          title: resolvedTitle,
+          reference: obsPayloadData.observationCode,
+          itemCode: obsPayloadData.observationCode,
+          location: '',
+          contractor: '',
+          owner: '',
+          workerCode: '',
+          workerName: '',
+          status: obsPayloadData.status,
+          severity: 'Medium',
+          quantity: 1,
+          date: editing?.date || getTodayIso(),
+          closeDate: obsPayloadData.closureDate,
+          dueDate: '',
+          notes: obsPayloadData.description,
+          correctiveAction: obsPayloadData.description,
+          classification: obsPayloadData.classification,
+          extraJson: obsExtraJsonStr,
+          createdBy: editing?.createdBy || (isPublicGuestMode ? 'guest' : 'admin'),
+        };
+        writeLocalObsMedia([obsEntryId, obsPayloadData.observationCode], obsPayloadData);
+        upsertLocalPublicObsEntry(localObsRecord);
+        setObsLocalVersion((v) => v + 1);
+
+        if (!isPublicGuestMode && !obsEntryId.startsWith('pub-obs-')) {
+          try {
+            await savePortalEntry(
+              {
+                module: 'observation',
+                title: localObsRecord.title,
+                reference: obsPayloadData.observationCode,
+                itemCode: obsPayloadData.observationCode,
+                location: '',
+                contractor: '',
+                owner: '',
+                workerCode: '',
+                workerName: '',
+                status: obsPayloadData.status,
+                severity: 'Medium',
+                quantity: 1,
+                date: localObsRecord.date,
+                closeDate: obsPayloadData.closureDate,
+                notes: obsPayloadData.description,
+                correctiveAction: obsPayloadData.description,
+                classification: obsPayloadData.classification,
+                extraJson: obsExtraJsonStr,
+              },
+              editing?.id,
+            );
+          } catch {
+            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
+          }
+        }
+
+        if (isPublicGuestMode) {
+          setGuestFeedback(
+            editing
+              ? `تم تحديث ملاحظة السلامة (${obsPayloadData.observationCode}) وحفظها بنجاح.`
+              : `تم تسجيل ملاحظة السلامة (${obsPayloadData.observationCode}) وحفظها على هذا الجهاز بنجاح.`,
+          );
+          setEditing(null);
+          setObsData({
+            observationCode: generateNextObsCode(),
+            observationTime: nowTimeHm(),
+            classification: 'Unsafe Condition',
+            status: 'Open',
+            closureDate: '',
+            closureTime: '',
+            description: '',
+            beforeImages: [],
+            afterImages: [],
+          });
+        } else {
+          setModalOpen(false);
+          await onRefresh();
+        }
+        setSaving(false);
+        return;
+      }
+
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
-          reference: isScaffold
-            ? scaffoldPayloadData.scaffoldCode
-            : isSafetyHarness
-              ? harnessPayloadData.harnessCode
-              : isLiftingAcc
-                ? liftingAccPayloadData.toolCode
-                : isLiftingEquip
-                  ? liftingEquipPayloadData.equipmentCode
-                  : isHeavyEquip
-                    ? heavyEquipPayloadData.equipmentCode
-                    : isPowerTool
-                      ? powerToolPayloadData.toolCode
-                      : isFirstAid
-                        ? firstAidPayloadData.workerCode
-                        : form.reference,
-          itemCode: isScaffold
-            ? scaffoldPayloadData.scaffoldCode
-            : isSafetyHarness
-              ? harnessPayloadData.harnessCode
-              : isLiftingAcc
-                ? liftingAccPayloadData.toolCode
-                : isLiftingEquip
-                  ? liftingEquipPayloadData.equipmentCode
-                  : isHeavyEquip
-                    ? heavyEquipPayloadData.equipmentCode
-                    : isPowerTool
-                      ? powerToolPayloadData.toolCode
-                      : isFirstAid
-                        ? firstAidPayloadData.workerCode
-                        : form.itemCode,
-          date: isScaffold
-            ? scaffoldPayloadData.erectionDate || getTodayIso()
-            : isSafetyHarness
-              ? harnessPayloadData.inspectionDate
-              : isLiftingAcc
-                ? liftingAccPayloadData.calibrationDate || getTodayIso()
-                : isLiftingEquip
-                  ? liftingEquipPayloadData.calibrationDate || getTodayIso()
-                  : isHeavyEquip
-                    ? heavyEquipPayloadData.calibrationDate || getTodayIso()
-                    : isPowerTool
-                      ? getTodayIso()
-                      : isFirstAid
-                        ? firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso()
-                        : form.date,
-          closeDate: isScaffold ? scaffoldPayloadData.dismantlingDate : form.closeDate,
+          reference: isNcr
+            ? ncrPayloadData.ncrCode
+            : isScaffold
+              ? scaffoldPayloadData.scaffoldCode
+              : isSafetyHarness
+                ? harnessPayloadData.harnessCode
+                : isLiftingAcc
+                  ? liftingAccPayloadData.toolCode
+                  : isLiftingEquip
+                    ? liftingEquipPayloadData.equipmentCode
+                    : isHeavyEquip
+                      ? heavyEquipPayloadData.equipmentCode
+                      : isPowerTool
+                        ? powerToolPayloadData.toolCode
+                        : isFirstAid
+                          ? firstAidPayloadData.workerCode
+                          : form.reference,
+          itemCode: isNcr
+            ? ncrPayloadData.ncrCode
+            : isScaffold
+              ? scaffoldPayloadData.scaffoldCode
+              : isSafetyHarness
+                ? harnessPayloadData.harnessCode
+                : isLiftingAcc
+                  ? liftingAccPayloadData.toolCode
+                  : isLiftingEquip
+                    ? liftingEquipPayloadData.equipmentCode
+                    : isHeavyEquip
+                      ? heavyEquipPayloadData.equipmentCode
+                      : isPowerTool
+                        ? powerToolPayloadData.toolCode
+                        : isFirstAid
+                          ? firstAidPayloadData.workerCode
+                          : form.itemCode,
+          date: isNcr
+            ? ncrPayloadData.issueDate
+            : isScaffold
+              ? scaffoldPayloadData.erectionDate || getTodayIso()
+              : isSafetyHarness
+                ? harnessPayloadData.inspectionDate
+                : isLiftingAcc
+                  ? liftingAccPayloadData.calibrationDate || getTodayIso()
+                  : isLiftingEquip
+                    ? liftingEquipPayloadData.calibrationDate || getTodayIso()
+                    : isHeavyEquip
+                      ? heavyEquipPayloadData.calibrationDate || getTodayIso()
+                      : isPowerTool
+                        ? getTodayIso()
+                        : isFirstAid
+                          ? firstAidPayloadData.injuryTime.slice(0, 10) || getTodayIso()
+                          : form.date,
+          closeDate: isNcr
+            ? ncrPayloadData.actualClosureDate
+            : isScaffold
+              ? scaffoldPayloadData.dismantlingDate
+              : form.closeDate,
           location: isScaffold
             ? scaffoldPayloadData.location
             : isFireExtinguisher
@@ -6836,27 +8028,30 @@ export function PortalModuleView({
                   isLiftingEquip ||
                   isHeavyEquip ||
                   isPowerTool ||
+                  isNcr ||
                   isFirstAid
                 ? ''
                 : form.location,
-          contractor: isScaffold
-            ? scaffoldPayloadData.companyName
-            : isSafetyHarness
-              ? harnessPayloadData.company
-              : isFireExtinguisher
-                ? fireData.company.trim()
-                : isLiftingEquip
-                  ? liftingEquipPayloadData.companyName
-                  : isHeavyEquip
-                    ? heavyEquipPayloadData.companyName
-                    : isPowerTool
-                      ? powerToolPayloadData.companyName
-                      : isFirstAid
-                        ? firstAidPayloadData.companyName
-                        : isElectricPanel || isLiftingAcc
-                          ? ''
-                          : form.contractor,
-          owner: isSafetyHarness || isScaffold
+          contractor: isNcr
+            ? ncrPayloadData.companyName
+            : isScaffold
+              ? scaffoldPayloadData.companyName
+              : isSafetyHarness
+                ? harnessPayloadData.company
+                : isFireExtinguisher
+                  ? fireData.company.trim()
+                  : isLiftingEquip
+                    ? liftingEquipPayloadData.companyName
+                    : isHeavyEquip
+                      ? heavyEquipPayloadData.companyName
+                      : isPowerTool
+                        ? powerToolPayloadData.companyName
+                        : isFirstAid
+                          ? firstAidPayloadData.companyName
+                          : isElectricPanel || isLiftingAcc
+                            ? ''
+                            : form.contractor,
+          owner: isSafetyHarness || isScaffold || isNcr
             ? ''
             : isLiftingAcc
               ? liftingAccPayloadData.inspectorName
@@ -6880,6 +8075,7 @@ export function PortalModuleView({
             isHeavyEquip ||
             isPowerTool ||
             isScaffold ||
+            isNcr ||
             isFirstAid
               ? 'Medium'
               : form.severity,
@@ -6890,6 +8086,7 @@ export function PortalModuleView({
             isSafetyHarness ||
             isLiftingEquip ||
             isScaffold ||
+            isNcr ||
             isFirstAid
               ? ''
               : isLiftingAcc
@@ -6907,7 +8104,8 @@ export function PortalModuleView({
             isLiftingEquip ||
             isHeavyEquip ||
             isPowerTool ||
-            isScaffold
+            isScaffold ||
+            isNcr
               ? ''
               : isFirstAid
                 ? firstAidPayloadData.workerCode
@@ -6920,7 +8118,8 @@ export function PortalModuleView({
             isLiftingEquip ||
             isHeavyEquip ||
             isPowerTool ||
-            isScaffold
+            isScaffold ||
+            isNcr
               ? ''
               : isFirstAid
                 ? firstAidPayloadData.injuredName
@@ -6933,9 +8132,12 @@ export function PortalModuleView({
             isPowerTool ||
             isScaffold
               ? ''
-              : isFirstAid
-                ? firstAidPayloadData.incidentDescription
-                : form.notes,
+              : isNcr
+                ? ncrPayloadData.description
+                : isFirstAid
+                  ? firstAidPayloadData.incidentDescription
+                  : form.notes,
+          correctiveAction: isNcr ? ncrPayloadData.description : form.correctiveAction,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
@@ -6950,14 +8152,17 @@ export function PortalModuleView({
                       isLiftingAcc ||
                       isPowerTool ||
                       isScaffold ||
+                      isNcr ||
                       isFirstAid
                     ? ''
                     : form.operator,
-          dueDate: isLiftingEquip
-            ? liftingEquipPayloadData.operatorLicenseExpiry
-            : isHeavyEquip
-              ? heavyEquipPayloadData.operatorLicenseExpiry
-              : form.dueDate,
+          dueDate: isNcr
+            ? ''
+            : isLiftingEquip
+              ? liftingEquipPayloadData.operatorLicenseExpiry
+              : isHeavyEquip
+                ? heavyEquipPayloadData.operatorLicenseExpiry
+                : form.dueDate,
           bodyPart: isFirstAid ? firstAidPayloadData.injuredBodyPart : form.bodyPart,
           injuryNature: isFirstAid ? firstAidPayloadData.injuryType : form.injuryNature,
           subType: isVehicles
@@ -6966,7 +8171,7 @@ export function PortalModuleView({
               ? fireData.extinguisherType
               : isElectricPanel
                 ? electricData.panelType
-                : isSafetyHarness || isScaffold
+                : isSafetyHarness || isScaffold || isNcr
                   ? ''
                   : isLiftingAcc
                     ? liftingAccPayloadData.accessoryType
@@ -6989,11 +8194,11 @@ export function PortalModuleView({
                   ? heavyEquipPayloadData.calibrationCertNumber
                   : isFirstAid
                     ? firstAidPayloadData.jobTitle
-                    : isScaffold
+                    : isScaffold || isNcr
                       ? ''
                       : form.classification,
           calExpiry:
-            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool || isScaffold || isFirstAid
+            isFireExtinguisher || isElectricPanel || isSafetyHarness || isPowerTool || isScaffold || isNcr || isFirstAid
               ? ''
               : isLiftingAcc
                 ? liftingAccPayloadData.calibrationExpiryDate
@@ -7015,6 +8220,7 @@ export function PortalModuleView({
             isHeavyEquip ||
             isPowerTool ||
             isScaffold ||
+            isNcr ||
             isFirstAid
               ? ''
               : lockedColor,
@@ -7038,11 +8244,13 @@ export function PortalModuleView({
                             ? powerToolExtraJsonStr
                             : isScaffold
                               ? scaffoldExtraJsonStr
-                              : isFirstAid
-                                ? firstAidExtraJsonStr
-                                : Object.keys(extraObj).length > 0
-                                  ? JSON.stringify(extraObj)
-                                  : form.extraJson || '',
+                              : isNcr
+                                ? ncrExtraJsonStr
+                                : isFirstAid
+                                  ? firstAidExtraJsonStr
+                                  : Object.keys(extraObj).length > 0
+                                    ? JSON.stringify(extraObj)
+                                    : form.extraJson || '',
         },
         editing?.id,
       );
@@ -7107,6 +8315,13 @@ export function PortalModuleView({
           scaffoldPayloadData,
         );
         setScaffoldLocalVersion((v) => v + 1);
+      }
+      if (isNcr && savedId) {
+        writeLocalNcrMedia(
+          [savedId, ncrPayloadData.ncrCode],
+          ncrPayloadData,
+        );
+        setNcrLocalVersion((v) => v + 1);
       }
       if (isFirstAid && savedId) {
         writeLocalFirstAidData([savedId, firstAidPayloadData.workerCode], firstAidPayloadData);
@@ -7664,6 +8879,346 @@ export function PortalModuleView({
         '_',
       );
       a.download = `qr-scaffold-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const getObsPublicPageUrl = () =>
+    `${window.location.origin}/?module=observation&mode=report&public=1`;
+
+  const handleObsFiles = async (
+    field: 'beforeImages' | 'afterImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const existingCount = obsData[field].length;
+    const remainingSlots = Math.max(0, 6 - existingCount);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setObsData((prev) => ({
+        ...prev,
+        [field]: [...prev[field], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (field === 'beforeImages' && obsBeforeInputRef.current) {
+        obsBeforeInputRef.current.value = '';
+      }
+      if (field === 'afterImages' && obsAfterInputRef.current) {
+        obsAfterInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openObsLightbox = (
+    entry: PortalEntry | null,
+    oData: ObservationExtraData,
+    targetSrc: string,
+  ) => {
+    const allImages = [
+      ...oData.beforeImages.map((src, i) => ({
+        src,
+        label: `صورة الحالة (قبل التصحيح) ${i + 1} / ${oData.beforeImages.length}`,
+      })),
+      ...oData.afterImages.map((src, i) => ({
+        src,
+        label: `صورة بعد الغلق (بعد التصحيح) ${i + 1} / ${oData.afterImages.length}`,
+      })),
+    ];
+    if (allImages.length === 0) return;
+    const idx = Math.max(0, allImages.findIndex((item) => item.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: allImages.map((x) => x.src),
+      labels: allImages.map((x) => x.label),
+      index: idx,
+      title: `ملاحظة سلامة ${oData.observationCode || ''} — ${getObsClassLabel(oData.classification)}`,
+      refCode: oData.observationCode || entry?.reference || 'OBS',
+    });
+  };
+
+  const handleDownloadObsQrPng = (
+    wrapRef: { current: HTMLDivElement | null },
+    codeLabel: string,
+    subtitleText: string,
+  ) => {
+    const svg = wrapRef.current?.querySelector('svg');
+    if (!svg) return;
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(svg);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(codeLabel, 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(subtitleText, 240, 508);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO SAFETY OBSERVATIONS QR', 240, 536);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const safeName = codeLabel.replace(/[^a-zA-Z0-9-_]/g, '_') || 'observations';
+      a.download = `qr-safety-observations-${safeName}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const handlePrintObsQr = () => {
+    setObsQrModalOpen(true);
+    setTimeout(() => {
+      window.print();
+    }, 200);
+  };
+
+  const handleNcrFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 6 - ncrData.ncrImages.length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) للتقرير.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setNcrData((prev) => ({
+        ...prev,
+        ncrImages: [...prev.ncrImages, ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (ncrImgInputRef.current) {
+        ncrImgInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openNcrLightbox = (
+    entry: PortalEntry,
+    nData: NcrExtraData,
+    targetSrc: string,
+  ) => {
+    if (nData.ncrImages.length === 0) return;
+    const idx = Math.max(0, nData.ncrImages.findIndex((src) => src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: nData.ncrImages,
+      labels: nData.ncrImages.map((_, i) => `صورة توثيق عدم المطابقة (${i + 1} / ${nData.ncrImages.length})`),
+      index: idx,
+      title: `تقرير عدم مطابقة ${nData.ncrCode} — ${nData.companyName || ''}`,
+      refCode: nData.ncrCode || entry.reference || entry.id.slice(0, 10),
+    });
+  };
+
+  const handleOpenNcrProfile = (entry: PortalEntry) => {
+    const nd = extractNcrData(entry);
+    const currentStatus = nd.status || normalizeNcrStatus(entry.status);
+    setNcrTimelineMsg(null);
+    setNewNcrTimelineType(currentStatus === 'Closed' ? 'inspection' : 'closure');
+    setNewNcrTimelineDate(getTodayIso());
+    setNewNcrTimelineStatus(currentStatus);
+    setNewNcrTimelineTitle('');
+    setNewNcrTimelineBy('');
+    setNewNcrTimelineNotes('');
+    setViewingNcrEntry(entry);
+  };
+
+  const handleAddNcrTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractNcrData(targetEntry);
+    const evDate = newNcrTimelineDate || getTodayIso();
+    const resolvedStatus: NcrStatus =
+      newNcrTimelineType === 'closure' ? 'Closed' : newNcrTimelineStatus;
+    const resolvedTitle =
+      newNcrTimelineTitle.trim() ||
+      `${NCR_TIMELINE_LABELS[newNcrTimelineType]} — ${currentData.ncrCode}`;
+
+    const newEv: NcrTimelineEvent = {
+      id: `ncr-ev-${Date.now()}`,
+      date: evDate,
+      type: newNcrTimelineType,
+      title: resolvedTitle,
+      status: resolvedStatus,
+      performedBy: newNcrTimelineBy.trim() || undefined,
+      notes: newNcrTimelineNotes.trim() || undefined,
+    };
+
+    const nextClosureDate =
+      resolvedStatus === 'Closed'
+        ? currentData.actualClosureDate || evDate
+        : currentData.actualClosureDate;
+
+    const updatedData: NcrExtraData = {
+      ...currentData,
+      actualClosureDate: nextClosureDate,
+      status: resolvedStatus,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingNcrTimeline(true);
+    setNcrTimelineMsg(null);
+
+    const keys = [targetEntry.id, currentData.ncrCode, targetEntry.reference || ''];
+    writeLocalNcrMedia(keys, updatedData);
+    setNcrLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafeNcrExtraJson(updatedData);
+    setViewingNcrEntry({
+      ...targetEntry,
+      contractor: currentData.companyName,
+      closeDate: nextClosureDate,
+      status: resolvedStatus,
+      notes: currentData.description,
+      correctiveAction: currentData.description,
+      extraJson: nextExtraJson,
+    });
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'ncr',
+            title: targetEntry.title,
+            reference: currentData.ncrCode,
+            itemCode: currentData.ncrCode,
+            location: '',
+            contractor: currentData.companyName,
+            owner: '',
+            workerCode: '',
+            workerName: '',
+            status: resolvedStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: currentData.issueDate || targetEntry.date || getTodayIso(),
+            notes: currentData.description,
+            correctiveAction: currentData.description,
+            dueDate: '',
+            closeDate: nextClosureDate,
+            closedByCompany: '',
+            colorCode: '',
+            serial: '',
+            calExpiry: '',
+            operator: '',
+            subType: '',
+            classification: '',
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setNcrTimelineMsg('تم تحديث حالة وتفاصيل تقرير عدم المطابقة في الخط الزمني بنجاح.');
+    } catch {
+      setNcrTimelineMsg('تم حفظ الإجراء محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewNcrTimelineTitle('');
+      setNewNcrTimelineNotes('');
+      setSavingNcrTimeline(false);
+    }
+  };
+
+  const handleDownloadNcrQrPng = (entry: PortalEntry, nData: NcrExtraData) => {
+    const svgEl = ncrQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(nData.ncrCode || entry.reference || '#NCR', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(
+        `${nData.companyName || '—'} · ${getNcrStatusLabel(nData.status)}`,
+        240,
+        510,
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO NCR QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (nData.ncrCode || entry.reference || 'ncr').replace(
+        /[^a-zA-Z0-9-_]/g,
+        '_',
+      );
+      a.download = `qr-ncr-${fileCode}.png`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -9021,6 +10576,11 @@ export function PortalModuleView({
   const handleDelete = async (entry: PortalEntry) => {
     if (!window.confirm(`هل تريد حذف "${entry.title}"؟`)) return;
     try {
+      if (isObservation && entry.id.startsWith('pub-obs-')) {
+        deleteLocalPublicObsEntry(entry.id);
+        setObsLocalVersion((v) => v + 1);
+        return;
+      }
       await deletePortalEntry(entry.id);
       await onRefresh();
     } catch (err) {
@@ -9033,8 +10593,39 @@ export function PortalModuleView({
       ? 'WorkerCode,InjuredName,JobTitle,Company,InjuryTime,InjuryType,BodyPart,ActionTaken,FirstAider,DispensedMedication,DispensedQty,InductionStatus,IncidentDescription'
       : isScaffold
         ? 'ScaffoldCode,Company,Location,Building,Floor,ErectionDate,DismantlingDate,Status'
-        : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
+        : isNcr
+          ? 'NcrCode,CompanyName,IssueDate,ActualClosureDate,Status,Description'
+          : isObservation
+            ? 'ObservationCode,ObservationTime,Classification,Status,ClosureDate,ClosureTime,Description'
+            : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
     const rows = filtered.map((e) => {
+      if (isObservation) {
+        const obsCsv = extractObsData(e);
+        return [
+          obsCsv.observationCode,
+          obsCsv.observationTime || '',
+          getObsClassLabel(obsCsv.classification),
+          getObsStatusLabel(obsCsv.status),
+          obsCsv.closureDate || 'لم يُغلق بعد',
+          obsCsv.closureTime || '',
+          obsCsv.description,
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
+      if (isNcr) {
+        const ncrCsv = extractNcrData(e);
+        return [
+          ncrCsv.ncrCode,
+          ncrCsv.companyName,
+          ncrCsv.issueDate,
+          ncrCsv.actualClosureDate || 'لم يُغلق بعد',
+          getNcrStatusLabel(ncrCsv.status || normalizeNcrStatus(e.status)),
+          ncrCsv.description,
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
       if (isFirstAid) {
         const faCsv = extractFirstAidData(e);
         const indCsv = lookupFirstAidWorkerAndInduction(faCsv.injuredName, faCsv.workerCode);
@@ -9112,9 +10703,536 @@ export function PortalModuleView({
     URL.revokeObjectURL(url);
   };
 
+  const obsPublicUrl = getObsPublicPageUrl();
+
+  const obsFormFieldsJsx = isObservation ? (
+    <div className="space-y-4">
+      {/* Box 1: Unique Observation Code */}
+      <div
+        className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+          duplicateObsMatch ? 'border-rose-400/75' : 'border-white/20'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-amber-300">
+            رقم الملاحظة / الكود (فريد وغير مكرر — Unique) *
+          </label>
+          {obsData.observationCode.trim() && !duplicateObsMatch && (
+            <span className="text-[11px] font-bold text-emerald-300">
+              كود متاح وفريد ✓
+            </span>
+          )}
+        </div>
+        <input
+          type="text"
+          required
+          dir="ltr"
+          value={obsData.observationCode}
+          onChange={(e) => {
+            const val = e.target.value;
+            setObsData((prev) => ({ ...prev, observationCode: val }));
+            setForm((p) => ({ ...p, reference: val, itemCode: val }));
+          }}
+          placeholder="#OBS-1001"
+          className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 text-white placeholder:text-slate-400 border ${
+            duplicateObsMatch ? 'border-rose-400' : 'border-white/20'
+          }`}
+        />
+        {duplicateObsMatch && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-bold">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+            <span>هذا الكود مسجّل بالفعل لملاحظة سلامة أخرى — لا يمكن تكرار الكود</span>
+          </div>
+        )}
+      </div>
+
+      {/* Box 2: Observation Time */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          وقت تسجيل الملاحظة *
+        </label>
+        <input
+          type="time"
+          required
+          dir="ltr"
+          value={obsData.observationTime}
+          onChange={(e) => setObsData((prev) => ({ ...prev, observationTime: e.target.value }))}
+          className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+        />
+      </div>
+
+      {/* Box 3: Two-Option Classification ONLY (Unsafe Condition / Unsafe Act) */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+        <label className="block text-xs font-bold text-amber-300">
+          تصنيف الملاحظة *
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setObsData((prev) => ({ ...prev, classification: 'Unsafe Condition' }));
+              setForm((p) => ({ ...p, classification: 'Unsafe Condition' }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              obsData.classification === 'Unsafe Condition'
+                ? 'bg-amber-500/30 border-amber-400 text-amber-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            ظرف غير آمن
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setObsData((prev) => ({ ...prev, classification: 'Unsafe Act' }));
+              setForm((p) => ({ ...p, classification: 'Unsafe Act' }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              obsData.classification === 'Unsafe Act'
+                ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            سلوك غير آمن
+          </button>
+        </div>
+      </div>
+
+      {/* Box 4: Two-Option Status ONLY (Open / Closed) */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+        <label className="block text-xs font-bold text-amber-300">
+          حالة الملاحظة *
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setObsData((prev) => ({ ...prev, status: 'Open' }));
+              setForm((p) => ({ ...p, status: 'Open' }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              obsData.status === 'Open'
+                ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            مفتوح
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const today = getTodayIso();
+              const hm = nowTimeHm();
+              setObsData((prev) => ({
+                ...prev,
+                status: 'Closed',
+                closureDate: prev.closureDate || today,
+                closureTime: prev.closureTime || hm,
+              }));
+              setForm((p) => ({ ...p, status: 'Closed', closeDate: p.closeDate || today }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              obsData.status === 'Closed'
+                ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            مغلق
+          </button>
+        </div>
+      </div>
+
+      {/* Box 5 & 6: Closure Date & Closure Time */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-bold text-amber-300">
+            تاريخ الغلق {obsData.status === 'Closed' ? '*' : '(اختياري عند الفتح)'}
+          </label>
+          <input
+            type="date"
+            required={obsData.status === 'Closed'}
+            dir="ltr"
+            value={obsData.closureDate}
+            onChange={(e) => {
+              const val = e.target.value;
+              setObsData((prev) => ({ ...prev, closureDate: val }));
+              setForm((p) => ({ ...p, closeDate: val }));
+            }}
+            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+          />
+        </div>
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-bold text-amber-300">
+            وقت الغلق {obsData.status === 'Closed' ? '*' : '(اختياري عند الفتح)'}
+          </label>
+          <input
+            type="time"
+            required={obsData.status === 'Closed'}
+            dir="ltr"
+            value={obsData.closureTime}
+            onChange={(e) => setObsData((prev) => ({ ...prev, closureTime: e.target.value }))}
+            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+          />
+        </div>
+      </div>
+
+      {/* Box 7: Description & Corrective Action */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          وصف الملاحظة والإجراء التصحيحي *
+        </label>
+        <textarea
+          rows={3}
+          required
+          value={obsData.description}
+          onChange={(e) => {
+            const val = e.target.value;
+            setObsData((prev) => ({ ...prev, description: val }));
+            setForm((p) => ({ ...p, notes: val, correctiveAction: val }));
+          }}
+          placeholder="اشرح ملاحظة السلامة المرصودة بدقة والإجراء التصحيحي المطلوب أو المنفّذ..."
+          className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+        />
+      </div>
+
+      {/* Box 8: Before Images (صورة الحالة — قبل التصحيح) */}
+      <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-amber-300">
+            صورة الحالة — قبل التصحيح (متعدد)
+          </label>
+          <span className="text-[11px] font-mono font-bold text-amber-200">
+            {obsData.beforeImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingObsBefore(true);
+          }}
+          onDragLeave={() => setIsDraggingObsBefore(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingObsBefore(false);
+            void handleObsFiles('beforeImages', e.dataTransfer.files);
+          }}
+          onClick={() => obsBeforeInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingObsBefore
+              ? 'border-amber-400 bg-amber-500/15'
+              : 'border-white/25 bg-slate-900/50 hover:border-amber-400/60'
+          }`}
+        >
+          <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1" />
+          <div className="text-xs font-bold text-slate-200">
+            {compressingImgs ? 'جاري ضغط الصور...' : 'اسحب صور الحالة (قبل التصحيح) هنا أو اضغط للاختيار'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ضغط تلقائي (JPG / PNG / WebP) — حتى 6 صور
+          </div>
+          <input
+            ref={obsBeforeInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleObsFiles('beforeImages', e.target.files)}
+          />
+        </div>
+        {obsData.beforeImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            {obsData.beforeImages.map((src, idx) => (
+              <div
+                key={`obs-before-form-${idx}`}
+                className="relative aspect-square rounded-xl overflow-hidden border border-amber-400/40 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openObsLightbox(editing, obsData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="معاينة الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`قبل التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setObsData((prev) => ({
+                      ...prev,
+                      beforeImages: prev.beforeImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Box 9: After Images (صورة بعد الغلق — بعد التصحيح) */}
+      <div className="bg-slate-950/45 border border-emerald-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-emerald-300">
+            صورة بعد الغلق — بعد التصحيح (متعدد)
+          </label>
+          <span className="text-[11px] font-mono font-bold text-emerald-200">
+            {obsData.afterImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingObsAfter(true);
+          }}
+          onDragLeave={() => setIsDraggingObsAfter(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingObsAfter(false);
+            void handleObsFiles('afterImages', e.dataTransfer.files);
+          }}
+          onClick={() => obsAfterInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingObsAfter
+              ? 'border-emerald-400 bg-emerald-500/15'
+              : 'border-white/25 bg-slate-900/50 hover:border-emerald-400/60'
+          }`}
+        >
+          <Upload className="w-5 h-5 mx-auto text-emerald-300 mb-1" />
+          <div className="text-xs font-bold text-slate-200">
+            {compressingImgs ? 'جاري ضغط الصور...' : 'اسحب صور بعد الغلق (بعد التصحيح) هنا أو اضغط للاختيار'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ضغط تلقائي (JPG / PNG / WebP) — حتى 6 صور
+          </div>
+          <input
+            ref={obsAfterInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleObsFiles('afterImages', e.target.files)}
+          />
+        </div>
+        {obsData.afterImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            {obsData.afterImages.map((src, idx) => (
+              <div
+                key={`obs-after-form-${idx}`}
+                className="relative aspect-square rounded-xl overflow-hidden border border-emerald-400/40 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openObsLightbox(editing, obsData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="معاينة الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`بعد التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setObsData((prev) => ({
+                      ...prev,
+                      afterImages: prev.afterImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className="space-y-5">
-      {/* Header */}
+      {/* Isolated Guest Quick Reporting View (Navigation Lock — Zero Sidebar / Zero Nav Links) */}
+      {isPublicGuestMode && isObservation && (
+        <div className="space-y-5">
+          {/* Calm Quick Reporting Banner */}
+          <div className="no-print bg-slate-900/65 backdrop-blur-md border border-amber-400/40 rounded-2xl p-5 text-white shadow-xl flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="bg-white border border-[#e2bc4b] rounded-xl px-2.5 py-1 shrink-0">
+                <RmedLogo variant="light" size="badgeSm" />
+              </div>
+              <div>
+                <h1 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-[#f97316]" />
+                  <span>ملاحظات السلامة · Safety Observations</span>
+                </h1>
+                <p className="text-xs sm:text-sm font-semibold text-amber-200 mt-1">
+                  وضع الإبلاغ السريع — يمكنك تسجيل أو تحديث ملاحظة السلامة مباشرة
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setObsQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-white/10 border border-white/20 text-white hover:bg-white/15 cursor-pointer"
+            >
+              <QrCode className="w-4 h-4 text-amber-300" />
+              رمز QR الصفحة
+            </button>
+          </div>
+
+          {/* Inline Guest Observation Reporting / Editing Form */}
+          <div className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 sm:p-6 text-white shadow-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/15">
+              <h2 className="text-base font-extrabold text-white">
+                {editing ? `تعديل ملاحظة السلامة (${obsData.observationCode})` : 'تسجيل ملاحظة سلامة جديدة'}
+              </h2>
+              {editing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditing(null);
+                    setError(null);
+                    setGuestFeedback(null);
+                    setObsData({
+                      observationCode: generateNextObsCode(),
+                      observationTime: nowTimeHm(),
+                      classification: 'Unsafe Condition',
+                      status: 'Open',
+                      closureDate: '',
+                      closureTime: '',
+                      description: '',
+                      beforeImages: [],
+                      afterImages: [],
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-white/10 border border-white/20 text-slate-200 hover:bg-white/15 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  ملاحظة جديدة
+                </button>
+              )}
+            </div>
+
+            {guestFeedback && (
+              <div className="px-4 py-3 text-xs font-bold rounded-xl border border-emerald-400/55 bg-emerald-500/20 text-emerald-100 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                <span>{guestFeedback}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {obsFormFieldsJsx}
+
+              {error && (
+                <div className="px-4 py-3 text-xs font-bold rounded-xl border text-rose-100 bg-rose-500/25 border-rose-400/55 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-white/15">
+                <button
+                  type="submit"
+                  disabled={saving || Boolean(duplicateObsMatch)}
+                  className="inline-flex items-center gap-1.5 px-6 py-2.5 text-sm font-bold text-white rounded-xl bg-[#f97316] hover:bg-[#ea580c] disabled:opacity-60 cursor-pointer shadow-lg"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {saving ? 'جاري الحفظ...' : editing ? 'حفظ التعديلات' : 'إرسال الملاحظة'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Local Device Observations List (View Comparison / Edit — NO nav links or delete) */}
+          {moduleEntries.length > 0 && (
+            <div className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white shadow-xl space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-amber-300">
+                  الملاحظات المسجّلة على هذا الجهاز ({moduleEntries.length})
+                </h3>
+                <span className="text-[11px] text-slate-300">
+                  يمكنك عرض المقارنة أو تحديث حالة الغلق وصور بعد التصحيح
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {moduleEntries.map((item) => {
+                  const od = extractObsData(item);
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-slate-950/50 border border-white/15 rounded-xl p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {od.observationCode}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                              od.classification === 'Unsafe Act'
+                                ? 'bg-rose-500/20 border-rose-400/50 text-rose-100'
+                                : 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                            }`}
+                          >
+                            {getObsClassLabel(od.classification)}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                              od.status === 'Closed'
+                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                : 'bg-rose-500/20 border-rose-400/50 text-rose-100'
+                            }`}
+                          >
+                            {getObsStatusLabel(od.status)}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-200 line-clamp-2">{od.description || '—'}</p>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                        <span className="text-[11px] font-mono text-slate-400" dir="ltr">
+                          {od.observationTime || '—'} · قبل:{od.beforeImages.length} / بعد:{od.afterImages.length}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setViewingObsEntry(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditing(item);
+                              setObsData(od);
+                              setError(null);
+                              setGuestFeedback(null);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-white hover:bg-white/15 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            تعديل
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Header (hidden in isolated Guest Quick Reporting Mode) */}
+      {!(isPublicGuestMode && isObservation) && (
+      <>
       <div
         className={`no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4 ${
           isDarkGlass
@@ -9137,6 +11255,7 @@ export function PortalModuleView({
             {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
             {isFirstAid && <Stethoscope className="w-6 h-6 text-[#f97316]" />}
             {isScaffold && <Building2 className="w-6 h-6 text-[#f97316]" />}
+            {(isNcr || isObservation) && <ShieldAlert className="w-6 h-6 text-[#f97316]" />}
             <span>{isFirstAid ? 'سجل الإسعافات الأولية والعيادة' : meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -9163,7 +11282,11 @@ export function PortalModuleView({
                                 ? 'NEWKAIRO • سجل الإسعافات الأولية والعيادة: ربط تلقائي بالتوعية والسلامة، تعبئة بيانات المصاب، وصرف العلاج مع الخصم التلقائي من رصيد العيادة'
                                 : isScaffold
                                   ? 'NEWKAIRO • فحص السقالات: كود فريد غير مكرر، اسم الشركة، المكان والمبنى والدور، تاريخ الإنشاء والفك، الحالة (كارت أخضر / كارت أحمر / تحت الفك أو الصيانة)، الصور، الخط الزمني وQR'
-                                  : meta.description}
+                                  : isNcr
+                                    ? 'NEWKAIRO • تقارير عدم المطابقة (NCR): كود فريد غير مكرر، اسم الشركة المسؤولة، تاريخ الإصدار والغلق الفعلي، الحالة (مفتوح / مغلق)، وصف عدم المطابقة والإجراء التصحيحي، الصور والخط الزمني وQR'
+                                    : isObservation
+                                      ? 'NEWKAIRO • ملاحظات السلامة: كود فريد غير مكرر، وقت الملاحظة، التصنيف (ظرف غير آمن / سلوك غير آمن)، الحالة (مفتوح / مغلق)، مقارنة صور قبل وبعد الغلق، وQR الصفحة العامة للإبلاغ السريع'
+                                      : meta.description}
           </p>
         </div>
 
@@ -9193,6 +11316,17 @@ export function PortalModuleView({
             <Printer className="w-4 h-4" />
             طباعة
           </button>
+          {isObservation && (
+            <button
+              type="button"
+              onClick={() => setObsQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 whitespace-nowrap cursor-pointer"
+              title="عرض وتحميل وطباعة QR الصفحة العامة لملاحظات السلامة"
+            >
+              <QrCode className="w-4 h-4" />
+              QR الصفحة العامة
+            </button>
+          )}
           <button
             type="button"
             onClick={openAdd}
@@ -9221,7 +11355,11 @@ export function PortalModuleView({
                                 ? 'تسجيل حالة إسعافات أولية جديدة'
                                 : isScaffold
                                   ? 'تسجيل فحص سقالة جديدة'
-                                  : 'إضافة سجل جديد'}
+                                  : isNcr
+                                    ? 'تسجيل تقرير عدم مطابقة جديد'
+                                    : isObservation
+                                      ? 'تسجيل ملاحظة سلامة جديدة'
+                                      : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -9264,7 +11402,11 @@ export function PortalModuleView({
                                   ? 'إجمالي حالات الإسعافات الأولية'
                                   : isScaffold
                                     ? 'إجمالي السقالات'
-                                    : 'إجمالي السجلات'}
+                                    : isNcr
+                                      ? 'إجمالي تقارير عدم المطابقة'
+                                      : isObservation
+                                        ? 'إجمالي الملاحظات'
+                                        : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -9584,6 +11726,55 @@ export function PortalModuleView({
               </div>
             </div>
           </>
+        ) : isNcr ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مفتوح</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {ncrStats.openCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مغلق</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {ncrStats.closedCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">نسبة الإغلاق والصور</div>
+              <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
+                {ncrStats.closePct}%
+              </div>
+              <div className="text-[11px] text-amber-300 mt-0.5 font-mono">
+                صور موثقة: {ncrStats.totalPhotos}
+              </div>
+            </div>
+          </>
+        ) : isObservation ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مفتوح</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {obsStats.openCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مغلق</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {obsStats.closedCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">التصنيف والصور</div>
+              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                <span className="text-amber-300">ظرف: {obsStats.unsafeConditionCount}</span>
+                <span className="text-rose-300">سلوك: {obsStats.unsafeActCount}</span>
+              </div>
+              <div className="text-[11px] text-sky-300 mt-1 font-mono">
+                صور موثقة: {obsStats.totalPhotos}
+              </div>
+            </div>
+          </>
         ) : isInspection ? (
           <>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -9882,7 +12073,11 @@ export function PortalModuleView({
                                     ? 'بحث باسم المصاب، الكود، المهنة، الشركة، نوع الإصابة، الجزء المصاب، المسعف، العلاج...'
                                     : isScaffold
                                       ? 'بحث بكود السقالة، اسم الشركة، المكان، المبنى، الدور، تاريخ الإنشاء أو الفك...'
-                                      : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                                      : isNcr
+                                        ? 'بحث برقم التقرير / الكود، اسم الشركة، تاريخ الإصدار، تاريخ الغلق الفعلي، الوصف...'
+                                        : isObservation
+                                          ? 'بحث بالكود، الوقت، التصنيف (ظرف / سلوك غير آمن)، تاريخ أو وقت الغلق، الوصف...'
+                                          : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -9903,7 +12098,12 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isFireExtinguisher || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold ? (
+              {isNcr || isObservation ? (
+                <>
+                  <option value="Open" className="bg-slate-900 text-white">مفتوح</option>
+                  <option value="Closed" className="bg-slate-900 text-white">مغلق</option>
+                </>
+              ) : isFireExtinguisher || isLiftingEquip || isHeavyEquip || isPowerTool || isScaffold ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">
                     {isScaffold ? 'مقبول / كارت أخضر' : 'مقبول'}
@@ -11203,6 +13403,276 @@ export function PortalModuleView({
               </tbody>
             </table>
           </div>
+        ) : isNcr ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الشركة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الإصدار</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الغلق الفعلي</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الصور المرفقة</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const nd = extractNcrData(item);
+                  const nStatus = nd.status || normalizeNcrStatus(item.status);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                        {nd.ncrCode}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-bold text-white">
+                        {nd.companyName || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {nd.issueDate || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs" dir="ltr">
+                        {nd.actualClosureDate ? (
+                          <span className="text-emerald-200 font-semibold">{nd.actualClosureDate}</span>
+                        ) : (
+                          <span className="text-slate-400 font-sans text-[11px]">لم يُغلق بعد</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {nStatus === 'Closed' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مفتوح
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {nd.ncrImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {nd.ncrImages.slice(0, 3).map((src, idx) => (
+                              <button
+                                key={`ncr-tbl-img-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openNcrLightbox(item, nd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض الصورة ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`توثيق NCR ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {nd.ncrImages.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => openNcrLightbox(item, nd, nd.ncrImages[3])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                                title="عرض باقي الصور"
+                              >
+                                +{nd.ncrImages.length - 3}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenNcrProfile(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض التفاصيل والمتابعة والخط الزمني وQR"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isObservation ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الوقت</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التصنيف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الغلق</th>
+                  <th className="py-3 px-4 whitespace-nowrap">وقت الغلق</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صورة الحالة (قبل)</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صورة بعد الغلق (بعد)</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const od = extractObsData(item);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                        {od.observationCode}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {od.observationTime || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {od.classification === 'Unsafe Act' ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            سلوك غير آمن
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-100 text-xs font-bold">
+                            ظرف غير آمن
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {od.status === 'Closed' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مفتوح
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs" dir="ltr">
+                        {od.closureDate ? (
+                          <span className="text-emerald-200 font-semibold">{od.closureDate}</span>
+                        ) : (
+                          <span className="text-slate-400 font-sans text-[11px]">لم يُغلق بعد</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {od.closureTime || '—'}
+                      </td>
+                      <td className="py-3 px-4">
+                        {od.beforeImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صورة
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {od.beforeImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`obs-b-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openObsLightbox(item, od, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-amber-400/45 hover:border-amber-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="عرض صورة قبل التصحيح بملء الشاشة"
+                              >
+                                <img src={src} alt={`قبل ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {od.beforeImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openObsLightbox(item, od, od.beforeImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{od.beforeImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {od.afterImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صورة
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {od.afterImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`obs-a-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openObsLightbox(item, od, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-emerald-400/45 hover:border-emerald-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="عرض صورة بعد التصحيح بملء الشاشة"
+                              >
+                                <img src={src} alt={`بعد ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {od.afterImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openObsLightbox(item, od, od.afterImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-emerald-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{od.afterImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingObsEntry(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض التفاصيل ومقارنة قبل/بعد وQR"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : isElectricPanel ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
@@ -12042,7 +14512,6 @@ export function PortalModuleView({
                     item.location &&
                     activePermitZones.has(item.location.trim().toLowerCase());
                   const expDays = isInspection ? daysUntil(item.calExpiry) : null;
-                  const dueDays = moduleId === 'ncr' && item.status !== 'Closed' ? daysUntil(item.dueDate) : null;
                   const swatch = SAFETY_COLOR_CODES.find((c) => c.value === item.colorCode)?.swatch;
 
                   return (
@@ -12108,26 +14577,12 @@ export function PortalModuleView({
                             {item.attendance || item.quantity} حضور · {item.hours || (item.attendance || item.quantity) * 0.5} س
                           </span>
                         )}
-                        {moduleId === 'ncr' && (
-                          <div className="space-y-0.5">
-                            <span className={`font-bold ${item.classification === 'Critical' ? 'text-red-700' : 'text-slate-600'}`}>
-                              {item.classification === 'Critical' ? 'حرج (Critical)' : 'بسيط (Simple)'}
-                            </span>
-                            {item.dueDate && (
-                              <div className={`font-mono text-[11px] ${dueDays !== null && dueDays < 0 ? 'text-red-700 font-bold' : 'text-slate-500'}`} dir="ltr">
-                                استحقاق: {item.dueDate}
-                                {dueDays !== null && dueDays < 0 ? ` (متأخر ${Math.abs(dueDays)}ي)` : ''}
-                              </div>
-                            )}
-                          </div>
-                        )}
                         {moduleId === 'employee_violation' && (
                           <div>
                             <div className="font-bold text-red-700">{item.subType || 'إنذار كتابي'}</div>
                             <div className="text-[11px] text-slate-500">{item.warningNo}</div>
                           </div>
                         )}
-                        {moduleId === 'observation' && <div>{item.classification || '—'}</div>}
                         {moduleId === 'accident' && <div>{item.injuryNature} · {item.bodyPart}</div>}
                         {moduleId === 'minutes' && <div>{item.quantity} بنود عمل</div>}
                       </td>
@@ -12202,6 +14657,8 @@ export function PortalModuleView({
           </div>
         )}
       </section>
+      </>
+      )}
 
       {/* Printable A4 NCW Form (F-P-SF-01-07) */}
       {printingNcw && (
@@ -15311,6 +17768,647 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Safety Observations Comparison & Details Modal (Before vs After + QR) */}
+      {viewingObsEntry && (() => {
+        const od = extractObsData(viewingObsEntry);
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingObsEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        تفاصيل ملاحظة السلامة ومقارنة قبل وبعد
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {od.observationCode} · {getObsClassLabel(od.classification)} · {getObsStatusLabel(od.status)}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadObsQrPng(
+                        obsCardQrWrapRef,
+                        od.observationCode,
+                        `${getObsClassLabel(od.classification)} · ${getObsStatusLabel(od.status)}`,
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR (PNG)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingObsEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Boxes + Dedicated Page QR */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود الملاحظة والوقت</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {od.observationCode}
+                      </div>
+                      <div className="text-xs font-mono text-sky-200 mt-1.5" dir="ltr">
+                        وقت الرصد: {od.observationTime || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">التصنيف والحالة</div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-3 py-1 rounded-xl border text-xs font-extrabold ${
+                            od.classification === 'Unsafe Act'
+                              ? 'bg-rose-500/25 border-rose-400/55 text-rose-100'
+                              : 'bg-amber-500/25 border-amber-400/55 text-amber-100'
+                          }`}
+                        >
+                          {getObsClassLabel(od.classification)}
+                        </span>
+                        <span
+                          className={`px-3 py-1 rounded-xl border text-xs font-extrabold ${
+                            od.status === 'Closed'
+                              ? 'bg-emerald-500/25 border-emerald-400/55 text-emerald-200'
+                              : 'bg-rose-500/25 border-rose-400/55 text-rose-100'
+                          }`}
+                        >
+                          {getObsStatusLabel(od.status)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">تاريخ ووقت الغلق</div>
+                      <div className="text-xs font-mono text-emerald-200 mt-1.5" dir="ltr">
+                        التاريخ: {od.closureDate || 'لم يُغلق بعد'}
+                      </div>
+                      <div className="text-xs font-mono text-slate-200 mt-1" dir="ltr">
+                        الوقت: {od.closureTime || '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Dedicated Page QR Code */}
+                  <div
+                    ref={obsCardQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={obsPublicUrl}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-bold text-slate-700 mt-1.5 text-center">
+                      QR الإبلاغ السريع
+                    </span>
+                    <span className="text-[9px] font-mono text-slate-500" dir="ltr">
+                      {od.observationCode}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Full Description Box */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <div className="text-xs font-bold text-amber-300">
+                    وصف الملاحظة والإجراء التصحيحي
+                  </div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {od.description || 'لم يُسجّل وصف.'}
+                  </p>
+                </div>
+
+                {/* Side-by-Side Before vs After Comparison */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* BEFORE */}
+                  <div className="bg-slate-950/45 border border-amber-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-amber-300">
+                        قبل — صورة الحالة قبل التصحيح
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-200">
+                        {od.beforeImages.length} صور
+                      </span>
+                    </div>
+                    {od.beforeImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور مسجّلة قبل التصحيح
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {od.beforeImages.map((src, idx) => (
+                          <button
+                            key={`obs-cmp-before-${idx}`}
+                            type="button"
+                            onClick={() => openObsLightbox(viewingObsEntry, od, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-amber-400/40 hover:border-amber-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`قبل التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AFTER */}
+                  <div className="bg-slate-950/45 border border-emerald-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-emerald-300">
+                        بعد — صورة بعد الغلق والتصحيح
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-200">
+                        {od.afterImages.length} صور
+                      </span>
+                    </div>
+                    {od.afterImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور مسجّلة بعد الغلق
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {od.afterImages.map((src, idx) => (
+                          <button
+                            key={`obs-cmp-after-${idx}`}
+                            type="button"
+                            onClick={() => openObsLightbox(viewingObsEntry, od, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-emerald-400/40 hover:border-emerald-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`بعد التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Dedicated Safety Observations Page QR Code Modal (Download PNG + Print) */}
+      {obsQrModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setObsQrModalOpen(false)}
+        >
+          <div
+            className="bg-slate-900/95 backdrop-blur-xl border border-white/20 rounded-2xl max-w-md w-full p-6 text-white shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/15 pb-3">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-[#f97316]" />
+                <h3 className="text-base font-extrabold">QR صفحة ملاحظات السلامة العامة</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setObsQrModalOpen(false)}
+                className="no-print p-1.5 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div
+              ref={obsPageQrWrapRef}
+              className="bg-white rounded-2xl p-6 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b] space-y-2"
+            >
+              <QRCodeSVG
+                value={obsPublicUrl}
+                size={210}
+                level="M"
+                includeMargin={false}
+                bgColor="#ffffff"
+                fgColor="#0b1f3b"
+              />
+              <div className="text-sm font-extrabold text-[#0b1f3b]">
+                الإبلاغ السريع — ملاحظات السلامة
+              </div>
+              <div className="text-[11px] font-bold text-slate-600">
+                RMED V3 · NEWKAIRO Safety Observations
+              </div>
+              <div className="text-[10px] font-mono text-slate-500 break-all text-center" dir="ltr">
+                {obsPublicUrl}
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 text-center leading-relaxed">
+              عند مسح هذا الرمز بأي هاتف أو جهاز، تفتح صفحة ملاحظات السلامة مباشرة في وضع الإبلاغ السريع (مع قفل التنقل لبقية الصفحات لغير الأعضاء المعتمدين).
+            </p>
+
+            <div className="no-print grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadObsQrPng(
+                    obsPageQrWrapRef,
+                    'Safety-Observations',
+                    'وضع الإبلاغ السريع — NEWKAIRO',
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                تحميل QR (PNG)
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintObsQr}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                طباعة QR الملاحظات
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* NCR Details, Follow-Up, Vertical Timeline & QR Modal (ncr only — In-Place) */}
+      {viewingNcrEntry && (() => {
+        const nd = extractNcrData(viewingNcrEntry);
+        const nStatus = nd.status || normalizeNcrStatus(viewingNcrEntry.status);
+        const qrPayload = `${window.location.origin}/?ncr=${encodeURIComponent(nd.ncrCode)}&comp=${encodeURIComponent(nd.companyName || '')}&issue=${encodeURIComponent(nd.issueDate || '')}&close=${encodeURIComponent(nd.actualClosureDate || 'open')}&status=${nStatus}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingNcrEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        تفاصيل ومتابعة تقرير عدم المطابقة (NCR)
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {nd.ncrCode} · {nd.companyName || '—'} · {getNcrStatusLabel(nStatus)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadNcrQrPng(viewingNcrEntry, nd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingNcrEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Specs Boxes + Scannable QR Card */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">رقم التقرير / الكود</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {nd.ncrCode}
+                      </div>
+                      <div className="text-xs font-bold text-sky-200 mt-1.5">
+                        الشركة المسؤولة: {nd.companyName || 'غير محدد'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">تاريخ الإصدار والغلق الفعلي</div>
+                      <div className="text-xs font-mono text-slate-200 mt-1.5" dir="ltr">
+                        الإصدار: {nd.issueDate || '—'}
+                      </div>
+                      <div className="text-xs font-mono text-emerald-200 mt-1" dir="ltr">
+                        الغلق الفعلي: {nd.actualClosureDate || 'لم يُغلق بعد'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة الحالية للتقرير</div>
+                      <div className="mt-2">
+                        {nStatus === 'Closed' ? (
+                          <span className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-extrabold">
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-extrabold">
+                            مفتوح
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Card */}
+                  <div
+                    ref={ncrQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {nd.ncrCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600 text-center">
+                      NEWKAIRO · {nd.companyName || 'NCR'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Full Non-Conformance Description & Corrective Action Box */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <div className="text-xs font-bold text-amber-300">
+                    وصف عدم المطابقة والإجراء التصحيحي المطلوب
+                  </div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {nd.description || 'لم يُسجّل وصف.'}
+                  </p>
+                </div>
+
+                {/* Attached Images Gallery (Clickable to Fullscreen Lightbox) */}
+                <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-300">الصور المرفقة قبل وبعد الغلق</span>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {nd.ncrImages.length} صور
+                    </span>
+                  </div>
+                  {nd.ncrImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة بهذا التقرير</div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                      {nd.ncrImages.map((src, idx) => (
+                        <button
+                          key={`ncr-prof-img-${idx}`}
+                          type="button"
+                          onClick={() => openNcrLightbox(viewingNcrEntry, nd, src)}
+                          className="aspect-square rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                        >
+                          <img src={src} alt={`توثيق NCR ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Simplified Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        الخط الزمني لتقرير عدم المطابقة (إصدار التقرير ← الإجراء التصحيحي ← المعاينة ← الغلق النهائي)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {nd.timeline.length} مراحل
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {nd.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'closure'
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : ev.type === 'inspection'
+                            ? 'bg-sky-400 border-sky-200'
+                            : ev.type === 'corrective'
+                              ? 'bg-amber-400 border-amber-200'
+                              : 'bg-rose-500 border-rose-200';
+                      const labelBadgeCls =
+                        ev.type === 'closure'
+                          ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                          : ev.type === 'inspection'
+                            ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                            : ev.type === 'corrective'
+                              ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                              : 'bg-rose-500/20 border-rose-400/45 text-rose-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {NCR_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Closed'
+                                        ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                        : 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                    }`}
+                                  >
+                                    {getNcrStatusLabel(ev.status)}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.performedBy || ev.notes) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.performedBy && <span>المسؤول: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add Step / Close Report Inline Form */}
+                <form
+                  onSubmit={(ev) => void handleAddNcrTimelineEvent(ev, viewingNcrEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <ShieldAlert className="w-4 h-4" />
+                    <span>تحديث حالة تقرير عدم المطابقة أو إضافة مرحلة متابعة / غلق نهائي</span>
+                  </div>
+
+                  {ncrTimelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {ncrTimelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">المرحلة</label>
+                      <select
+                        value={newNcrTimelineType}
+                        onChange={(e) => {
+                          const t = e.target.value as NcrTimelineEventType;
+                          setNewNcrTimelineType(t);
+                          if (t === 'closure') setNewNcrTimelineStatus('Closed');
+                        }}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="corrective" className="bg-slate-900">الإجراء التصحيحي</option>
+                        <option value="inspection" className="bg-slate-900">المعاينة</option>
+                        <option value="closure" className="bg-slate-900">الغلق النهائي</option>
+                        <option value="issue" className="bg-slate-900">إصدار التقرير / إعادة فتح</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newNcrTimelineDate}
+                        onChange={(e) => setNewNcrTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الحالة الناتجة</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewNcrTimelineStatus('Open')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newNcrTimelineStatus === 'Open'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مفتوح
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewNcrTimelineStatus('Closed')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newNcrTimelineStatus === 'Closed'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مغلق
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={newNcrTimelineTitle}
+                      onChange={(e) => setNewNcrTimelineTitle(e.target.value)}
+                      placeholder="عنوان المرحلة (مثال: معاينة الموقع بعد التصحيح)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newNcrTimelineBy}
+                      onChange={(e) => setNewNcrTimelineBy(e.target.value)}
+                      placeholder="اسم المهندس / المسؤول"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newNcrTimelineNotes}
+                      onChange={(e) => setNewNcrTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات المتابعة أو الغلق النهائي..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingNcrTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingNcrTimeline ? 'جاري التحديث...' : 'إضافة وتحديث الحالة'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -15783,6 +18881,8 @@ export function PortalModuleView({
                 !isHeavyEquip &&
                 !isPowerTool &&
                 !isScaffold &&
+                !isNcr &&
+                !isObservation &&
                 !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -16168,6 +19268,266 @@ export function PortalModuleView({
                         </div>
                       )}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Dedicated Approved Safety Observations Form Boxes ONLY (observation) */}
+              {isObservation && obsFormFieldsJsx}
+
+              {/* Dedicated Approved NCR Form Boxes ONLY (ncr) */}
+              {isNcr && (
+                <div className="space-y-4">
+                  {/* Box 1: Unique NCR Report Code */}
+                  <div
+                    className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                      duplicateNcrMatch ? 'border-rose-400/75' : 'border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        رقم التقرير / الكود (فريد وغير مكرر — Unique) *
+                      </label>
+                      {ncrData.ncrCode.trim() && !duplicateNcrMatch && (
+                        <span className="text-[11px] font-bold text-emerald-300">
+                          كود متاح وفريد ✓
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={ncrData.ncrCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNcrData((prev) => ({ ...prev, ncrCode: val }));
+                        setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                      }}
+                      placeholder="#NCR-1001"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 text-white placeholder:text-slate-400 border ${
+                        duplicateNcrMatch ? 'border-rose-400' : 'border-white/20'
+                      }`}
+                    />
+                    {duplicateNcrMatch && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-bold">
+                        <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+                        <span>هذا الكود مسجّل بالفعل لتقرير عدم مطابقة آخر — لا يمكن تكرار الكود</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 2: Responsible Company / Contractor */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      اسم الشركة المسؤولة / المقاول *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={ncrData.companyName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNcrData((prev) => ({ ...prev, companyName: val }));
+                        setForm((p) => ({ ...p, contractor: val }));
+                      }}
+                      placeholder="أدخل اسم الشركة المسؤولة أو المقاول"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Boxes 3 & 4: Issue Date & Actual Closure Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ الإصدار *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={ncrData.issueDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNcrData((prev) => ({ ...prev, issueDate: val }));
+                          setForm((p) => ({ ...p, date: val }));
+                        }}
+                        className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-emerald-300">
+                          تاريخ الغلق الفعلي {ncrData.status === 'Closed' ? '*' : '(اختياري)'}
+                        </label>
+                        <span className="text-[10px] text-slate-300">
+                          يُسجّل عند إغلاق التقرير فعلياً
+                        </span>
+                      </div>
+                      <input
+                        type="date"
+                        required={ncrData.status === 'Closed'}
+                        value={ncrData.actualClosureDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNcrData((prev) => ({ ...prev, actualClosureDate: val }));
+                          setForm((p) => ({ ...p, closeDate: val }));
+                        }}
+                        className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Box 5: Two-Option NCR Status (Open / Closed) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      حالة التقرير *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNcrData((prev) => ({ ...prev, status: 'Open' }));
+                          setForm((p) => ({ ...p, status: 'Open' }));
+                        }}
+                        className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+                          ncrData.status === 'Open'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مفتوح
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const today = getTodayIso();
+                          setNcrData((prev) => ({
+                            ...prev,
+                            status: 'Closed',
+                            actualClosureDate: prev.actualClosureDate || today,
+                          }));
+                          setForm((p) => ({
+                            ...p,
+                            status: 'Closed',
+                            closeDate: p.closeDate || today,
+                          }));
+                        }}
+                        className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+                          ncrData.status === 'Closed'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg'
+                            : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مغلق
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Box 6: Description & Corrective Action */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      وصف عدم المطابقة والإجراء التصحيحي *
+                    </label>
+                    <textarea
+                      rows={4}
+                      required
+                      value={ncrData.description}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNcrData((prev) => ({ ...prev, description: val }));
+                        setForm((p) => ({ ...p, notes: val, correctiveAction: val }));
+                      }}
+                      placeholder="اكتب وصف عدم المطابقة والإجراء التصحيحي المطلوب أو المنفّذ..."
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Box 7: Multi-Image Upload Before/After Closure */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        صور توثيق عدم المطابقة (قبل وبعد الغلق)
+                      </label>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {ncrData.ncrImages.length} / 6 صور
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingNcrImg(true);
+                      }}
+                      onDragLeave={() => setIsDraggingNcrImg(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingNcrImg(false);
+                        void handleNcrFiles(e.dataTransfer.files);
+                      }}
+                      onClick={() => ncrImgInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingNcrImg
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={ncrImgInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleNcrFiles(e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs ? 'جاري ضغط وتجهيز الصور...' : 'اضغط لرفع صور عدم المطابقة أو اسحبها هنا'}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        يدعم رفع عدة صور معاً قبل وبعد الغلق وتُضغط تلقائياً (حتى 6 صور)
+                      </div>
+                    </div>
+
+                    {ncrData.ncrImages.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        {ncrData.ncrImages.map((src, idx) => (
+                          <div
+                            key={`ncr-form-img-${idx}`}
+                            className="relative group aspect-square rounded-lg overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  ncrData.ncrImages,
+                                  ncrData.ncrImages.map((_, i) => `صورة توثيق NCR ${i + 1}`),
+                                  idx,
+                                  `تقرير عدم مطابقة ${ncrData.ncrCode || ''}`,
+                                  ncrData.ncrCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`توثيق NCR ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNcrData((prev) => ({
+                                  ...prev,
+                                  ncrImages: prev.ncrImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -20732,6 +24092,8 @@ export function PortalModuleView({
                 !isHeavyEquip &&
                 !isPowerTool &&
                 !isScaffold &&
+                !isNcr &&
+                !isObservation &&
                 !isFirstAid && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
@@ -20770,6 +24132,8 @@ export function PortalModuleView({
                 !isHeavyEquip &&
                 !isPowerTool &&
                 !isScaffold &&
+                !isNcr &&
+                !isObservation &&
                 !isFirstAid && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -20921,45 +24285,6 @@ export function PortalModuleView({
               )}
 
               {/* Module-Specific Legacy Fields */}
-              {moduleId === 'ncr' && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">تصنيف الـ NCR</label>
-                      <select
-                        value={form.classification || 'Simple'}
-                        onChange={(e) => setForm((p) => ({ ...p, classification: e.target.value }))}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        <option value="Simple">بسيط (Simple)</option>
-                        <option value="Critical">حرج (Critical)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">تاريخ الاستحقاق (Due Date)</label>
-                      <input
-                        type="date"
-                        value={form.dueDate || ''}
-                        onChange={(e) => setForm((p) => ({ ...p, dueDate: e.target.value }))}
-                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[1, 3, 7, 14].map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, dueDate: addDaysIso(p.date, d) }))}
-                        className="px-2.5 py-1 text-[11px] font-bold bg-white border border-slate-300 rounded hover:border-[#f97316] cursor-pointer"
-                      >
-                        +{d} يوم
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {moduleId === 'contractor_violation' && (
                 <div className="space-y-4">
                   <div className="p-4 bg-rose-500/15 border border-rose-400/35 rounded-2xl">
@@ -21055,27 +24380,6 @@ export function PortalModuleView({
                       </div>
                     )}
                   </div>
-                </div>
-              )}
-
-              {moduleId === 'observation' && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-                  <select
-                    value={form.classification || 'Unsafe Condition'}
-                    onChange={(e) => setForm((p) => ({ ...p, classification: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="Unsafe Condition">ظرف غير آمن (Unsafe Condition)</option>
-                    <option value="Unsafe Act">تصرف غير آمن (Unsafe Act)</option>
-                    <option value="Positive">ملاحظة إيجابية (Positive)</option>
-                  </select>
-                  <input
-                    type="text"
-                    value={form.correctiveAction || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, correctiveAction: e.target.value }))}
-                    placeholder="الإجراء التصحيحي المقترح"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
                 </div>
               )}
 
@@ -21352,6 +24656,8 @@ export function PortalModuleView({
                 !isHeavyEquip &&
                 !isPowerTool &&
                 !isScaffold &&
+                !isNcr &&
+                !isObservation &&
                 !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -21404,7 +24710,9 @@ export function PortalModuleView({
                     (isLiftingEquip && Boolean(duplicateLiftingEquipMatch)) ||
                     (isHeavyEquip && Boolean(duplicateHeavyEquipMatch)) ||
                     (isPowerTool && Boolean(duplicatePowerToolMatch)) ||
-                    (isScaffold && Boolean(duplicateScaffoldMatch))
+                    (isScaffold && Boolean(duplicateScaffoldMatch)) ||
+                    (isNcr && Boolean(duplicateNcrMatch)) ||
+                    (isObservation && Boolean(duplicateObsMatch))
                   }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
