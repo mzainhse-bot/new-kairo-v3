@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   Flame,
+  HardHat,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -939,6 +940,260 @@ function buildSafeElectricExtraJson(data: ElectricPanelExtraData): string {
   return JSON.stringify(base);
 }
 
+type HarnessTimelineEventType = 'entry' | 'inspection' | 'maintenance' | 'replacement';
+
+interface HarnessTimelineEvent {
+  id: string;
+  date: string;
+  type: HarnessTimelineEventType;
+  title: string;
+  status?: 'Pass' | 'Fail';
+  partReplaced?: string;
+  notes?: string;
+  performedBy?: string;
+}
+
+interface SafetyHarnessExtraData {
+  harnessCode: string;
+  company: string;
+  inspectionDate: string;
+  harnessImages: string[];
+  checklistImages: string[];
+  timeline: HarnessTimelineEvent[];
+}
+
+const HARNESS_TIMELINE_LABELS: Record<HarnessTimelineEventType, string> = {
+  entry: 'دخول الموقع',
+  inspection: 'فحص دوري',
+  maintenance: 'صيانة',
+  replacement: 'استبدال قطعة',
+};
+
+const LOCAL_HARNESS_MEDIA_KEY = 'rmed_safety_harness_media_v1';
+
+function normalizeHarnessStatus(raw?: unknown): 'Pass' | 'Fail' {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'fail' || s === 'invalid' || s === 'rejected' || s.includes('مرفوض')) {
+    return 'Fail';
+  }
+  return 'Pass';
+}
+
+function normalizeHarnessCodeKey(raw?: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}
+
+function readLocalHarnessMediaMap(): Record<string, Partial<SafetyHarnessExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_HARNESS_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Partial<SafetyHarnessExtraData>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalHarnessMedia(keys: string[]): Partial<SafetyHarnessExtraData> {
+  const map = readLocalHarnessMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalHarnessMedia(keys: string[], data: SafetyHarnessExtraData): void {
+  try {
+    const map = readLocalHarnessMediaMap();
+    const compact: Partial<SafetyHarnessExtraData> = {
+      harnessCode: data.harnessCode,
+      company: data.company,
+      inspectionDate: data.inspectionDate,
+      harnessImages: data.harnessImages.slice(0, 4),
+      checklistImages: data.checklistImages.slice(0, 4),
+      timeline: data.timeline.slice(-30),
+    };
+    const validKeys = keys.map((k) => k.trim()).filter(Boolean);
+    for (const k of validKeys) {
+      map[k] = compact;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 80) {
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 80));
+      window.localStorage.setItem(LOCAL_HARNESS_MEDIA_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(LOCAL_HARNESS_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow safely
+  }
+}
+
+function extractSafetyHarnessData(entry: PortalEntry): SafetyHarnessExtraData {
+  const parsed = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const dyn = entry as PortalEntry & Record<string, unknown>;
+  const local = readLocalHarnessMedia([
+    entry.id,
+    entry.reference || '',
+    entry.itemCode || '',
+    entry.serial || '',
+  ]);
+
+  const collect = (candidates: unknown[], cap: number): string[] => {
+    const out: string[] = [];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (isValidImageUrl(item) && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    return out.slice(0, cap);
+  };
+
+  const harnessCode = String(
+    local.harnessCode ||
+      parsed.harnessCode ||
+      dyn.harnessCode ||
+      entry.reference ||
+      entry.itemCode ||
+      entry.serial ||
+      `#SH-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const company = String(
+    local.company ||
+      parsed.company ||
+      entry.contractor ||
+      dyn.company ||
+      dyn.companyName ||
+      '',
+  ).trim();
+
+  const inspectionDate = String(
+    local.inspectionDate ||
+      parsed.inspectionDate ||
+      dyn.inspectionDate ||
+      entry.date ||
+      getTodayIso(),
+  )
+    .trim()
+    .slice(0, 10);
+
+  const harnessImages = collect(
+    [
+      local.harnessImages,
+      parsed.harnessImages,
+      dyn.harnessImages,
+      dyn.harnessImgs,
+      parsed.images,
+      dyn.images,
+    ],
+    4,
+  );
+
+  const checklistImages = collect(
+    [
+      local.checklistImages,
+      parsed.checklistImages,
+      dyn.checklistImages,
+      dyn.checkImgs,
+      dyn.checklistImgs,
+    ],
+    4,
+  );
+
+  const rawTimeline =
+    Array.isArray(local.timeline) && local.timeline.length > 0
+      ? local.timeline
+      : Array.isArray(parsed.timeline)
+        ? (parsed.timeline as HarnessTimelineEvent[])
+        : [];
+
+  const hStatus = normalizeHarnessStatus(entry.status);
+
+  const timeline: HarnessTimelineEvent[] =
+    rawTimeline.length > 0
+      ? rawTimeline
+          .map((ev, idx) => ({
+            id: String(ev.id || `sh-ev-${idx}`),
+            date: String(ev.date || inspectionDate).slice(0, 10),
+            type: (['entry', 'inspection', 'maintenance', 'replacement'].includes(String(ev.type))
+              ? ev.type
+              : 'inspection') as HarnessTimelineEventType,
+            title: String(ev.title || HARNESS_TIMELINE_LABELS.inspection),
+            status: ev.status ? normalizeHarnessStatus(ev.status) : undefined,
+            partReplaced: ev.partReplaced ? String(ev.partReplaced) : undefined,
+            notes: ev.notes ? String(ev.notes) : undefined,
+            performedBy: ev.performedBy ? String(ev.performedBy) : undefined,
+          }))
+          .sort((a, b) => a.date.localeCompare(b.date))
+      : [
+          {
+            id: `seed-sh-entry-${entry.id}`,
+            date: entry.date || inspectionDate,
+            type: 'entry',
+            title: 'دخول حزام الأمان إلى الموقع',
+            status: hStatus,
+            notes: [
+              `كود الحزام: ${harnessCode}`,
+              company ? `الشركة: ${company}` : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+          {
+            id: `seed-sh-check-${entry.id}`,
+            date: inspectionDate,
+            type: 'inspection',
+            title: 'آخر فحص مسجّل لحزام الأمان',
+            status: hStatus,
+            notes:
+              hStatus === 'Fail'
+                ? 'نتيجة الفحص: مرفوض — يُمنع الاستخدام لحين الصيانة أو الاستبدال'
+                : 'نتيجة الفحص: مقبول — صالح للعمل على المرتفعات',
+          },
+        ];
+
+  return {
+    harnessCode,
+    company,
+    inspectionDate,
+    harnessImages,
+    checklistImages,
+    timeline,
+  };
+}
+
+function buildSafeHarnessExtraJson(data: SafetyHarnessExtraData): string {
+  const base: Record<string, unknown> = {
+    harnessCode: data.harnessCode,
+    company: data.company,
+    inspectionDate: data.inspectionDate,
+    timeline: data.timeline.slice(-20),
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.harnessImages.length > 0) {
+    tryAttach('harnessImages', data.harnessImages.slice(0, 4));
+  }
+  if (data.checklistImages.length > 0) {
+    tryAttach('checklistImages', data.checklistImages.slice(0, 4));
+  }
+  return JSON.stringify(base);
+}
+
 function normalizeArabicLookup(text?: string): string {
   return String(text || '')
     .trim()
@@ -999,8 +1254,14 @@ export function PortalModuleView({
   const isStoreInspection = moduleId === 'store_inspection';
   const isFireExtinguisher = moduleId === 'fire_extinguishers';
   const isElectricPanel = moduleId === 'electric_panels';
+  const isSafetyHarness = moduleId === 'safety_harness';
   const isDarkGlass =
-    isViolations || isVehicles || isStoreInspection || isFireExtinguisher || isElectricPanel;
+    isViolations ||
+    isVehicles ||
+    isStoreInspection ||
+    isFireExtinguisher ||
+    isElectricPanel ||
+    isSafetyHarness;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -1012,8 +1273,10 @@ export function PortalModuleView({
   const [viewingStoreEntry, setViewingStoreEntry] = useState<PortalEntry | null>(null);
   const [viewingFireEntry, setViewingFireEntry] = useState<PortalEntry | null>(null);
   const [viewingElectricEntry, setViewingElectricEntry] = useState<PortalEntry | null>(null);
+  const [viewingHarnessEntry, setViewingHarnessEntry] = useState<PortalEntry | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
   const [electricLocalVersion, setElectricLocalVersion] = useState(0);
+  const [harnessLocalVersion, setHarnessLocalVersion] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedRecords, setCachedRecords] = useState<HseRecord[]>([]);
@@ -1078,8 +1341,11 @@ export function PortalModuleView({
   const fireChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const electricPanelInputRef = useRef<HTMLInputElement | null>(null);
   const electricChecklistInputRef = useRef<HTMLInputElement | null>(null);
+  const harnessImgInputRef = useRef<HTMLInputElement | null>(null);
+  const harnessChecklistInputRef = useRef<HTMLInputElement | null>(null);
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const harnessQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
@@ -1105,6 +1371,30 @@ export function PortalModuleView({
   });
   const [isDraggingElectricPanel, setIsDraggingElectricPanel] = useState(false);
   const [isDraggingElectricChk, setIsDraggingElectricChk] = useState(false);
+
+  // Safety Harness Inspection Dedicated State (In-Place)
+  const [harnessData, setHarnessData] = useState<SafetyHarnessExtraData>({
+    harnessCode: '',
+    company: '',
+    inspectionDate: getTodayIso(),
+    harnessImages: [],
+    checklistImages: [],
+    timeline: [],
+  });
+  const [isDraggingHarnessImg, setIsDraggingHarnessImg] = useState(false);
+  const [isDraggingHarnessChk, setIsDraggingHarnessChk] = useState(false);
+  const [harnessImgWarning, setHarnessImgWarning] = useState<string | null>(null);
+  const [harnessChkWarning, setHarnessChkWarning] = useState<string | null>(null);
+  const [newHarnessTimelineType, setNewHarnessTimelineType] =
+    useState<HarnessTimelineEventType>('inspection');
+  const [newHarnessTimelineDate, setNewHarnessTimelineDate] = useState<string>(getTodayIso());
+  const [newHarnessTimelineStatus, setNewHarnessTimelineStatus] = useState<'Pass' | 'Fail'>('Pass');
+  const [newHarnessTimelinePart, setNewHarnessTimelinePart] = useState<string>('');
+  const [newHarnessTimelineTitle, setNewHarnessTimelineTitle] = useState<string>('');
+  const [newHarnessTimelineBy, setNewHarnessTimelineBy] = useState<string>('');
+  const [newHarnessTimelineNotes, setNewHarnessTimelineNotes] = useState<string>('');
+  const [savingHarnessTimeline, setSavingHarnessTimeline] = useState(false);
+  const [harnessTimelineMsg, setHarnessTimelineMsg] = useState<string | null>(null);
 
   // Fire Extinguishers Dedicated State (In-Place)
   const [fireData, setFireData] = useState<FireExtinguisherExtraData>({
@@ -1188,10 +1478,11 @@ export function PortalModuleView({
     return moduleEntries.filter((e) => {
       const fExtra = isFireExtinguisher ? extractFireExtinguisherData(e) : null;
       const eExtra = isElectricPanel ? extractElectricPanelData(e) : null;
+      const hExtra = isSafetyHarness ? extractSafetyHarnessData(e) : null;
       if (isFireExtinguisher && statusFilter !== 'all') {
         const effectiveFireStatus = fExtra?.fireStatus || normalizeFireStatus(e.status);
         if (effectiveFireStatus !== statusFilter) return false;
-      } else if ((isStoreInspection || isElectricPanel) && statusFilter !== 'all') {
+      } else if ((isStoreInspection || isElectricPanel || isSafetyHarness) && statusFilter !== 'all') {
         const normalizedBinaryStatus: 'Pass' | 'Fail' = e.status === 'Fail' ? 'Fail' : 'Pass';
         if (normalizedBinaryStatus !== statusFilter) return false;
       } else if (statusFilter !== 'all' && e.status !== statusFilter) {
@@ -1220,7 +1511,8 @@ export function PortalModuleView({
               .toLowerCase()
               .includes(q)
           : false) ||
-        (eExtra ? `${eExtra.panelType}`.toLowerCase().includes(q) : false)
+        (eExtra ? `${eExtra.panelType}`.toLowerCase().includes(q) : false) ||
+        (hExtra ? `${hExtra.harnessCode} ${hExtra.company} ${hExtra.inspectionDate}`.toLowerCase().includes(q) : false)
       );
     });
   }, [
@@ -1232,8 +1524,10 @@ export function PortalModuleView({
     isStoreInspection,
     isFireExtinguisher,
     isElectricPanel,
+    isSafetyHarness,
     fireLocalVersion,
     electricLocalVersion,
+    harnessLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -1434,6 +1728,93 @@ export function PortalModuleView({
     return { accepted, rejected, mainPanels, subPanels };
   }, [isElectricPanel, moduleEntries, electricLocalVersion]);
 
+  const harnessStats = useMemo(() => {
+    if (!isSafetyHarness) {
+      return { accepted: 0, rejected: 0, uniqueCompanies: 0, totalPhotos: 0 };
+    }
+    let accepted = 0;
+    let rejected = 0;
+    let totalPhotos = 0;
+    const companies = new Set<string>();
+    for (const e of moduleEntries) {
+      if (e.status === 'Fail') rejected += 1;
+      else accepted += 1;
+      const hd = extractSafetyHarnessData(e);
+      if (hd.company) companies.add(hd.company);
+      totalPhotos += hd.harnessImages.length + hd.checklistImages.length;
+    }
+    return { accepted, rejected, uniqueCompanies: companies.size, totalPhotos };
+  }, [isSafetyHarness, moduleEntries, harnessLocalVersion]);
+
+  const harnessCompanyOptions = useMemo(() => {
+    if (!isSafetyHarness) return [] as string[];
+    const set = new Set<string>();
+    for (const w of workers) {
+      if (w.company && w.company.trim()) set.add(w.company.trim());
+    }
+    for (const e of moduleEntries) {
+      const hd = extractSafetyHarnessData(e);
+      if (hd.company) set.add(hd.company);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [isSafetyHarness, workers, moduleEntries, harnessLocalVersion]);
+
+  const findDuplicateHarnessEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeHarnessCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const hd = extractSafetyHarnessData(item);
+      const itemKeys = [
+        normalizeHarnessCodeKey(hd.harnessCode),
+        normalizeHarnessCodeKey(item.reference),
+        normalizeHarnessCodeKey(item.itemCode),
+        normalizeHarnessCodeKey(item.serial),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) {
+        return item;
+      }
+    }
+
+    // Also inspect 30-min localStorage snapshot cache if populated (0 extra Firestore reads)
+    try {
+      const rawCache = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { data?: { portalEntries?: PortalEntry[] } };
+        const cachedPortal = parsed?.data?.portalEntries;
+        if (Array.isArray(cachedPortal)) {
+          for (const ce of cachedPortal) {
+            if (ce.module !== 'safety_harness') continue;
+            if (excludeId && ce.id === excludeId) continue;
+            const hd = extractSafetyHarnessData(ce);
+            const ceKeys = [
+              normalizeHarnessCodeKey(hd.harnessCode),
+              normalizeHarnessCodeKey(ce.reference),
+              normalizeHarnessCodeKey(ce.itemCode),
+              normalizeHarnessCodeKey(ce.serial),
+            ].filter(Boolean);
+            if (ceKeys.includes(key)) {
+              return ce;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateHarnessMatch = useMemo(() => {
+    if (!isSafetyHarness || !modalOpen) return null;
+    return findDuplicateHarnessEntry(harnessData.harnessCode, editing?.id);
+  }, [isSafetyHarness, modalOpen, harnessData.harnessCode, editing?.id, moduleEntries, harnessLocalVersion]);
+
   const violationStats = useMemo(() => {
     if (!isViolations) {
       return {
@@ -1505,6 +1886,10 @@ export function PortalModuleView({
     setFireChkWarning(null);
     setIsDraggingElectricPanel(false);
     setIsDraggingElectricChk(false);
+    setIsDraggingHarnessImg(false);
+    setIsDraggingHarnessChk(false);
+    setHarnessImgWarning(null);
+    setHarnessChkWarning(null);
     setStoreData({
       storekeeperName: '',
       nextInspectionDate: '',
@@ -1515,6 +1900,23 @@ export function PortalModuleView({
       panelType: 'رئيسية',
       panelImages: [],
       checklistImages: [],
+    });
+    // Generate non-colliding unique default code for safety_harness
+    let nextHarnessCode = `#SH-${String(1041 + moduleEntries.length).padStart(4, '0')}`;
+    if (isSafetyHarness) {
+      let seq = 1041 + moduleEntries.length;
+      while (findDuplicateHarnessEntry(`#SH-${seq}`)) {
+        seq += 1;
+      }
+      nextHarnessCode = `#SH-${seq}`;
+    }
+    setHarnessData({
+      harnessCode: nextHarnessCode,
+      company: '',
+      inspectionDate: getTodayIso(),
+      harnessImages: [],
+      checklistImages: [],
+      timeline: [],
     });
     setFireData({
       extinguisherType: FIRE_EXTINGUISHER_TYPES[0],
@@ -1547,13 +1949,18 @@ export function PortalModuleView({
         ? `#FE-${String(101 + moduleEntries.length).padStart(3, '0')}`
         : isElectricPanel
           ? `EP-${String(101 + moduleEntries.length).padStart(3, '0')}`
-          : refCode,
+          : isSafetyHarness
+            ? nextHarnessCode
+            : refCode,
       location: '',
       contractor: '',
       owner: '',
       workerCode: '',
       workerName: '',
-      status: isStoreInspection || isFireExtinguisher || isElectricPanel ? 'Pass' : meta.defaultStatus,
+      status:
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+          ? 'Pass'
+          : meta.defaultStatus,
       severity: moduleId === 'accident' ? 'High' : 'Medium',
       quantity: 1,
       date: getTodayIso(),
@@ -1561,9 +1968,12 @@ export function PortalModuleView({
       dueDate: moduleId === 'ncr' ? addDaysIso(getTodayIso(), 7) : '',
       closeDate: '',
       closedByCompany: '',
-      colorCode: isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel ? 'Green' : '',
+      colorCode:
+        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness
+          ? 'Green'
+          : '',
       itemCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel
+        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness
           ? `${meta.codePrefix || 'EQ'}-${String(moduleEntries.length + 1).padStart(3, '0')}`
           : '',
       serial: '',
@@ -1620,6 +2030,10 @@ export function PortalModuleView({
     setFireChkWarning(null);
     setIsDraggingElectricPanel(false);
     setIsDraggingElectricChk(false);
+    setIsDraggingHarnessImg(false);
+    setIsDraggingHarnessChk(false);
+    setHarnessImgWarning(null);
+    setHarnessChkWarning(null);
     const extractedV = isVehicles ? extractVehicleData(entry) : null;
     if (extractedV) {
       setVehicleData(extractedV);
@@ -1636,35 +2050,39 @@ export function PortalModuleView({
     if (extractedE) {
       setElectricData(extractedE);
     }
+    const extractedH = isSafetyHarness ? extractSafetyHarnessData(entry) : null;
+    if (extractedH) {
+      setHarnessData(extractedH);
+    }
     setForm({
       module: moduleId,
       title: entry.title,
-      reference: entry.reference || entry.itemCode || '',
-      location: extractedF ? extractedF.location : entry.location || '',
-      contractor: extractedF ? extractedF.company : entry.contractor || '',
-      owner: entry.owner || '',
-      workerCode: isElectricPanel ? '' : entry.workerCode || '',
-      workerName: isElectricPanel ? '' : entry.workerName || '',
+      reference: extractedH?.harnessCode || entry.reference || entry.itemCode || '',
+      location: extractedF ? extractedF.location : isSafetyHarness ? '' : entry.location || '',
+      contractor: extractedH ? extractedH.company : extractedF ? extractedF.company : entry.contractor || '',
+      owner: isSafetyHarness ? '' : entry.owner || '',
+      workerCode: isElectricPanel || isSafetyHarness ? '' : entry.workerCode || '',
+      workerName: isElectricPanel || isSafetyHarness ? '' : entry.workerName || '',
       status: isFireExtinguisher
         ? extractedF?.fireStatus || normalizeFireStatus(entry.status)
-        : isStoreInspection || isElectricPanel
+        : isStoreInspection || isElectricPanel || isSafetyHarness
           ? entry.status === 'Fail'
             ? 'Fail'
             : 'Pass'
           : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
-      date: entry.date,
-      notes: entry.notes || '',
+      date: extractedH?.inspectionDate || entry.date,
+      notes: isSafetyHarness ? '' : entry.notes || '',
       dueDate: entry.dueDate || '',
       closeDate: entry.closeDate || '',
       closedByCompany: entry.closedByCompany || '',
-      colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : entry.colorCode || '',
-      itemCode: entry.itemCode || '',
-      serial: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : entry.serial || '',
-      calExpiry: isElectricPanel ? '' : extractedS?.nextInspectionDate || entry.calExpiry || '',
+      colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : entry.colorCode || '',
+      itemCode: extractedH?.harnessCode || entry.itemCode || '',
+      serial: isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : entry.serial || '',
+      calExpiry: isElectricPanel || isSafetyHarness ? '' : extractedS?.nextInspectionDate || entry.calExpiry || '',
       operator:
-        isStoreInspection || isFireExtinguisher || isElectricPanel
+        isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
           ? ''
           : entry.operator || extractedV?.driverName || '',
       directCause: entry.directCause || '',
@@ -1710,7 +2128,12 @@ export function PortalModuleView({
       status: nextStatus,
       // Auto-lock Red color code when rejected/fail in inspection modules
       colorCode:
-        isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && nextStatus === 'Fail'
+        isInspection &&
+        !isStoreInspection &&
+        !isFireExtinguisher &&
+        !isElectricPanel &&
+        !isSafetyHarness &&
+        nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
       closeDate: nextStatus === 'Closed' && !p.closeDate ? getTodayIso() : p.closeDate,
@@ -1743,10 +2166,12 @@ export function PortalModuleView({
           ? `طفاية حريق ${fireData.extinguisherType} (${fireData.size}) — ${form.reference.trim() || 'FE'}`
           : isElectricPanel
             ? `لوحة كهرباء (${electricData.panelType}) — ${form.reference.trim() || 'EP'}`
-            : form.title.trim() ||
-              (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
-                ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
-                : '');
+            : isSafetyHarness
+              ? `حزام أمان (${harnessData.harnessCode.trim() || 'SH'})${harnessData.company.trim() ? ` — ${harnessData.company.trim()}` : ''}`
+              : form.title.trim() ||
+                (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
+                  ? `${vehicleData.vehicleType.trim() || 'مركبة'} — ${vehicleData.driverName.trim() || 'سائق'}`
+                  : '');
 
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
@@ -1756,6 +2181,35 @@ export function PortalModuleView({
     if (isElectricPanel) {
       if (electricData.panelType !== 'رئيسية' && electricData.panelType !== 'فرعية') {
         setError('يرجى اختيار نوع اللوحة (رئيسية / فرعية).');
+        return;
+      }
+    }
+
+    if (isSafetyHarness) {
+      const cleanHarnessCode = harnessData.harnessCode.trim();
+      if (!cleanHarnessCode) {
+        setError('يرجى إدخال كود / الرقم التسلسلي لحزام الأمان.');
+        return;
+      }
+      const dupMatch = findDuplicateHarnessEntry(cleanHarnessCode, editing?.id);
+      if (dupMatch) {
+        setError('هذا الكود مسجّل بالفعل لحزام آخر — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!harnessData.company.trim()) {
+        setError('يرجى إدخال اسم الشركة / المقاول المسؤول عن الحزام.');
+        return;
+      }
+      if (!harnessData.inspectionDate.trim()) {
+        setError('يرجى تحديد تاريخ فحص الحزام.');
+        return;
+      }
+      if (harnessData.harnessImages.length > 4) {
+        setError('الحد الأقصى لصور حزام الأمان 4 صور (4 / 4) فقط.');
+        return;
+      }
+      if (harnessData.checklistImages.length > 4) {
+        setError('الحد الأقصى لصور قائمة الفحص 4 صور (4 / 4) فقط.');
         return;
       }
     }
@@ -1844,7 +2298,7 @@ export function PortalModuleView({
         ? momItems.length
         : moduleId === 'weekly'
           ? form.attendance || form.quantity
-          : isFireExtinguisher || isElectricPanel
+          : isFireExtinguisher || isElectricPanel || isSafetyHarness
             ? 1
             : form.quantity;
 
@@ -1854,13 +2308,18 @@ export function PortalModuleView({
         : form.hours;
 
     const lockedColor: SafetyColorCode =
-      isInspection && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && form.status === 'Fail'
+      isInspection &&
+      !isStoreInspection &&
+      !isFireExtinguisher &&
+      !isElectricPanel &&
+      !isSafetyHarness &&
+      form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
     const finalStatus: PortalEntryStatus = isFireExtinguisher
       ? normalizeFireStatus(form.status)
-      : isStoreInspection || isElectricPanel
+      : isStoreInspection || isElectricPanel || isSafetyHarness
         ? form.status === 'Fail'
           ? 'Fail'
           : 'Pass'
@@ -1951,10 +2410,56 @@ export function PortalModuleView({
       timeline: normalizedFireTimeline,
     };
 
+    const harnessStatusNormalized: 'Pass' | 'Fail' = finalStatus === 'Fail' ? 'Fail' : 'Pass';
+    let normalizedHarnessTimeline: HarnessTimelineEvent[] = [];
+    if (isSafetyHarness) {
+      const hDate = harnessData.inspectionDate.trim() || getTodayIso();
+      if (harnessData.timeline.length > 0) {
+        normalizedHarnessTimeline = [...harnessData.timeline];
+      } else {
+        normalizedHarnessTimeline = [
+          {
+            id: `sh-entry-${Date.now()}`,
+            date: hDate,
+            type: 'entry',
+            title: 'دخول حزام الأمان إلى الموقع',
+            status: harnessStatusNormalized,
+            notes: [
+              `كود الحزام: ${harnessData.harnessCode.trim()}`,
+              harnessData.company.trim() ? `الشركة: ${harnessData.company.trim()}` : '',
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+          {
+            id: `sh-check-${Date.now() + 1}`,
+            date: hDate,
+            type: 'inspection',
+            title: 'الفحص الدوري المسجّل لحزام الأمان',
+            status: harnessStatusNormalized,
+            notes:
+              harnessStatusNormalized === 'Fail'
+                ? 'نتيجة الفحص: مرفوض — يُمنع الاستخدام لحين الصيانة أو الاستبدال'
+                : 'نتيجة الفحص: مقبول — صالح للعمل على المرتفعات',
+          },
+        ];
+      }
+    }
+
+    const harnessPayloadData: SafetyHarnessExtraData = {
+      harnessCode: harnessData.harnessCode.trim(),
+      company: harnessData.company.trim(),
+      inspectionDate: harnessData.inspectionDate.trim() || getTodayIso(),
+      harnessImages: harnessData.harnessImages.slice(0, 4),
+      checklistImages: harnessData.checklistImages.slice(0, 4),
+      timeline: normalizedHarnessTimeline,
+    };
+
     const vehicleExtraJsonStr = isVehicles ? buildSafeVehicleExtraJson(vehicleData) : '';
     const storeExtraJsonStr = isStoreInspection ? buildSafeStoreExtraJson(storeData) : '';
     const fireExtraJsonStr = isFireExtinguisher ? buildSafeFireExtraJson(firePayloadData) : '';
     const electricExtraJsonStr = isElectricPanel ? buildSafeElectricExtraJson(electricData) : '';
+    const harnessExtraJsonStr = isSafetyHarness ? buildSafeHarnessExtraJson(harnessPayloadData) : '';
     const vehicleEarliestExpiry = isVehicles
       ? earliestIsoDate(vehicleData.driverLicenseExpiry, vehicleData.vehicleLicenseExpiry) || form.calExpiry
       : isStoreInspection
@@ -1988,22 +2493,52 @@ export function PortalModuleView({
         );
         setElectricLocalVersion((v) => v + 1);
       }
+      if (isSafetyHarness) {
+        writeLocalHarnessMedia(
+          [editing?.id || '', harnessPayloadData.harnessCode],
+          harnessPayloadData,
+        );
+        setHarnessLocalVersion((v) => v + 1);
+      }
       const savedId = await savePortalEntry(
         {
           ...form,
           title: resolvedTitle,
-          location: isFireExtinguisher ? fireData.location.trim() : isElectricPanel ? '' : form.location,
-          contractor: isFireExtinguisher ? fireData.company.trim() : isElectricPanel ? '' : form.contractor,
+          reference: isSafetyHarness ? harnessPayloadData.harnessCode : form.reference,
+          itemCode: isSafetyHarness ? harnessPayloadData.harnessCode : form.itemCode,
+          date: isSafetyHarness ? harnessPayloadData.inspectionDate : form.date,
+          location: isFireExtinguisher
+            ? fireData.location.trim()
+            : isElectricPanel || isSafetyHarness
+              ? ''
+              : form.location,
+          contractor: isSafetyHarness
+            ? harnessPayloadData.company
+            : isFireExtinguisher
+              ? fireData.company.trim()
+              : isElectricPanel
+                ? ''
+                : form.contractor,
+          owner: isSafetyHarness ? '' : form.owner,
           status: finalStatus,
-          severity: isStoreInspection || isFireExtinguisher || isElectricPanel ? 'Medium' : form.severity,
-          serial: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : form.serial,
-          workerCode: isFireExtinguisher || isElectricPanel ? '' : form.workerCode,
-          workerName: isFireExtinguisher || isElectricPanel ? '' : form.workerName,
+          severity:
+            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+              ? 'Medium'
+              : form.severity,
+          serial:
+            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+              ? ''
+              : form.serial,
+          workerCode:
+            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : form.workerCode,
+          workerName:
+            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : form.workerName,
+          notes: isSafetyHarness ? '' : form.notes,
           operator: isVehicles
             ? vehicleData.driverName.trim()
             : isStoreInspection
               ? storeData.storekeeperName.trim()
-              : isFireExtinguisher || isElectricPanel
+              : isFireExtinguisher || isElectricPanel || isSafetyHarness
                 ? ''
                 : form.operator,
           subType: isVehicles
@@ -2012,13 +2547,19 @@ export function PortalModuleView({
               ? fireData.extinguisherType
               : isElectricPanel
                 ? electricData.panelType
-                : form.subType,
+                : isSafetyHarness
+                  ? ''
+                  : form.subType,
           classification: isFireExtinguisher ? fireData.size : form.classification,
-          calExpiry: isFireExtinguisher || isElectricPanel ? '' : vehicleEarliestExpiry,
+          calExpiry:
+            isFireExtinguisher || isElectricPanel || isSafetyHarness ? '' : vehicleEarliestExpiry,
           module: moduleId,
           quantity: computedQty,
           hours: computedHours,
-          colorCode: isStoreInspection || isFireExtinguisher || isElectricPanel ? '' : lockedColor,
+          colorCode:
+            isStoreInspection || isFireExtinguisher || isElectricPanel || isSafetyHarness
+              ? ''
+              : lockedColor,
           extraJson: isVehicles
             ? vehicleExtraJsonStr
             : isStoreInspection
@@ -2027,9 +2568,11 @@ export function PortalModuleView({
                 ? fireExtraJsonStr
                 : isElectricPanel
                   ? electricExtraJsonStr
-                  : Object.keys(extraObj).length > 0
-                    ? JSON.stringify(extraObj)
-                    : form.extraJson || '',
+                  : isSafetyHarness
+                    ? harnessExtraJsonStr
+                    : Object.keys(extraObj).length > 0
+                      ? JSON.stringify(extraObj)
+                      : form.extraJson || '',
         },
         editing?.id,
       );
@@ -2058,6 +2601,10 @@ export function PortalModuleView({
           electricData,
         );
         setElectricLocalVersion((v) => v + 1);
+      }
+      if (isSafetyHarness && savedId) {
+        writeLocalHarnessMedia([savedId, harnessPayloadData.harnessCode], harnessPayloadData);
+        setHarnessLocalVersion((v) => v + 1);
       }
       setModalOpen(false);
       await onRefresh();
@@ -2131,6 +2678,225 @@ export function PortalModuleView({
       title: `لوحة كهرباء (${eData.panelType})`,
       refCode: entry.reference || entry.itemCode || entry.id.slice(0, 10),
     });
+  };
+
+  const handleHarnessFiles = async (
+    target: 'harnessImages' | 'checklistImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const currentLen = harnessData[target].length;
+    const setWarn = target === 'harnessImages' ? setHarnessImgWarning : setHarnessChkWarning;
+    const remainingSlots = Math.max(0, 4 - currentLen);
+    if (remainingSlots === 0) {
+      setWarn('الحد الأقصى 4 صور لهذا القسم (4 / 4) — احذف صورة أولاً لإضافة صورة أخرى.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      setWarn(`تمت إضافة ${accepted.length} صور فقط لأن الحد الأقصى لهذا القسم 4 صور.`);
+    } else {
+      setWarn(null);
+    }
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setHarnessData((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, 4),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (target === 'harnessImages' && harnessImgInputRef.current) {
+        harnessImgInputRef.current.value = '';
+      }
+      if (target === 'checklistImages' && harnessChecklistInputRef.current) {
+        harnessChecklistInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openHarnessLightbox = (
+    entry: PortalEntry,
+    hData: SafetyHarnessExtraData,
+    targetSrc: string,
+  ) => {
+    const items: Array<{ src: string; label: string }> = [];
+    hData.harnessImages.forEach((src, i) => {
+      items.push({ src, label: `صورة حزام الأمان (${i + 1} / ${hData.harnessImages.length})` });
+    });
+    hData.checklistImages.forEach((src, i) => {
+      items.push({ src, label: `صورة قائمة الفحص (${i + 1} / ${hData.checklistImages.length})` });
+    });
+    if (items.length === 0) return;
+    const idx = Math.max(0, items.findIndex((it) => it.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: items.map((i) => i.src),
+      labels: items.map((i) => i.label),
+      index: idx,
+      title: `حزام أمان ${hData.harnessCode}${hData.company ? ` — ${hData.company}` : ''}`,
+      refCode: hData.harnessCode,
+    });
+  };
+
+  const handleOpenHarnessProfile = (entry: PortalEntry) => {
+    const hd = extractSafetyHarnessData(entry);
+    const currentStatus = normalizeHarnessStatus(entry.status);
+    setHarnessTimelineMsg(null);
+    setNewHarnessTimelineType('inspection');
+    setNewHarnessTimelineDate(getTodayIso());
+    setNewHarnessTimelineStatus(currentStatus);
+    setNewHarnessTimelinePart('');
+    setNewHarnessTimelineTitle('');
+    setNewHarnessTimelineBy('');
+    setNewHarnessTimelineNotes('');
+    setViewingHarnessEntry(entry);
+  };
+
+  const handleAddHarnessTimelineEvent = async (e: FormEvent, targetEntry: PortalEntry) => {
+    e.preventDefault();
+    const currentData = extractSafetyHarnessData(targetEntry);
+    const partText = newHarnessTimelinePart.trim();
+    const resolvedTitle =
+      newHarnessTimelineTitle.trim() ||
+      (partText
+        ? `${HARNESS_TIMELINE_LABELS[newHarnessTimelineType]}: ${partText}`
+        : `${HARNESS_TIMELINE_LABELS[newHarnessTimelineType]} لحزام الأمان`);
+
+    const newEv: HarnessTimelineEvent = {
+      id: `sh-ev-${Date.now()}`,
+      date: newHarnessTimelineDate || getTodayIso(),
+      type: newHarnessTimelineType,
+      title: resolvedTitle,
+      status: newHarnessTimelineStatus,
+      partReplaced: partText || undefined,
+      performedBy: newHarnessTimelineBy.trim() || undefined,
+      notes: newHarnessTimelineNotes.trim() || undefined,
+    };
+
+    const updatedData: SafetyHarnessExtraData = {
+      ...currentData,
+      inspectionDate: newHarnessTimelineDate || currentData.inspectionDate,
+      timeline: [...currentData.timeline, newEv].sort((a, b) => a.date.localeCompare(b.date)),
+    };
+
+    setSavingHarnessTimeline(true);
+    setHarnessTimelineMsg(null);
+
+    const keys = [targetEntry.id, currentData.harnessCode, targetEntry.reference || ''];
+    writeLocalHarnessMedia(keys, updatedData);
+    setHarnessLocalVersion((v) => v + 1);
+
+    const nextExtraJson = buildSafeHarnessExtraJson(updatedData);
+    const updatedEntryView: PortalEntry = {
+      ...targetEntry,
+      status: newHarnessTimelineStatus,
+      date: updatedData.inspectionDate,
+      extraJson: nextExtraJson,
+    };
+    setViewingHarnessEntry(updatedEntryView);
+
+    try {
+      if (!targetEntry.id.startsWith('mig-')) {
+        await savePortalEntry(
+          {
+            module: 'safety_harness',
+            title: targetEntry.title,
+            reference: currentData.harnessCode,
+            itemCode: currentData.harnessCode,
+            location: '',
+            contractor: currentData.company,
+            owner: '',
+            workerCode: '',
+            workerName: '',
+            status: newHarnessTimelineStatus,
+            severity: 'Medium',
+            quantity: 1,
+            date: updatedData.inspectionDate,
+            notes: '',
+            dueDate: '',
+            closeDate: '',
+            closedByCompany: '',
+            colorCode: '',
+            serial: '',
+            calExpiry: '',
+            operator: '',
+            subType: '',
+            classification: '',
+            extraJson: nextExtraJson,
+          },
+          targetEntry.id,
+        );
+        await onRefresh();
+      }
+      setHarnessTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني لحزام الأمان بنجاح.');
+    } catch {
+      setHarnessTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+    } finally {
+      setNewHarnessTimelinePart('');
+      setNewHarnessTimelineTitle('');
+      setNewHarnessTimelineBy('');
+      setNewHarnessTimelineNotes('');
+      setSavingHarnessTimeline(false);
+    }
+  };
+
+  const handleDownloadHarnessQrPng = (entry: PortalEntry, hData: SafetyHarnessExtraData) => {
+    const svgEl = harnessQrWrapRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const svgXml = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(hData.harnessCode || entry.reference || '#SH', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(hData.company || 'Safety Harness', 240, 510);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO SAFETY HARNESS QR', 240, 538);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const fileCode = (hData.harnessCode || entry.reference || 'safety-harness').replace(/[^a-zA-Z0-9-_]/g, '_');
+      a.download = `rmed-harness-qr-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
   };
 
   const handleStoreFiles = async (
@@ -2693,6 +3459,7 @@ export function PortalModuleView({
             {isStoreInspection && <Warehouse className="w-6 h-6 text-[#f97316]" />}
             {isFireExtinguisher && <Flame className="w-6 h-6 text-[#f97316]" />}
             {isElectricPanel && <Zap className="w-6 h-6 text-[#f97316]" />}
+            {isSafetyHarness && <HardHat className="w-6 h-6 text-[#f97316]" />}
             <span>{meta.titleAr}</span>
             <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
           </h1>
@@ -2705,7 +3472,9 @@ export function PortalModuleView({
                   ? 'NEWKAIRO • سجل وفحص طفايات الحريق: النوع، الحجم، المكان، الشركة، الحالة (مقبول / مرفوض / صيانة)، نوع الصيانة، الصور، والمخطط الزمني وQR'
                   : isElectricPanel
                     ? 'NEWKAIRO • فحص لوحات الكهرباء: نوع اللوحة (رئيسية / فرعية)، الحالة (مقبول / مرفوض)، صور اللوحة وصور قائمة الفحص'
-                    : meta.description}
+                    : isSafetyHarness
+                      ? 'NEWKAIRO • فحص أحزمة الأمان: كود فريد غير مكرر، اسم الشركة، تاريخ الفحص، الحالة (مقبول / مرفوض)، الصور، والمخطط الزمني وQR'
+                      : meta.description}
           </p>
         </div>
 
@@ -2749,7 +3518,9 @@ export function PortalModuleView({
                   ? 'تسجيل طفاية حريق جديدة'
                   : isElectricPanel
                     ? 'تسجيل فحص لوحة كهرباء'
-                    : 'إضافة سجل جديد'}
+                    : isSafetyHarness
+                      ? 'تسجيل حزام أمان جديد'
+                      : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -2778,7 +3549,9 @@ export function PortalModuleView({
                     ? 'إجمالي طفايات الحريق'
                     : isElectricPanel
                       ? 'إجمالي لوحات الكهرباء'
-                      : 'إجمالي السجلات'}
+                      : isSafetyHarness
+                        ? 'إجمالي أحزمة الأمان'
+                        : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -2914,6 +3687,28 @@ export function PortalModuleView({
               <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
                 <span className="text-amber-300">رئيسية: {electricStats.mainPanels}</span>
                 <span className="text-sky-300">فرعية: {electricStats.subPanels}</span>
+              </div>
+            </div>
+          </>
+        ) : isSafetyHarness ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مقبول</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {harnessStats.accepted}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مرفوض</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {harnessStats.rejected}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">الشركات والصور الموثّقة</div>
+              <div className="text-xs font-bold text-white mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                <span className="text-sky-300">شركات: {harnessStats.uniqueCompanies}</span>
+                <span className="text-amber-300">صور: {harnessStats.totalPhotos}</span>
               </div>
             </div>
           </>
@@ -3112,7 +3907,9 @@ export function PortalModuleView({
                       ? 'بحث بالكود، النوع، الحجم، المكان، الشركة، نوع الصيانة...'
                       : isElectricPanel
                         ? 'بحث بكود اللوحة، النوع (رئيسية / فرعية)، التاريخ...'
-                        : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                        : isSafetyHarness
+                          ? 'بحث بكود الحزام، اسم الشركة، تاريخ الفحص...'
+                          : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -3139,7 +3936,7 @@ export function PortalModuleView({
                   <option value="InProgress" className="bg-slate-900 text-white">صيانة</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
                 </>
-              ) : isStoreInspection || isElectricPanel ? (
+              ) : isStoreInspection || isElectricPanel || isSafetyHarness ? (
                 <>
                   <option value="Pass" className="bg-slate-900 text-white">مقبول</option>
                   <option value="Fail" className="bg-slate-900 text-white">مرفوض</option>
@@ -3172,6 +3969,138 @@ export function PortalModuleView({
         ) : filtered.length === 0 ? (
           <div className={`p-10 text-center text-sm ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             لا توجد نتائج مطابقة للبحث.
+          </div>
+        ) : isSafetyHarness ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">اسم الشركة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ الفحص</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور حزام الأمان</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور قائمة الفحص</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const hd = extractSafetyHarnessData(item);
+                  const isRejected = item.status === 'Fail';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                          {hd.harnessCode}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-xs font-bold text-sky-200 max-w-[200px] truncate" title={hd.company}>
+                          {hd.company || 'غير محدد'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="font-mono text-xs text-slate-200" dir="ltr">
+                          {hd.inspectionDate || '—'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {hd.harnessImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {hd.harnessImages.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-sh-img-${idx}`}
+                                type="button"
+                                onClick={() => openHarnessLightbox(item, hd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-amber-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة حزام الأمان ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`حزام أمان ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {hd.checklistImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap max-w-[190px]">
+                            {hd.checklistImages.slice(0, 4).map((src, idx) => (
+                              <button
+                                key={`${item.id}-sh-chk-${idx}`}
+                                type="button"
+                                onClick={() => openHarnessLightbox(item, hd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-white/25 hover:border-sky-400 cursor-pointer shrink-0 bg-slate-950/60"
+                                title={`عرض صورة قائمة الفحص ${idx + 1} بملء الشاشة`}
+                              >
+                                <img src={src} alt={`قائمة فحص ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenHarnessProfile(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض الملف والخط الزمني لحزام الأمان"
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            عرض الملف والخط الزمني
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : isElectricPanel ? (
           <div className="overflow-x-auto">
@@ -4748,6 +5677,376 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Safety Harness Profile & Vertical Timeline Modal (safety_harness only — In-Place) */}
+      {viewingHarnessEntry && (() => {
+        const hd = extractSafetyHarnessData(viewingHarnessEntry);
+        const hStatus = normalizeHarnessStatus(viewingHarnessEntry.status);
+        const qrPayload = `${window.location.origin}/?harness=${encodeURIComponent(hd.harnessCode)}&comp=${encodeURIComponent(hd.company || '')}&date=${encodeURIComponent(hd.inspectionDate || '')}&status=${hStatus}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingHarnessEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Header Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <HardHat className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف حزام الأمان والمخطط الزمني
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {hd.harnessCode} {hd.company ? `· ${hd.company}` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadHarnessQrPng(viewingHarnessEntry, hd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingHarnessEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary + QR Card Strip */}
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
+                  <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود حزام الأمان</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {hd.harnessCode}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono mt-1.5" dir="ltr">
+                        آخر فحص: {hd.inspectionDate || '—'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">اسم الشركة / المقاول</div>
+                      <div className="text-sm font-extrabold text-sky-200 mt-1">
+                        {hd.company || 'غير محدد'}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة الحالية</div>
+                      <div className="mt-2">
+                        {hStatus === 'Fail' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مرفوض
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مقبول
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scannable QR Box */}
+                  <div
+                    ref={harnessQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={88}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {hd.harnessCode}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Photos Section */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">صور حزام الأمان</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.harnessImages.length} / 4
+                      </span>
+                    </div>
+                    {hd.harnessImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة للحزام</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {hd.harnessImages.map((src, idx) => (
+                          <button
+                            key={`sh-prof-img-${idx}`}
+                            type="button"
+                            onClick={() => openHarnessLightbox(viewingHarnessEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة حزام الأمان ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/15 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-300">صور قائمة الفحص</span>
+                      <span className="text-[11px] font-mono text-slate-300">
+                        {hd.checklistImages.length} / 4
+                      </span>
+                    </div>
+                    {hd.checklistImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-4 text-center">لا توجد صور مرفقة لقائمة الفحص</div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {hd.checklistImages.map((src, idx) => (
+                          <button
+                            key={`sh-prof-chk-${idx}`}
+                            type="button"
+                            onClick={() => openHarnessLightbox(viewingHarnessEntry, hd, src)}
+                            className="aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-sky-400 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical Timeline */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-300" />
+                      <h4 className="text-sm font-extrabold text-white">
+                        المخطط الزمني لتاريخ حزام الأمان (Timeline)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      {hd.timeline.length} أحداث
+                    </span>
+                  </div>
+
+                  <div className="relative pr-6 space-y-4 border-r-2 border-white/20">
+                    {hd.timeline.map((ev) => {
+                      const dotCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-400 border-sky-200'
+                          : ev.status === 'Fail'
+                            ? 'bg-rose-500 border-rose-200'
+                            : ev.type === 'maintenance' || ev.type === 'replacement'
+                              ? 'bg-amber-400 border-amber-200'
+                              : 'bg-emerald-400 border-emerald-200';
+                      const labelBadgeCls =
+                        ev.type === 'entry'
+                          ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                          : ev.type === 'maintenance' || ev.type === 'replacement'
+                            ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                            : 'bg-white/10 border-white/20 text-slate-200';
+
+                      return (
+                        <div key={ev.id} className="relative">
+                          <span
+                            className={`absolute -right-[31px] top-2 w-3.5 h-3.5 rounded-full border-2 ${dotCls}`}
+                          />
+                          <div className="bg-slate-900/75 border border-white/15 rounded-xl p-3.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${labelBadgeCls}`}>
+                                  {HARNESS_TIMELINE_LABELS[ev.type]}
+                                </span>
+                                <span className="text-xs font-extrabold text-white">{ev.title}</span>
+                                {ev.partReplaced && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                                    <Wrench className="w-3 h-3 shrink-0" />
+                                    {ev.partReplaced}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {ev.status && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      ev.status === 'Fail'
+                                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-100'
+                                        : 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                    }`}
+                                  >
+                                    {ev.status === 'Fail' ? 'مرفوض' : 'مقبول'}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-200" dir="ltr">
+                                  <Calendar className="w-3 h-3" />
+                                  {ev.date}
+                                </span>
+                              </div>
+                            </div>
+                            {(ev.notes || ev.performedBy) && (
+                              <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {ev.performedBy && <span>الفاحص: {ev.performedBy}</span>}
+                                {ev.notes && <span>{ev.notes}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Add New Inspection / Maintenance / Part Replacement Event Form */}
+                <form
+                  onSubmit={(ev) => void handleAddHarnessTimelineEvent(ev, viewingHarnessEntry)}
+                  className="no-print bg-slate-950/55 border border-white/20 rounded-2xl p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                    <Wrench className="w-4 h-4" />
+                    <span>إضافة حدث فحص / صيانة / استبدال قطعة جديد في المخطط الزمني</span>
+                  </div>
+
+                  {harnessTimelineMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-100 text-xs font-bold">
+                      {harnessTimelineMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الحدث</label>
+                      <select
+                        value={newHarnessTimelineType}
+                        onChange={(e) => setNewHarnessTimelineType(e.target.value as HarnessTimelineEventType)}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      >
+                        <option value="inspection" className="bg-slate-900">فحص دوري</option>
+                        <option value="maintenance" className="bg-slate-900">صيانة</option>
+                        <option value="replacement" className="bg-slate-900">استبدال قطعة</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">التاريخ</label>
+                      <input
+                        type="date"
+                        required
+                        value={newHarnessTimelineDate}
+                        onChange={(e) => setNewHarnessTimelineDate(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/80 border border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الحالة الناتجة</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewHarnessTimelineStatus('Pass')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newHarnessTimelineStatus === 'Pass'
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مقبول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewHarnessTimelineStatus('Fail')}
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                            newHarnessTimelineStatus === 'Fail'
+                              ? 'bg-rose-500/30 border-rose-400 text-rose-100'
+                              : 'bg-white/5 border-white/15 text-slate-300'
+                          }`}
+                        >
+                          مرفوض
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {(newHarnessTimelineType === 'maintenance' || newHarnessTimelineType === 'replacement') && (
+                    <input
+                      type="text"
+                      value={newHarnessTimelinePart}
+                      onChange={(e) => setNewHarnessTimelinePart(e.target.value)}
+                      placeholder="القطعة المستبدلة أو تفاصيل الصيانة (مثال: استبدال حبل امتصاص الصدمات / قفل الكارابينا)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-amber-400/40 text-white placeholder:text-slate-400"
+                    />
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={newHarnessTimelineTitle}
+                      onChange={(e) => setNewHarnessTimelineTitle(e.target.value)}
+                      placeholder="عنوان الحدث (مثال: فحص دوري شهري — سليم)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={newHarnessTimelineBy}
+                      onChange={(e) => setNewHarnessTimelineBy(e.target.value)}
+                      placeholder="اسم الفاحص / المشرف (اختياري)"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      value={newHarnessTimelineNotes}
+                      onChange={(e) => setNewHarnessTimelineNotes(e.target.value)}
+                      placeholder="ملاحظات الفحص أو الصيانة..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingHarnessTimeline}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {savingHarnessTimeline ? 'جاري الإضافة...' : 'إضافة للمخطط الزمني'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fire Extinguisher Profile & Vertical Timeline Modal (fire_extinguishers only — In-Place) */}
       {viewingFireEntry && (() => {
         const fd = extractFireExtinguisherData(viewingFireEntry);
@@ -5211,7 +6510,7 @@ export function PortalModuleView({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     العنوان / الوصف {isVehicles ? '(يُستكمل تلقائياً من السائق ونوع المركبة إن تُرك فارغاً)' : '*'}
@@ -5228,6 +6527,329 @@ export function PortalModuleView({
                         : 'border border-slate-300 focus:ring-[#0f223d]'
                     }`}
                   />
+                </div>
+              )}
+
+              {/* Dedicated Approved Safety Harness Inspection Boxes ONLY (safety_harness) */}
+              {isSafetyHarness && (
+                <div className="space-y-4">
+                  {/* Box 1: Unique Harness Code / Serial */}
+                  <div
+                    className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+                      duplicateHarnessMatch ? 'border-rose-400/75' : 'border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-amber-300">
+                        كود / الرقم التسلسلي للحزام (فريد وغير مكرر — Unique) *
+                      </label>
+                      {harnessData.harnessCode.trim() && !duplicateHarnessMatch && (
+                        <span className="text-[11px] font-bold text-emerald-300">
+                          كود متاح وفريد ✓
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={harnessData.harnessCode}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setHarnessData((prev) => ({ ...prev, harnessCode: val }));
+                        setForm((p) => ({ ...p, reference: val, itemCode: val }));
+                      }}
+                      placeholder="#SH-1048"
+                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                        duplicateHarnessMatch
+                          ? 'border-rose-400 focus:ring-rose-400/60'
+                          : 'border-white/20 focus:ring-amber-400/60'
+                      }`}
+                    />
+                    {duplicateHarnessMatch && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-extrabold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+                        <span>هذا الكود مسجّل بالفعل لحزام آخر — لا يمكن تكرار الكود</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 2 & 3: Company + Inspection Date (independent boxes) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        اسم الشركة / المقاول *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        list="rmed-harness-companies"
+                        value={harnessData.company}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setHarnessData((prev) => ({ ...prev, company: val }));
+                          setForm((p) => ({ ...p, contractor: val }));
+                        }}
+                        placeholder="اكتب أو اختر اسم الشركة المسؤولة..."
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                      <datalist id="rmed-harness-companies">
+                        {harnessCompanyOptions.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                      <label className="block text-xs font-bold text-amber-300">
+                        تاريخ الفحص *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={harnessData.inspectionDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setHarnessData((prev) => ({ ...prev, inspectionDate: val }));
+                          setForm((p) => ({ ...p, date: val }));
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Box 4: Status (strictly 2 choices ONLY: مقبول / مرفوض) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <label className="block text-xs font-bold text-amber-300">
+                      الحالة (اختيار من اثنين فقط) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Pass')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status !== 'Fail'
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-md shadow-emerald-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مقبول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStatusSelect('Fail')}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          form.status === 'Fail'
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-md shadow-rose-950/40'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        مرفوض
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Box 5: Harness Images Uploader (max 4 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">
+                        صور حزام الأمان (بحد أقصى 4 صور)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          harnessData.harnessImages.length >= 4
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-amber-500/20 border border-amber-400/45 text-amber-200'
+                        }`}
+                      >
+                        {harnessData.harnessImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    {harnessImgWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {harnessImgWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingHarnessImg(true);
+                      }}
+                      onDragLeave={() => setIsDraggingHarnessImg(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingHarnessImg(false);
+                        void handleHarnessFiles('harnessImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => harnessImgInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingHarnessImg
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-amber-400'
+                      }`}
+                    >
+                      <input
+                        ref={harnessImgInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleHarnessFiles('harnessImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور حزام الأمان (حتى 4 صور) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {harnessData.harnessImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {harnessData.harnessImages.map((src, idx) => (
+                          <div
+                            key={`sh-img-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  harnessData.harnessImages,
+                                  harnessData.harnessImages.map(
+                                    (_, i) => `صورة حزام الأمان (${i + 1} / ${harnessData.harnessImages.length})`,
+                                  ),
+                                  idx,
+                                  harnessData.harnessCode || 'حزام أمان',
+                                  harnessData.harnessCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`صورة حزام الأمان ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHarnessImgWarning(null);
+                                setHarnessData((prev) => ({
+                                  ...prev,
+                                  harnessImages: prev.harnessImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Box 6: Checklist Images Uploader (max 4 photos) */}
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-300">
+                        صور قائمة الفحص الورقية (بحد أقصى 4 صور)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold font-mono ${
+                          harnessData.checklistImages.length >= 4
+                            ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200'
+                            : 'bg-sky-500/20 border border-sky-400/45 text-sky-200'
+                        }`}
+                      >
+                        {harnessData.checklistImages.length} / 4 صور
+                      </span>
+                    </div>
+
+                    {harnessChkWarning && (
+                      <div className="px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-100 text-xs font-bold">
+                        {harnessChkWarning}
+                      </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingHarnessChk(true);
+                      }}
+                      onDragLeave={() => setIsDraggingHarnessChk(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingHarnessChk(false);
+                        void handleHarnessFiles('checklistImages', e.dataTransfer.files);
+                      }}
+                      onClick={() => harnessChecklistInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                        isDraggingHarnessChk
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-white/25 bg-white/5 hover:border-sky-400'
+                      }`}
+                    >
+                      <input
+                        ref={harnessChecklistInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => void handleHarnessFiles('checklistImages', e.target.files)}
+                        className="hidden"
+                      />
+                      <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+                      <div className="text-xs font-bold text-white">
+                        {compressingImgs
+                          ? 'جاري ضغط وتجهيز الصور...'
+                          : 'اضغط لاختيار صور قائمة الفحص (حتى 4 صور) أو اسحبها هنا'}
+                      </div>
+                    </div>
+
+                    {harnessData.checklistImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {harnessData.checklistImages.map((src, idx) => (
+                          <div
+                            key={`sh-chk-prev-${idx}`}
+                            className="relative aspect-square rounded-xl overflow-hidden border border-white/25 bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSingleOrGroupLightbox(
+                                  harnessData.checklistImages,
+                                  harnessData.checklistImages.map(
+                                    (_, i) => `صورة قائمة الفحص (${i + 1} / ${harnessData.checklistImages.length})`,
+                                  ),
+                                  idx,
+                                  harnessData.harnessCode || 'قائمة فحص حزام الأمان',
+                                  harnessData.harnessCode,
+                                )
+                              }
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img src={src} alt={`قائمة الفحص ${idx + 1}`} className="w-full h-full object-cover" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHarnessChkWarning(null);
+                                setHarnessData((prev) => ({
+                                  ...prev,
+                                  checklistImages: prev.checklistImages.filter((_, i) => i !== idx),
+                                }));
+                              }}
+                              className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                              title="حذف الصورة"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -6574,7 +8196,7 @@ export function PortalModuleView({
               })()}
 
               {/* Worker selector linking to QR */}
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
                     isDarkGlass ? 'bg-slate-950/45 border-white/20' : 'bg-slate-50 border-slate-200'
@@ -6602,8 +8224,8 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {/* Core Fields (hidden for store_inspection, fire_extinguishers, and electric_panels where obsolete fields were removed) */}
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
+              {/* Core Fields (hidden for store_inspection, fire_extinguishers, electric_panels, and safety_harness where obsolete fields were removed) */}
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>رقم مرجعي</label>
@@ -7110,7 +8732,12 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {isInspection && !isVehicles && !isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
+              {isInspection &&
+                !isVehicles &&
+                !isStoreInspection &&
+                !isFireExtinguisher &&
+                !isElectricPanel &&
+                !isSafetyHarness && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">كود المعدة / الأداة</label>
@@ -7211,7 +8838,7 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && (
+              {!isStoreInspection && !isFireExtinguisher && !isElectricPanel && !isSafetyHarness && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
                     ملاحظات وتوصيات
@@ -7229,6 +8856,19 @@ export function PortalModuleView({
                 </div>
               )}
 
+              {error && (
+                <div
+                  className={`px-4 py-3 text-xs font-bold rounded-xl border flex items-center gap-2 ${
+                    isDarkGlass
+                      ? 'text-rose-100 bg-rose-500/25 border-rose-400/55'
+                      : 'text-red-800 bg-red-50 border-red-200'
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               <div className={`flex items-center justify-end gap-3 pt-3 border-t ${isDarkGlass ? 'border-white/15' : 'border-slate-200'}`}>
                 <button
                   type="button"
@@ -7243,7 +8883,7 @@ export function PortalModuleView({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || (isSafetyHarness && Boolean(duplicateHarnessMatch))}
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'
                   }`}
