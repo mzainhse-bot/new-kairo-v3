@@ -1228,6 +1228,10 @@ export async function saveWorkerAtomic(
   const oldCode = normalizeWorkerCode(originalCode || '');
   const now = serverTimestamp();
   const cleanPhoto = safePhotoSrc(input.photoUrl);
+  const cleanIdCardFront =
+    input.idCardFrontImage && input.idCardFrontImage.startsWith('data:image/')
+      ? input.idCardFrontImage
+      : '';
 
   const nidInfo = parseEgyptianNationalId(input.nationalId);
   if (!nidInfo.valid) {
@@ -1349,6 +1353,7 @@ export async function saveWorkerAtomic(
         emergency: input.emergency.trim(),
         kin: input.kin.trim(),
         notes: input.notes.trim(),
+        ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
         createdBy: uid,
         createdAt: now,
       });
@@ -1420,6 +1425,7 @@ export async function saveWorkerAtomic(
         emergency: input.emergency.trim(),
         kin: input.kin.trim(),
         notes: input.notes.trim(),
+        ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
       });
       batch.update(cardRef, commonProfile);
       await batch.commit();
@@ -1452,6 +1458,7 @@ export async function saveWorkerAtomic(
       emergency: input.emergency.trim(),
       kin: input.kin.trim(),
       notes: input.notes.trim(),
+      ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
       createdBy: uid,
       createdAt: now,
     });

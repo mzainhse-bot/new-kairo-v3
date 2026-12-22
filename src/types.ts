@@ -73,6 +73,7 @@ export interface Worker {
   notes?: string;
   isRehab: boolean;
   photoUrl?: string;
+  idCardFrontImage?: string;
   trainingCount: number;
   incidentCount: number;
   ppeCount: number;
@@ -244,10 +245,10 @@ export const PORTAL_MODULES: Record<PortalModuleId, PortalModuleMeta> = {
   },
   weekly: {
     id: 'weekly',
-    titleAr: 'الاجتماع الأسبوعي',
-    titleEn: 'Weekly Meeting',
-    description: 'محاضر وحضور اجتماعات السلامة الأسبوعية (الساعات = الحضور × 0.5 ساعة).',
-    placeholder: 'مثال: الاجتماع الأسبوعي لمشرفي Zones 02-09',
+    titleAr: 'المحاضرة الأسبوعية',
+    titleEn: 'Weekly Lecture',
+    description: 'سجل المحاضرات الأسبوعية للسلامة (إجمالي الساعات = عدد الحضور × 0.5 ساعة).',
+    placeholder: 'مثال: محاضرة السلامة الأسبوعية لمشرفي Zones 02-09',
     defaultStatus: 'Closed',
     quantityLabel: 'عدد الحضور',
   },

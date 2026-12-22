@@ -3536,6 +3536,538 @@ function buildSafeObsExtraJson(data: ObservationExtraData): string {
   return JSON.stringify(base);
 }
 
+// ---------- Near Misses Dedicated Helpers (In-Place) ----------
+type NearMissStatus = 'Open' | 'Closed';
+
+interface NearMissExtraData {
+  nearMissCode: string;
+  incidentDateTime: string;
+  status: NearMissStatus;
+  closureDateTime: string;
+  directCause: string;
+  rootCause: string;
+  description: string;
+  beforeImages: string[];
+  afterImages: string[];
+}
+
+const LOCAL_NM_MEDIA_KEY = 'rmed_near_miss_media_v1';
+const LOCAL_NM_ENTRIES_KEY = 'rmed_near_miss_entries_v1';
+
+function normalizeNearMissStatus(raw?: string): NearMissStatus {
+  const v = (raw || '').trim().toLowerCase();
+  if (v === 'closed' || v === 'pass' || v === 'مغلق' || v === 'مقبول') return 'Closed';
+  return 'Open';
+}
+
+function getNearMissStatusLabel(s: NearMissStatus): string {
+  return s === 'Closed' ? 'مغلق' : 'مفتوح';
+}
+
+function normalizeNearMissCodeKey(code?: string): string {
+  return (code || '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function formatNearMissDateTime(val?: string): string {
+  const raw = (val || '').trim();
+  if (!raw) return '—';
+  return raw.replace('T', ' ').slice(0, 16);
+}
+
+function readLocalNmMediaMap(): Record<string, Partial<NearMissExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_NM_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalNmMedia(keys: string[]): Partial<NearMissExtraData> {
+  const map = readLocalNmMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalNmMedia(keys: string[], data: NearMissExtraData): void {
+  try {
+    const map = readLocalNmMediaMap();
+    const payload: Partial<NearMissExtraData> = {
+      nearMissCode: data.nearMissCode,
+      incidentDateTime: data.incidentDateTime,
+      status: data.status,
+      closureDateTime: data.closureDateTime,
+      directCause: data.directCause,
+      rootCause: data.rootCause,
+      description: data.description,
+      beforeImages: data.beforeImages.slice(0, 6),
+      afterImages: data.afterImages.slice(0, 6),
+    };
+    for (const k of keys) {
+      const clean = k.trim();
+      if (clean) map[clean] = payload;
+    }
+    window.localStorage.setItem(LOCAL_NM_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLocalNmEntries(): PortalEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_NM_ENTRIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e) => e && typeof e.id === 'string' && e.module === 'near_miss') as PortalEntry[];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalNmEntry(entry: PortalEntry): void {
+  try {
+    const list = readLocalNmEntries();
+    const codeKey = normalizeNearMissCodeKey(entry.reference || entry.itemCode);
+    const idx = list.findIndex(
+      (item) =>
+        item.id === entry.id ||
+        (Boolean(codeKey) && normalizeNearMissCodeKey(item.reference || item.itemCode) === codeKey),
+    );
+    if (idx >= 0) list[idx] = entry;
+    else list.unshift(entry);
+    window.localStorage.setItem(LOCAL_NM_ENTRIES_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function deleteLocalNmEntry(id: string): void {
+  try {
+    const list = readLocalNmEntries().filter((e) => e.id !== id);
+    window.localStorage.setItem(LOCAL_NM_ENTRIES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function extractNearMissData(entry: PortalEntry): NearMissExtraData {
+  const extra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const local = readLocalNmMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const nearMissCode = String(
+    extra.nearMissCode ||
+      local.nearMissCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#NM-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+
+  const incidentDateTime = String(
+    extra.incidentDateTime ||
+      local.incidentDateTime ||
+      (entry.date ? `${entry.date}T08:00` : ''),
+  ).trim();
+
+  const status = normalizeNearMissStatus(String(extra.status || local.status || entry.status || 'Open'));
+  const closureDateTime = String(
+    extra.closureDateTime ||
+      local.closureDateTime ||
+      (entry.closeDate ? `${entry.closeDate}T16:00` : ''),
+  ).trim();
+  const directCause = String(extra.directCause || local.directCause || entry.directCause || '').trim();
+  const rootCause = String(extra.rootCause || local.rootCause || entry.rootCause || '').trim();
+  const description = String(
+    extra.description || local.description || entry.notes || entry.correctiveAction || '',
+  ).trim();
+
+  const beforeImages =
+    Array.isArray(extra.beforeImages) && extra.beforeImages.length > 0
+      ? (extra.beforeImages as string[]).filter(Boolean)
+      : Array.isArray(local.beforeImages) && local.beforeImages.length > 0
+        ? local.beforeImages.filter(Boolean)
+        : [];
+
+  const afterImages =
+    Array.isArray(extra.afterImages) && extra.afterImages.length > 0
+      ? (extra.afterImages as string[]).filter(Boolean)
+      : Array.isArray(local.afterImages) && local.afterImages.length > 0
+        ? local.afterImages.filter(Boolean)
+        : [];
+
+  return {
+    nearMissCode,
+    incidentDateTime,
+    status,
+    closureDateTime,
+    directCause,
+    rootCause,
+    description,
+    beforeImages,
+    afterImages,
+  };
+}
+
+function buildSafeNearMissExtraJson(data: NearMissExtraData): string {
+  const base: Record<string, unknown> = {
+    nearMissCode: data.nearMissCode,
+    incidentDateTime: data.incidentDateTime,
+    status: data.status,
+    closureDateTime: data.closureDateTime,
+    directCause: data.directCause,
+    rootCause: data.rootCause,
+    description: data.description,
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.beforeImages.length > 0) tryAttach('beforeImages', data.beforeImages.slice(0, 3));
+  if (data.afterImages.length > 0) tryAttach('afterImages', data.afterImages.slice(0, 3));
+  return JSON.stringify(base);
+}
+
+type AccidentStatus = 'Open' | 'Closed';
+
+const EXTENDED_ACCIDENT_CLASSES: string[] = [...ACCIDENT_CLASSES, 'Fatality'];
+const LOCAL_ACC_MEDIA_KEY = 'rmed_accident_media_v1';
+const LOCAL_ACC_ENTRIES_KEY = 'rmed_accident_entries_v1';
+
+interface AccidentExtraData {
+  accClasses: string[];
+  accidentImages: string[];
+  status: AccidentStatus;
+}
+
+function normalizeAccidentStatus(raw?: string): AccidentStatus {
+  const v = (raw || '').trim().toLowerCase();
+  if (v === 'closed' || v === 'pass' || v === 'مغلق' || v === 'مقبول') return 'Closed';
+  return 'Open';
+}
+
+function getAccidentStatusLabel(s: AccidentStatus): string {
+  return s === 'Closed' ? 'مغلق' : 'مفتوح';
+}
+
+function getAccidentClassLabel(c: string): string {
+  if (c === 'Fatality') return 'حالة وفاة (Fatality)';
+  return c;
+}
+
+function normalizeAccidentCodeKey(code?: string): string {
+  return (code || '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function readLocalAccMediaMap(): Record<string, Partial<AccidentExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ACC_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalAccMedia(keys: string[]): Partial<AccidentExtraData> {
+  const map = readLocalAccMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalAccMedia(keys: string[], data: AccidentExtraData): void {
+  try {
+    const map = readLocalAccMediaMap();
+    const payload: Partial<AccidentExtraData> = {
+      accClasses: Array.isArray(data.accClasses) ? data.accClasses : [],
+      accidentImages: Array.isArray(data.accidentImages) ? data.accidentImages.slice(0, 8) : [],
+      status: normalizeAccidentStatus(data.status),
+    };
+    for (const k of keys) {
+      const clean = k.trim();
+      if (clean) map[clean] = payload;
+    }
+    window.localStorage.setItem(LOCAL_ACC_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLocalAccEntries(): PortalEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ACC_ENTRIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e) => e && typeof e.id === 'string' && e.module === 'accident') as PortalEntry[];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalAccEntry(entry: PortalEntry): void {
+  try {
+    const list = readLocalAccEntries();
+    const codeKey = normalizeAccidentCodeKey(entry.reference || entry.itemCode);
+    const idx = list.findIndex(
+      (item) =>
+        item.id === entry.id ||
+        (Boolean(codeKey) && normalizeAccidentCodeKey(item.reference || item.itemCode) === codeKey),
+    );
+    if (idx >= 0) list[idx] = entry;
+    else list.unshift(entry);
+    window.localStorage.setItem(LOCAL_ACC_ENTRIES_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function deleteLocalAccEntry(id: string): void {
+  try {
+    const list = readLocalAccEntries().filter((e) => e.id !== id);
+    window.localStorage.setItem(LOCAL_ACC_ENTRIES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function extractAccidentData(entry: PortalEntry): AccidentExtraData {
+  const extra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const local = readLocalAccMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const accClasses =
+    Array.isArray(extra.accClasses) && extra.accClasses.length > 0
+      ? (extra.accClasses as string[]).filter(Boolean)
+      : Array.isArray(local.accClasses)
+        ? local.accClasses.filter(Boolean)
+        : [];
+
+  const accidentImages =
+    Array.isArray(extra.accidentImages) && extra.accidentImages.length > 0
+      ? (extra.accidentImages as string[]).filter(Boolean)
+      : Array.isArray(local.accidentImages) && local.accidentImages.length > 0
+        ? local.accidentImages.filter(Boolean)
+        : [];
+
+  const status = normalizeAccidentStatus(String(local.status || extra.status || entry.status || 'Open'));
+  return { accClasses, accidentImages, status };
+}
+
+function buildSafeAccidentExtraJson(data: AccidentExtraData): string {
+  const base: Record<string, unknown> = {
+    accClasses: data.accClasses,
+    status: data.status,
+  };
+  if (data.accidentImages.length > 0) {
+    const candidate = { ...base, accidentImages: data.accidentImages.slice(0, 4) };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base.accidentImages = data.accidentImages.slice(0, 4);
+    }
+  }
+  return JSON.stringify(base);
+}
+
+interface WeeklyLectureExtraData {
+  lectureCode: string;
+  title: string;
+  lectureDate: string;
+  lectureTime: string;
+  trainerName: string;
+  companyName: string;
+  attendeesCount: number;
+  totalHours: number;
+  content: string;
+  lectureImages: string[];
+  paperImages: string[];
+}
+
+const LOCAL_WEEKLY_MEDIA_KEY = 'rmed_weekly_lecture_media_v1';
+const LOCAL_WEEKLY_ENTRIES_KEY = 'rmed_weekly_lecture_entries_v1';
+
+function calcWeeklyLectureHours(attendees: number): number {
+  const safeCount = Math.max(0, Number(attendees) || 0);
+  return Math.round(safeCount * 0.5 * 10) / 10;
+}
+
+function formatWeeklyHoursLabel(hours: number): string {
+  const safe = Math.round((Number(hours) || 0) * 10) / 10;
+  return `${safe} ساعة`;
+}
+
+function normalizeWeeklyCodeKey(code?: string): string {
+  return (code || '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function readLocalWeeklyMediaMap(): Record<string, Partial<WeeklyLectureExtraData>> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WEEKLY_MEDIA_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalWeeklyMedia(keys: string[]): Partial<WeeklyLectureExtraData> {
+  const map = readLocalWeeklyMediaMap();
+  for (const k of keys) {
+    const clean = k.trim();
+    if (clean && map[clean]) return map[clean];
+  }
+  return {};
+}
+
+function writeLocalWeeklyMedia(keys: string[], data: WeeklyLectureExtraData): void {
+  try {
+    const map = readLocalWeeklyMediaMap();
+    const attendees = Math.max(0, Math.round(Number(data.attendeesCount) || 0));
+    const payload: Partial<WeeklyLectureExtraData> = {
+      lectureCode: data.lectureCode,
+      title: data.title,
+      lectureDate: data.lectureDate,
+      lectureTime: data.lectureTime,
+      trainerName: data.trainerName,
+      companyName: data.companyName,
+      attendeesCount: attendees,
+      totalHours: calcWeeklyLectureHours(attendees),
+      content: data.content,
+      lectureImages: Array.isArray(data.lectureImages) ? data.lectureImages.slice(0, 6) : [],
+      paperImages: Array.isArray(data.paperImages) ? data.paperImages.slice(0, 6) : [],
+    };
+    for (const k of keys) {
+      const clean = k.trim();
+      if (clean) map[clean] = payload;
+    }
+    window.localStorage.setItem(LOCAL_WEEKLY_MEDIA_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLocalWeeklyEntries(): PortalEntry[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WEEKLY_ENTRIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e) => e && typeof e.id === 'string' && e.module === 'weekly') as PortalEntry[];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalWeeklyEntry(entry: PortalEntry): void {
+  try {
+    const list = readLocalWeeklyEntries();
+    const codeKey = normalizeWeeklyCodeKey(entry.reference || entry.itemCode);
+    const idx = list.findIndex(
+      (item) =>
+        item.id === entry.id ||
+        (Boolean(codeKey) && normalizeWeeklyCodeKey(item.reference || item.itemCode) === codeKey),
+    );
+    if (idx >= 0) list[idx] = entry;
+    else list.unshift(entry);
+    window.localStorage.setItem(LOCAL_WEEKLY_ENTRIES_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function deleteLocalWeeklyEntry(id: string): void {
+  try {
+    const list = readLocalWeeklyEntries().filter((e) => e.id !== id);
+    window.localStorage.setItem(LOCAL_WEEKLY_ENTRIES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function extractWeeklyLectureData(entry: PortalEntry): WeeklyLectureExtraData {
+  const extra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
+  const local = readLocalWeeklyMedia([entry.id, entry.reference || '', entry.itemCode || '']);
+
+  const lectureCode = String(
+    extra.lectureCode ||
+      local.lectureCode ||
+      entry.reference ||
+      entry.itemCode ||
+      `#WL-${entry.id.slice(-4).toUpperCase()}`,
+  ).trim();
+  const title = String(extra.title || local.title || entry.title || '').trim();
+  const lectureDate = String(extra.lectureDate || local.lectureDate || entry.date || '').trim();
+  const lectureTime = String(extra.lectureTime || local.lectureTime || '').trim();
+  const trainerName = String(extra.trainerName || local.trainerName || entry.owner || '').trim();
+  const companyName = String(extra.companyName || local.companyName || entry.contractor || '').trim();
+  const attendeesRaw =
+    local.attendeesCount ?? extra.attendeesCount ?? entry.attendance ?? entry.quantity ?? 0;
+  const attendeesCount = Math.max(0, Math.round(Number(attendeesRaw) || 0));
+  const totalHours = calcWeeklyLectureHours(attendeesCount);
+  const content = String(extra.content || local.content || entry.notes || '').trim();
+
+  const lectureImages =
+    Array.isArray(extra.lectureImages) && extra.lectureImages.length > 0
+      ? (extra.lectureImages as string[]).filter(Boolean)
+      : Array.isArray(local.lectureImages) && local.lectureImages.length > 0
+        ? local.lectureImages.filter(Boolean)
+        : [];
+
+  const paperImages =
+    Array.isArray(extra.paperImages) && extra.paperImages.length > 0
+      ? (extra.paperImages as string[]).filter(Boolean)
+      : Array.isArray(local.paperImages) && local.paperImages.length > 0
+        ? local.paperImages.filter(Boolean)
+        : [];
+
+  return {
+    lectureCode,
+    title,
+    lectureDate,
+    lectureTime,
+    trainerName,
+    companyName,
+    attendeesCount,
+    totalHours,
+    content,
+    lectureImages,
+    paperImages,
+  };
+}
+
+function buildSafeWeeklyExtraJson(data: WeeklyLectureExtraData): string {
+  const attendees = Math.max(0, Math.round(Number(data.attendeesCount) || 0));
+  const base: Record<string, unknown> = {
+    lectureCode: data.lectureCode,
+    title: data.title,
+    lectureDate: data.lectureDate,
+    lectureTime: data.lectureTime,
+    trainerName: data.trainerName,
+    companyName: data.companyName,
+    attendeesCount: attendees,
+    totalHours: calcWeeklyLectureHours(attendees),
+    content: data.content,
+  };
+  const tryAttach = (key: string, val: unknown) => {
+    const candidate = { ...base, [key]: val };
+    if (JSON.stringify(candidate).length <= 3900) {
+      base[key] = val;
+    }
+  };
+  if (data.lectureImages.length > 0) tryAttach('lectureImages', data.lectureImages.slice(0, 3));
+  if (data.paperImages.length > 0) tryAttach('paperImages', data.paperImages.slice(0, 3));
+  return JSON.stringify(base);
+}
+
 interface FirstAidExtraData {
   injuredName: string;
   workerCode: string;
@@ -4008,6 +4540,9 @@ export function PortalModuleView({
   const isScaffold = moduleId === 'scaffolds';
   const isNcr = moduleId === 'ncr';
   const isObservation = moduleId === 'observation';
+  const isNearMiss = moduleId === 'near_miss';
+  const isAccident = moduleId === 'accident';
+  const isWeekly = moduleId === 'weekly';
   const isDarkGlass =
     isViolations ||
     isVehicles ||
@@ -4022,7 +4557,10 @@ export function PortalModuleView({
     isFirstAid ||
     isScaffold ||
     isNcr ||
-    isObservation;
+    isObservation ||
+    isNearMiss ||
+    isAccident ||
+    isWeekly;
 
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PortalEntryStatus>('all');
@@ -4042,6 +4580,9 @@ export function PortalModuleView({
   const [viewingScaffoldEntry, setViewingScaffoldEntry] = useState<PortalEntry | null>(null);
   const [viewingNcrEntry, setViewingNcrEntry] = useState<PortalEntry | null>(null);
   const [viewingObsEntry, setViewingObsEntry] = useState<PortalEntry | null>(null);
+  const [viewingNmEntry, setViewingNmEntry] = useState<PortalEntry | null>(null);
+  const [viewingAccidentEntry, setViewingAccidentEntry] = useState<PortalEntry | null>(null);
+  const [viewingWeeklyEntry, setViewingWeeklyEntry] = useState<PortalEntry | null>(null);
   const [obsQrModalOpen, setObsQrModalOpen] = useState(false);
   const [guestFeedback, setGuestFeedback] = useState<string | null>(null);
   const [fireLocalVersion, setFireLocalVersion] = useState(0);
@@ -4055,6 +4596,9 @@ export function PortalModuleView({
   const [scaffoldLocalVersion, setScaffoldLocalVersion] = useState(0);
   const [ncrLocalVersion, setNcrLocalVersion] = useState(0);
   const [obsLocalVersion, setObsLocalVersion] = useState(0);
+  const [nmLocalVersion, setNmLocalVersion] = useState(0);
+  const [accLocalVersion, setAccLocalVersion] = useState(0);
+  const [weeklyLocalVersion, setWeeklyLocalVersion] = useState(0);
   const [firstAidData, setFirstAidData] = useState<FirstAidExtraData>({
     injuredName: '',
     workerCode: '',
@@ -4123,6 +4667,8 @@ export function PortalModuleView({
 
   // Extra structured states for specialized modules
   const [accClasses, setAccClasses] = useState<string[]>([]);
+  const [accidentImages, setAccidentImages] = useState<string[]>([]);
+  const [isDraggingAccidentImg, setIsDraggingAccidentImg] = useState(false);
   const [ncwChecks, setNcwChecks] = useState<string[]>([]);
   const [momItems, setMomItems] = useState<MomActionItem[]>([]);
   const [violationImages, setViolationImages] = useState<string[]>([]);
@@ -4166,6 +4712,9 @@ export function PortalModuleView({
   const ncrImgInputRef = useRef<HTMLInputElement | null>(null);
   const obsBeforeInputRef = useRef<HTMLInputElement | null>(null);
   const obsAfterInputRef = useRef<HTMLInputElement | null>(null);
+  const nmBeforeInputRef = useRef<HTMLInputElement | null>(null);
+  const nmAfterInputRef = useRef<HTMLInputElement | null>(null);
+  const accidentImgInputRef = useRef<HTMLInputElement | null>(null);
   const liftingAccAlertPlayedKeyRef = useRef<string>('');
   const vehicleQrWrapRef = useRef<HTMLDivElement | null>(null);
   const fireQrWrapRef = useRef<HTMLDivElement | null>(null);
@@ -4177,10 +4726,47 @@ export function PortalModuleView({
   const ncrQrWrapRef = useRef<HTMLDivElement | null>(null);
   const obsPageQrWrapRef = useRef<HTMLDivElement | null>(null);
   const obsCardQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const nmCardQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const accidentCardQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const weeklyLectureInputRef = useRef<HTMLInputElement | null>(null);
+  const weeklyPaperInputRef = useRef<HTMLInputElement | null>(null);
+  const weeklyCardQrWrapRef = useRef<HTMLDivElement | null>(null);
   const [newMomDesc, setNewMomDesc] = useState('');
   const [newMomResp, setNewMomResp] = useState('');
   const [newMomComp, setNewMomComp] = useState('');
   const [newMomDue, setNewMomDue] = useState(addDaysIso(getTodayIso(), 7));
+
+  // Weekly Lecture Dedicated State (In-Place)
+  const [weeklyData, setWeeklyData] = useState<WeeklyLectureExtraData>({
+    lectureCode: '',
+    title: '',
+    lectureDate: getTodayIso(),
+    lectureTime: nowTimeHm(),
+    trainerName: '',
+    companyName: '',
+    attendeesCount: 0,
+    totalHours: 0,
+    content: '',
+    lectureImages: [],
+    paperImages: [],
+  });
+  const [isDraggingWeeklyLecture, setIsDraggingWeeklyLecture] = useState(false);
+  const [isDraggingWeeklyPaper, setIsDraggingWeeklyPaper] = useState(false);
+
+  // Near Misses Dedicated State (In-Place)
+  const [nmData, setNmData] = useState<NearMissExtraData>({
+    nearMissCode: '',
+    incidentDateTime: nowDateTimeLocal(),
+    status: 'Open',
+    closureDateTime: '',
+    directCause: '',
+    rootCause: '',
+    description: '',
+    beforeImages: [],
+    afterImages: [],
+  });
+  const [isDraggingNmBefore, setIsDraggingNmBefore] = useState(false);
+  const [isDraggingNmAfter, setIsDraggingNmAfter] = useState(false);
 
   // Safety Observations Dedicated State (In-Place)
   const [obsData, setObsData] = useState<ObservationExtraData>({
@@ -4472,18 +5058,31 @@ export function PortalModuleView({
 
   const moduleEntries = useMemo(() => {
     const base = entries.filter((e) => e.module === moduleId);
-    if (!isObservation) return base;
-    const localList = readLocalPublicObsEntries();
+    if (!isObservation && !isNearMiss && !isAccident && !isWeekly) return base;
+    const localList = isNearMiss
+      ? readLocalNmEntries()
+      : isAccident
+        ? readLocalAccEntries()
+        : isWeekly
+          ? readLocalWeeklyEntries()
+          : readLocalPublicObsEntries();
     if (localList.length === 0) return base;
+    const normKey = isNearMiss
+      ? normalizeNearMissCodeKey
+      : isAccident
+        ? normalizeAccidentCodeKey
+        : isWeekly
+          ? normalizeWeeklyCodeKey
+          : normalizeObsCodeKey;
     const byId = new Map<string, PortalEntry>();
     const codeToId = new Map<string, string>();
     for (const item of base) {
       byId.set(item.id, item);
-      const ck = normalizeObsCodeKey(item.reference || item.itemCode);
+      const ck = normKey(item.reference || item.itemCode);
       if (ck) codeToId.set(ck, item.id);
     }
     for (const localItem of localList) {
-      const ck = normalizeObsCodeKey(localItem.reference || localItem.itemCode);
+      const ck = normKey(localItem.reference || localItem.itemCode);
       const existingId = byId.has(localItem.id)
         ? localItem.id
         : ck && codeToId.has(ck)
@@ -4497,7 +5096,18 @@ export function PortalModuleView({
       }
     }
     return Array.from(byId.values());
-  }, [entries, moduleId, isObservation, obsLocalVersion]);
+  }, [
+    entries,
+    moduleId,
+    isObservation,
+    isNearMiss,
+    isAccident,
+    isWeekly,
+    obsLocalVersion,
+    nmLocalVersion,
+    accLocalVersion,
+    weeklyLocalVersion,
+  ]);
 
   const activePermitZones = useMemo(
     () =>
@@ -4523,8 +5133,17 @@ export function PortalModuleView({
       const scfExtra = isScaffold ? extractScaffoldData(e) : null;
       const ncrExtra = isNcr ? extractNcrData(e) : null;
       const obsExtra = isObservation ? extractObsData(e) : null;
-      if (isFirstAid) {
-        // Status field is removed from First Aid; never drop entries on statusFilter
+      const nmExtra = isNearMiss ? extractNearMissData(e) : null;
+      const accExtra = isAccident ? extractAccidentData(e) : null;
+      const weeklyExtra = isWeekly ? extractWeeklyLectureData(e) : null;
+      if (isFirstAid || isWeekly) {
+        // Status field is removed from First Aid and Weekly Lecture; never drop entries on statusFilter
+      } else if (isAccident && statusFilter !== 'all') {
+        const effectiveAccStatus = accExtra?.status || normalizeAccidentStatus(e.status);
+        if (effectiveAccStatus !== statusFilter) return false;
+      } else if (isNearMiss && statusFilter !== 'all') {
+        const effectiveNmStatus = nmExtra?.status || normalizeNearMissStatus(e.status);
+        if (effectiveNmStatus !== statusFilter) return false;
       } else if (isObservation && statusFilter !== 'all') {
         const effectiveObsStatus = obsExtra?.status || normalizeObsStatus(e.status);
         if (effectiveObsStatus !== statusFilter) return false;
@@ -4619,6 +5238,21 @@ export function PortalModuleView({
           ? `${obsExtra.observationCode} ${obsExtra.observationTime} ${obsExtra.classification} ${getObsClassLabel(obsExtra.classification)} ${obsExtra.closureDate} ${obsExtra.closureTime} ${obsExtra.description}`
               .toLowerCase()
               .includes(q)
+          : false) ||
+        (nmExtra
+          ? `${nmExtra.nearMissCode} ${nmExtra.incidentDateTime} ${nmExtra.closureDateTime} ${nmExtra.directCause} ${nmExtra.rootCause} ${nmExtra.description}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (accExtra
+          ? `${accExtra.accClasses.join(' ')} ${e.injuryNature || ''} ${e.bodyPart || ''} ${e.directCause || ''} ${e.rootCause || ''} ${e.correctiveAction || ''} ${e.preventiveAction || ''}`
+              .toLowerCase()
+              .includes(q)
+          : false) ||
+        (weeklyExtra
+          ? `${weeklyExtra.lectureCode} ${weeklyExtra.title} ${weeklyExtra.lectureDate} ${weeklyExtra.lectureTime} ${weeklyExtra.trainerName} ${weeklyExtra.companyName} ${weeklyExtra.content}`
+              .toLowerCase()
+              .includes(q)
           : false)
       );
     });
@@ -4640,6 +5274,9 @@ export function PortalModuleView({
     isScaffold,
     isNcr,
     isObservation,
+    isNearMiss,
+    isAccident,
+    isWeekly,
     fireLocalVersion,
     electricLocalVersion,
     harnessLocalVersion,
@@ -4651,6 +5288,9 @@ export function PortalModuleView({
     scaffoldLocalVersion,
     ncrLocalVersion,
     obsLocalVersion,
+    nmLocalVersion,
+    accLocalVersion,
+    weeklyLocalVersion,
   ]);
 
   // Module KPI summaries
@@ -5738,6 +6378,210 @@ export function PortalModuleView({
     return `#OBS-${String(seq).padStart(4, '0')}`;
   };
 
+  const nmStats = useMemo(() => {
+    if (!isNearMiss) {
+      return { openCount: 0, closedCount: 0, closePct: 0, totalPhotos: 0 };
+    }
+    let openCount = 0;
+    let closedCount = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      const nd = extractNearMissData(e);
+      if (nd.status === 'Closed') closedCount += 1;
+      else openCount += 1;
+      totalPhotos += nd.beforeImages.length + nd.afterImages.length;
+    }
+    const total = moduleEntries.length;
+    const closePct = total > 0 ? Math.round((closedCount / total) * 100) : 0;
+    return { openCount, closedCount, closePct, totalPhotos };
+  }, [isNearMiss, moduleEntries, nmLocalVersion]);
+
+  const accidentStats = useMemo(() => {
+    if (!isAccident) {
+      return { openCount: 0, closedCount: 0, fatalityCount: 0, totalPhotos: 0 };
+    }
+    let openCount = 0;
+    let closedCount = 0;
+    let fatalityCount = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      const ad = extractAccidentData(e);
+      if (ad.status === 'Closed') closedCount += 1;
+      else openCount += 1;
+      if (ad.accClasses.includes('Fatality')) fatalityCount += 1;
+      totalPhotos += ad.accidentImages.length;
+    }
+    return { openCount, closedCount, fatalityCount, totalPhotos };
+  }, [isAccident, moduleEntries, accLocalVersion]);
+
+  const weeklyStats = useMemo(() => {
+    if (!isWeekly) {
+      return { totalAttendance: 0, totalHours: 0, totalPhotos: 0, avgAttendance: 0 };
+    }
+    let totalAttendance = 0;
+    let totalHours = 0;
+    let totalPhotos = 0;
+    for (const e of moduleEntries) {
+      const wd = extractWeeklyLectureData(e);
+      totalAttendance += wd.attendeesCount;
+      totalHours += wd.totalHours;
+      totalPhotos += wd.lectureImages.length + wd.paperImages.length;
+    }
+    totalHours = Math.round(totalHours * 10) / 10;
+    const avgAttendance =
+      moduleEntries.length > 0 ? Math.round(totalAttendance / moduleEntries.length) : 0;
+    return { totalAttendance, totalHours, totalPhotos, avgAttendance };
+  }, [isWeekly, moduleEntries, weeklyLocalVersion]);
+
+  const findDuplicateWeeklyEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeWeeklyCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const wd = extractWeeklyLectureData(item);
+      const itemKeys = [
+        normalizeWeeklyCodeKey(wd.lectureCode),
+        normalizeWeeklyCodeKey(item.reference),
+        normalizeWeeklyCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) return item;
+    }
+
+    const checkCachedList = (cachedPortal: unknown) => {
+      if (!Array.isArray(cachedPortal)) return null;
+      for (const ce of cachedPortal as PortalEntry[]) {
+        if (!ce || ce.module !== 'weekly') continue;
+        if (excludeId && ce.id === excludeId) continue;
+        const wd = extractWeeklyLectureData(ce);
+        const ceKeys = [
+          normalizeWeeklyCodeKey(wd.lectureCode),
+          normalizeWeeklyCodeKey(ce.reference),
+          normalizeWeeklyCodeKey(ce.itemCode),
+        ].filter(Boolean);
+        if (ceKeys.includes(key)) return ce;
+      }
+      return null;
+    };
+
+    try {
+      const snapRaw = window.localStorage.getItem('rmed_v3_snapshot_v1');
+      if (snapRaw) {
+        const snap = JSON.parse(snapRaw);
+        const hit = checkCachedList(snap?.portalEntries || snap?.data?.portalEntries);
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore cache read errors
+    }
+
+    return null;
+  };
+
+  const duplicateWeeklyMatch = useMemo(() => {
+    if (!isWeekly || !modalOpen) return null;
+    const code = weeklyData.lectureCode.trim();
+    if (!code) return null;
+    return findDuplicateWeeklyEntry(code, editing?.id);
+  }, [isWeekly, modalOpen, weeklyData.lectureCode, editing?.id, moduleEntries, weeklyLocalVersion]);
+
+  const generateNextWeeklyCode = (): string => {
+    let maxNum = 1000;
+    for (const item of moduleEntries) {
+      const wd = extractWeeklyLectureData(item);
+      const m = wd.lectureCode.match(/(\d+)/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    let seq = maxNum + 1;
+    while (findDuplicateWeeklyEntry(`#WL-${seq}`)) {
+      seq += 1;
+    }
+    return `#WL-${seq}`;
+  };
+
+  const findDuplicateNmEntry = (
+    candidateCode: string,
+    excludeId?: string,
+  ): PortalEntry | null => {
+    const key = normalizeNearMissCodeKey(candidateCode);
+    if (!key) return null;
+
+    for (const item of moduleEntries) {
+      if (excludeId && item.id === excludeId) continue;
+      const nd = extractNearMissData(item);
+      const itemKeys = [
+        normalizeNearMissCodeKey(nd.nearMissCode),
+        normalizeNearMissCodeKey(item.reference),
+        normalizeNearMissCodeKey(item.itemCode),
+      ].filter(Boolean);
+      if (itemKeys.includes(key)) return item;
+    }
+
+    const checkCachedList = (cachedPortal: unknown) => {
+      if (!Array.isArray(cachedPortal)) return null;
+      for (const ce of cachedPortal as PortalEntry[]) {
+        if (!ce || ce.module !== 'near_miss') continue;
+        if (excludeId && ce.id === excludeId) continue;
+        const nd = extractNearMissData(ce);
+        const ceKeys = [
+          normalizeNearMissCodeKey(nd.nearMissCode),
+          normalizeNearMissCodeKey(ce.reference),
+          normalizeNearMissCodeKey(ce.itemCode),
+        ].filter(Boolean);
+        if (ceKeys.includes(key)) return ce;
+      }
+      return null;
+    };
+
+    try {
+      const localNm = readLocalNmEntries();
+      const hitLocal = checkCachedList(localNm);
+      if (hitLocal) return hitLocal;
+
+      const rawV3 = window.localStorage.getItem('rmed:cache:dashboard:initialSnapshot:v3');
+      if (rawV3) {
+        const parsed = JSON.parse(rawV3) as { data?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.data?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoLocal = window.localStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoLocal) {
+        const parsed = JSON.parse(rawRoLocal) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+      const rawRoSession = window.sessionStorage.getItem('rmed_ro_cache_v2:dashboard:initialSnapshot:v3');
+      if (rawRoSession) {
+        const parsed = JSON.parse(rawRoSession) as { value?: { portalEntries?: PortalEntry[] } };
+        const hit = checkCachedList(parsed?.value?.portalEntries);
+        if (hit) return hit;
+      }
+    } catch {
+      // Ignore cache parse issues safely
+    }
+
+    return null;
+  };
+
+  const duplicateNmMatch = useMemo(() => {
+    if (!isNearMiss || !modalOpen) return null;
+    return findDuplicateNmEntry(nmData.nearMissCode, editing?.id);
+  }, [isNearMiss, modalOpen, nmData.nearMissCode, editing?.id, moduleEntries, nmLocalVersion]);
+
+  const generateNextNmCode = (): string => {
+    let seq = 1001 + moduleEntries.length;
+    while (findDuplicateNmEntry(`#NM-${String(seq).padStart(4, '0')}`)) {
+      seq += 1;
+    }
+    return `#NM-${String(seq).padStart(4, '0')}`;
+  };
+
   // Pre-fill a unique observation code & time on mount when inside Public Guest Reporting Mode
   useEffect(() => {
     if (!isPublicGuestMode || !isObservation) return;
@@ -5814,6 +6658,8 @@ export function PortalModuleView({
   const openAdd = () => {
     setEditing(null);
     setAccClasses([]);
+    setAccidentImages([]);
+    setIsDraggingAccidentImg(false);
     setNcwChecks([]);
     setMomItems([]);
     setViolationImages([]);
@@ -6036,6 +6882,34 @@ export function PortalModuleView({
     setIsDraggingObsBefore(false);
     setIsDraggingObsAfter(false);
     setGuestFeedback(null);
+    setNmData({
+      nearMissCode: isNearMiss ? generateNextNmCode() : '',
+      incidentDateTime: nowDateTimeLocal(),
+      status: 'Open',
+      closureDateTime: '',
+      directCause: '',
+      rootCause: '',
+      description: '',
+      beforeImages: [],
+      afterImages: [],
+    });
+    setIsDraggingNmBefore(false);
+    setIsDraggingNmAfter(false);
+    setWeeklyData({
+      lectureCode: isWeekly ? generateNextWeeklyCode() : '',
+      title: '',
+      lectureDate: getTodayIso(),
+      lectureTime: nowTimeHm(),
+      trainerName: '',
+      companyName: '',
+      attendeesCount: 0,
+      totalHours: 0,
+      content: '',
+      lectureImages: [],
+      paperImages: [],
+    });
+    setIsDraggingWeeklyLecture(false);
+    setIsDraggingWeeklyPaper(false);
     setFirstAidData({
       injuredName: '',
       workerCode: '',
@@ -6117,7 +6991,7 @@ export function PortalModuleView({
         isPowerTool ||
         isScaffold
           ? 'Pass'
-          : isNcr
+          : isNcr || isAccident
             ? 'Open'
             : isFirstAid
               ? 'Closed'
@@ -6198,7 +7072,20 @@ export function PortalModuleView({
   const openEdit = (entry: PortalEntry) => {
     setEditing(entry);
     const parsedExtra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
-    setAccClasses(Array.isArray(parsedExtra.accClasses) ? (parsedExtra.accClasses as string[]) : []);
+    if (isAccident) {
+      const accExt = extractAccidentData(entry);
+      setAccClasses(accExt.accClasses);
+      setAccidentImages(accExt.accidentImages);
+    } else {
+      setAccClasses(Array.isArray(parsedExtra.accClasses) ? (parsedExtra.accClasses as string[]) : []);
+      setAccidentImages([]);
+    }
+    setIsDraggingAccidentImg(false);
+    if (isWeekly) {
+      setWeeklyData(extractWeeklyLectureData(entry));
+    }
+    setIsDraggingWeeklyLecture(false);
+    setIsDraggingWeeklyPaper(false);
     setNcwChecks(Array.isArray(parsedExtra.ncwChecks) ? (parsedExtra.ncwChecks as string[]) : []);
     setMomItems(Array.isArray(parsedExtra.momItems) ? (parsedExtra.momItems as MomActionItem[]) : []);
     setViolationImages(isViolations ? extractEntryImages(entry) : []);
@@ -6286,6 +7173,12 @@ export function PortalModuleView({
     setIsDraggingObsBefore(false);
     setIsDraggingObsAfter(false);
     setGuestFeedback(null);
+    const extractedNM = isNearMiss ? extractNearMissData(entry) : null;
+    if (extractedNM) {
+      setNmData(extractedNM);
+    }
+    setIsDraggingNmBefore(false);
+    setIsDraggingNmAfter(false);
     const extractedFA = isFirstAid ? extractFirstAidData(entry) : null;
     if (extractedFA) {
       const indLookup = lookupFirstAidWorkerAndInduction(extractedFA.injuredName, extractedFA.workerCode);
@@ -6392,7 +7285,9 @@ export function PortalModuleView({
                       : 'Pass'
                     : isFirstAid
                       ? 'Closed'
-                      : entry.status,
+                      : isAccident
+                        ? extractAccidentData(entry).status
+                        : entry.status,
       severity: entry.severity,
       quantity: entry.quantity,
       date:
@@ -6551,6 +7446,7 @@ export function PortalModuleView({
         !isScaffold &&
         !isNcr &&
         !isObservation &&
+        !isNearMiss &&
         nextStatus === 'Fail'
           ? 'Red'
           : p.colorCode,
@@ -6600,7 +7496,12 @@ export function PortalModuleView({
                       ? `NCR (${ncrData.ncrCode.trim() || 'NCR'})${ncrData.companyName.trim() ? ` — ${ncrData.companyName.trim()}` : ''}`
                       : isObservation
                         ? `ملاحظة سلامة (${obsData.observationCode.trim() || 'OBS'}) — ${getObsClassLabel(obsData.classification)}`
-                        : isFirstAid
+                        : isNearMiss
+                          ? `حادث وشيك (${nmData.nearMissCode.trim() || 'NM'})`
+                          : isWeekly
+                            ? weeklyData.title.trim() ||
+                              `محاضرة أسبوعية (${weeklyData.lectureCode.trim() || 'WL'})`
+                            : isFirstAid
                         ? `إسعاف أولي: ${firstAidData.injuredName.trim() || 'مصاب'} (${firstAidData.injuryType || 'إصابة'})`
                         : form.title.trim() ||
                           (isVehicles && (vehicleData.driverName.trim() || vehicleData.vehicleType.trim())
@@ -6610,6 +7511,64 @@ export function PortalModuleView({
     if (!resolvedTitle) {
       setError('العنوان / الوصف مطلوب.');
       return;
+    }
+
+    if (isWeekly) {
+      const cleanWlCode = weeklyData.lectureCode.trim();
+      if (!cleanWlCode) {
+        setError('يرجى إدخال رقم / كود المحاضرة الأسبوعية.');
+        return;
+      }
+      const dupWl = findDuplicateWeeklyEntry(cleanWlCode, editing?.id);
+      if (dupWl) {
+        setError('هذا الكود مسجّل بالفعل لمحاضرة أسبوعية أخرى — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!weeklyData.title.trim()) {
+        setError('يرجى إدخال موضوع / عنوان المحاضرة.');
+        return;
+      }
+      if (!weeklyData.lectureDate.trim()) {
+        setError('يرجى تحديد تاريخ المحاضرة.');
+        return;
+      }
+      if (!weeklyData.trainerName.trim()) {
+        setError('يرجى إدخال اسم المدرب.');
+        return;
+      }
+    }
+
+    if (isNearMiss) {
+      const cleanNmCode = nmData.nearMissCode.trim();
+      if (!cleanNmCode) {
+        setError('يرجى إدخال رقم / كود الحادث الوشيك.');
+        return;
+      }
+      const dupNm = findDuplicateNmEntry(cleanNmCode, editing?.id);
+      if (dupNm) {
+        setError('هذا الكود مسجّل بالفعل لحادث وشيك آخر — لا يمكن تكرار الكود');
+        return;
+      }
+      if (!nmData.incidentDateTime.trim()) {
+        setError('يرجى تحديد وقت وتاريخ وقوع الحادث الوشيك.');
+        return;
+      }
+      if (nmData.status === 'Closed' && !nmData.closureDateTime.trim()) {
+        setError('يرجى تحديد تاريخ ووقت الغلق عند اختيار حالة «مغلق».');
+        return;
+      }
+      if (!nmData.directCause.trim()) {
+        setError('يرجى إدخال السبب المباشر للواقعة.');
+        return;
+      }
+      if (!nmData.rootCause.trim()) {
+        setError('يرجى إدخال السبب الجذري للواقعة.');
+        return;
+      }
+      if (!nmData.description.trim()) {
+        setError('يرجى إدخال وصف الحادث الوشيك والإجراء التصحيحي.');
+        return;
+      }
     }
 
     if (isObservation) {
@@ -7034,7 +7993,12 @@ export function PortalModuleView({
     setError(null);
 
     let extraObj: Record<string, unknown> = {};
-    if (moduleId === 'accident') extraObj = { accClasses };
+    if (moduleId === 'accident') {
+      extraObj = {
+        accClasses,
+        status: normalizeAccidentStatus(form.status),
+      };
+    }
     if (moduleId === 'employee_violation') extraObj = { ncwChecks };
     if (moduleId === 'minutes') extraObj = { momItems };
     if (isViolations) {
@@ -7055,7 +8019,8 @@ export function PortalModuleView({
               isPowerTool ||
               isScaffold ||
               isNcr ||
-              isObservation
+              isObservation ||
+              isNearMiss
             ? 1
             : isLiftingEquip
               ? Math.max(1, Number(liftingEquipData.tonnage) || 1)
@@ -7081,12 +8046,15 @@ export function PortalModuleView({
       !isScaffold &&
       !isNcr &&
       !isObservation &&
+      !isNearMiss &&
       !isFirstAid &&
       form.status === 'Fail'
         ? 'Red'
         : form.colorCode || '';
 
-    const finalStatus: PortalEntryStatus = isObservation
+    const finalStatus: PortalEntryStatus = isNearMiss
+      ? normalizeNearMissStatus(nmData.status)
+      : isObservation
       ? normalizeObsStatus(obsData.status)
       : isNcr
       ? normalizeNcrStatus(ncrData.status || form.status)
@@ -7955,6 +8923,243 @@ export function PortalModuleView({
           await onRefresh();
         }
         setSaving(false);
+        return;
+      }
+      if (isNearMiss) {
+        setSaving(true);
+        setError(null);
+        const nmStatusNormalized: NearMissStatus = normalizeNearMissStatus(nmData.status);
+        const nmClosureClean =
+          nmStatusNormalized === 'Closed'
+            ? nmData.closureDateTime.trim() || nowDateTimeLocal()
+            : nmData.closureDateTime.trim();
+        const nmIncidentClean = nmData.incidentDateTime.trim() || nowDateTimeLocal();
+        const nmPayloadData: NearMissExtraData = {
+          nearMissCode: nmData.nearMissCode.trim(),
+          incidentDateTime: nmIncidentClean,
+          status: nmStatusNormalized,
+          closureDateTime: nmClosureClean,
+          directCause: nmData.directCause.trim(),
+          rootCause: nmData.rootCause.trim(),
+          description: nmData.description.trim(),
+          beforeImages: nmData.beforeImages.slice(0, 6),
+          afterImages: nmData.afterImages.slice(0, 6),
+        };
+        const nmExtraJsonStr = buildSafeNearMissExtraJson(nmPayloadData);
+        const nmEntryId = editing?.id || `local-nm-${Date.now()}`;
+        const localNmRecord: PortalEntry = {
+          id: nmEntryId,
+          module: 'near_miss',
+          title: resolvedTitle,
+          reference: nmPayloadData.nearMissCode,
+          itemCode: nmPayloadData.nearMissCode,
+          location: '',
+          contractor: '',
+          owner: '',
+          workerCode: '',
+          workerName: '',
+          status: nmPayloadData.status,
+          severity: 'Medium',
+          quantity: 1,
+          date: nmIncidentClean.slice(0, 10) || getTodayIso(),
+          closeDate: nmClosureClean ? nmClosureClean.slice(0, 10) : '',
+          dueDate: '',
+          directCause: nmPayloadData.directCause,
+          rootCause: nmPayloadData.rootCause,
+          notes: nmPayloadData.description,
+          correctiveAction: nmPayloadData.description,
+          extraJson: nmExtraJsonStr,
+          createdBy: editing?.createdBy || 'admin',
+        };
+        writeLocalNmMedia([nmEntryId, nmPayloadData.nearMissCode], nmPayloadData);
+        upsertLocalNmEntry(localNmRecord);
+        setNmLocalVersion((v) => v + 1);
+
+        if (!nmEntryId.startsWith('local-nm-')) {
+          try {
+            await savePortalEntry(
+              {
+                module: 'near_miss',
+                title: localNmRecord.title,
+                reference: nmPayloadData.nearMissCode,
+                itemCode: nmPayloadData.nearMissCode,
+                location: '',
+                contractor: '',
+                owner: '',
+                workerCode: '',
+                workerName: '',
+                status: nmPayloadData.status,
+                severity: 'Medium',
+                quantity: 1,
+                date: localNmRecord.date,
+                closeDate: localNmRecord.closeDate,
+                directCause: nmPayloadData.directCause,
+                rootCause: nmPayloadData.rootCause,
+                notes: nmPayloadData.description,
+                correctiveAction: nmPayloadData.description,
+                extraJson: nmExtraJsonStr,
+              },
+              editing?.id,
+            );
+          } catch {
+            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
+          }
+        }
+        setModalOpen(false);
+        setSaving(false);
+        await onRefresh();
+        return;
+      }
+
+      if (isAccident) {
+        setSaving(true);
+        setError(null);
+        const accStatusNormalized: AccidentStatus = normalizeAccidentStatus(form.status);
+        const accPayloadData: AccidentExtraData = {
+          accClasses: [...accClasses],
+          accidentImages: accidentImages.slice(0, 8),
+          status: accStatusNormalized,
+        };
+        const accExtraJsonStr = buildSafeAccidentExtraJson(accPayloadData);
+        const accEntryId = editing?.id || `local-acc-${Date.now()}`;
+        const accRefCode =
+          form.reference?.trim() ||
+          editing?.reference ||
+          `ACC-${getTodayIso().slice(0, 4)}-${String(moduleEntries.length + 1).padStart(3, '0')}`;
+        const localAccRecord: PortalEntry = {
+          id: accEntryId,
+          module: 'accident',
+          title: resolvedTitle,
+          reference: accRefCode,
+          itemCode: form.itemCode || editing?.itemCode || accRefCode,
+          location: form.location || '',
+          contractor: form.contractor || '',
+          owner: form.owner || '',
+          workerCode: form.workerCode || '',
+          workerName: form.workerName || '',
+          status: accStatusNormalized,
+          severity: form.severity || 'High',
+          quantity: Math.max(0, Number(form.quantity) || 0),
+          date: form.date || getTodayIso(),
+          dueDate: form.dueDate || '',
+          closeDate: accStatusNormalized === 'Closed' ? form.closeDate || getTodayIso() : '',
+          injuryNature: form.injuryNature || '',
+          bodyPart: form.bodyPart || '',
+          directCause: form.directCause || '',
+          rootCause: form.rootCause || '',
+          correctiveAction: form.correctiveAction || '',
+          preventiveAction: form.preventiveAction || '',
+          notes: form.notes || '',
+          extraJson: accExtraJsonStr,
+          createdBy: editing?.createdBy || 'admin',
+        };
+        writeLocalAccMedia([accEntryId, accRefCode], accPayloadData);
+        upsertLocalAccEntry(localAccRecord);
+        setAccLocalVersion((v) => v + 1);
+
+        if (!accEntryId.startsWith('local-acc-')) {
+          try {
+            await savePortalEntry(
+              {
+                ...form,
+                module: 'accident',
+                title: resolvedTitle,
+                reference: accRefCode,
+                itemCode: localAccRecord.itemCode,
+                status: accStatusNormalized,
+                closeDate: localAccRecord.closeDate,
+                extraJson: accExtraJsonStr,
+              },
+              editing?.id,
+            );
+          } catch {
+            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
+          }
+        }
+        setModalOpen(false);
+        setSaving(false);
+        await onRefresh();
+        return;
+      }
+
+      if (isWeekly) {
+        setSaving(true);
+        setError(null);
+        const safeAttendees = Math.max(0, Math.round(Number(weeklyData.attendeesCount) || 0));
+        const computedWeeklyHours = calcWeeklyLectureHours(safeAttendees);
+        const wlPayloadData: WeeklyLectureExtraData = {
+          lectureCode: weeklyData.lectureCode.trim(),
+          title: weeklyData.title.trim(),
+          lectureDate: weeklyData.lectureDate.trim() || getTodayIso(),
+          lectureTime: weeklyData.lectureTime.trim(),
+          trainerName: weeklyData.trainerName.trim(),
+          companyName: weeklyData.companyName.trim(),
+          attendeesCount: safeAttendees,
+          totalHours: computedWeeklyHours,
+          content: weeklyData.content.trim(),
+          lectureImages: weeklyData.lectureImages.slice(0, 6),
+          paperImages: weeklyData.paperImages.slice(0, 6),
+        };
+        const wlExtraJsonStr = buildSafeWeeklyExtraJson(wlPayloadData);
+        const wlEntryId = editing?.id || `local-wl-${Date.now()}`;
+        const localWeeklyRecord: PortalEntry = {
+          id: wlEntryId,
+          module: 'weekly',
+          title: wlPayloadData.title,
+          reference: wlPayloadData.lectureCode,
+          itemCode: wlPayloadData.lectureCode,
+          location: '',
+          contractor: wlPayloadData.companyName,
+          owner: wlPayloadData.trainerName,
+          workerCode: '',
+          workerName: '',
+          status: 'Closed',
+          severity: 'Low',
+          quantity: safeAttendees,
+          attendance: safeAttendees,
+          hours: computedWeeklyHours,
+          date: wlPayloadData.lectureDate,
+          dueDate: '',
+          closeDate: wlPayloadData.lectureDate,
+          notes: wlPayloadData.content,
+          extraJson: wlExtraJsonStr,
+          createdBy: editing?.createdBy || 'admin',
+        };
+        writeLocalWeeklyMedia([wlEntryId, wlPayloadData.lectureCode], wlPayloadData);
+        upsertLocalWeeklyEntry(localWeeklyRecord);
+        setWeeklyLocalVersion((v) => v + 1);
+
+        if (!wlEntryId.startsWith('local-wl-')) {
+          try {
+            await savePortalEntry(
+              {
+                module: 'weekly',
+                title: wlPayloadData.title,
+                reference: wlPayloadData.lectureCode,
+                itemCode: wlPayloadData.lectureCode,
+                location: '',
+                contractor: wlPayloadData.companyName,
+                owner: wlPayloadData.trainerName,
+                workerCode: '',
+                workerName: '',
+                status: 'Closed',
+                severity: 'Low',
+                quantity: safeAttendees,
+                attendance: safeAttendees,
+                hours: computedWeeklyHours,
+                date: wlPayloadData.lectureDate,
+                notes: wlPayloadData.content,
+                extraJson: wlExtraJsonStr,
+              },
+              editing?.id,
+            );
+          } catch {
+            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
+          }
+        }
+        setModalOpen(false);
+        setSaving(false);
+        await onRefresh();
         return;
       }
 
@@ -8879,6 +10084,346 @@ export function PortalModuleView({
         '_',
       );
       a.download = `qr-scaffold-${fileCode}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const handleWeeklyFiles = async (
+    field: 'lectureImages' | 'paperImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 6 - weeklyData[field].length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setWeeklyData((prev) => ({
+        ...prev,
+        [field]: [...prev[field], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (field === 'lectureImages' && weeklyLectureInputRef.current) {
+        weeklyLectureInputRef.current.value = '';
+      }
+      if (field === 'paperImages' && weeklyPaperInputRef.current) {
+        weeklyPaperInputRef.current.value = '';
+      }
+    }
+  };
+
+  const openWeeklyLightbox = (
+    wData: WeeklyLectureExtraData,
+    targetSrc: string,
+  ) => {
+    const allImages = [
+      ...wData.lectureImages.map((src, i) => ({
+        src,
+        label: `صور المحاضرة (التدريب الميداني) ${i + 1} / ${wData.lectureImages.length}`,
+      })),
+      ...wData.paperImages.map((src, i) => ({
+        src,
+        label: `صور الورق (كشوف الحضور والورقيات) ${i + 1} / ${wData.paperImages.length}`,
+      })),
+    ];
+    if (allImages.length === 0) return;
+    const idx = Math.max(0, allImages.findIndex((item) => item.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: allImages.map((x) => x.src),
+      labels: allImages.map((x) => x.label),
+      index: idx,
+      title: `محاضرة أسبوعية ${wData.lectureCode || ''} — ${wData.title || ''}`,
+      refCode: wData.lectureCode || 'WL',
+    });
+  };
+
+  const handleDownloadWeeklyQrPng = (wData: WeeklyLectureExtraData) => {
+    const svg = weeklyCardQrWrapRef.current?.querySelector('svg');
+    if (!svg) return;
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(svg);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 26px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(wData.lectureCode || 'WL', 240, 490);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(`NEWKAIRO · ${wData.attendeesCount} × 0.5 = ${wData.totalHours}h`, 240, 526);
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = `WL-${wData.lectureCode.replace(/[^a-zA-Z0-9_-]/g, '') || 'QR'}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const handleDownloadSingleWeeklyReport = (wData: WeeklyLectureExtraData) => {
+    const header =
+      'LectureCode,Title,Date,Time,TrainerName,CompanyName,AttendeesCount,TotalHours,Content,LecturePhotosCount,PaperPhotosCount';
+    const row = [
+      wData.lectureCode,
+      wData.title,
+      wData.lectureDate,
+      wData.lectureTime,
+      wData.trainerName,
+      wData.companyName,
+      wData.attendeesCount,
+      wData.totalHours,
+      wData.content,
+      wData.lectureImages.length,
+      wData.paperImages.length,
+    ]
+      .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+      .join(',');
+    const csv = `\uFEFF${header}\n${row}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Weekly-Lecture-${wData.lectureCode.replace(/[^a-zA-Z0-9_-]/g, '') || 'Report'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAccidentFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 8 - accidentImages.length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (8 صور) لصور الحادث.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setAccidentImages((prev) => [...prev, ...compressed].slice(0, 8));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (accidentImgInputRef.current) accidentImgInputRef.current.value = '';
+    }
+  };
+
+  const openAccidentLightbox = (
+    images: string[],
+    index: number,
+    title: string,
+    refCode?: string,
+  ) => {
+    if (images.length === 0) return;
+    setLightboxZoom(1);
+    setLightboxState({
+      images,
+      labels: images.map((_, i) => `صور الحادث (أدلة الواقعة) ${i + 1} / ${images.length}`),
+      index: Math.max(0, Math.min(index, images.length - 1)),
+      title: title || 'صور الحادث',
+      refCode: refCode || 'ACC',
+    });
+  };
+
+  const handleDownloadAccidentQrPng = (entry: PortalEntry, ad: AccidentExtraData) => {
+    const svg = accidentCardQrWrapRef.current?.querySelector('svg');
+    if (!svg) return;
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(svg);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const refLabel = entry.reference || entry.itemCode || entry.id.slice(-6).toUpperCase();
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 26px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(refLabel, 240, 490);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 18px sans-serif';
+      const statusTxt = ad.accClasses.includes('Fatality')
+        ? `Fatality · ${getAccidentStatusLabel(ad.status)}`
+        : getAccidentStatusLabel(ad.status);
+      ctx.fillText(`NEWKAIRO · ${statusTxt}`, 240, 526);
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = `ACC-${refLabel}-QR.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(svgUrl);
+    };
+    img.src = svgUrl;
+  };
+
+  const handleNmFiles = async (
+    field: 'beforeImages' | 'afterImages',
+    fileList: FileList | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setError('يرجى اختيار ملفات صور صالحة فقط (JPG / PNG / WebP).');
+      return;
+    }
+    const remainingSlots = Math.max(0, 6 - nmData[field].length);
+    if (remainingSlots === 0) {
+      setError('تم بلوغ الحد الأقصى (6 صور) لهذا القسم.');
+      return;
+    }
+    const accepted = files.slice(0, remainingSlots);
+    setCompressingImgs(true);
+    setError(null);
+    try {
+      const compressed: string[] = [];
+      for (const file of accepted) {
+        const dataUrl = await compressImageToDataUrl(file, 480, 0.48);
+        compressed.push(dataUrl);
+      }
+      setNmData((prev) => ({
+        ...prev,
+        [field]: [...prev[field], ...compressed].slice(0, 6),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر معالجة الصور المختارة.');
+    } finally {
+      setCompressingImgs(false);
+      if (field === 'beforeImages' && nmBeforeInputRef.current) nmBeforeInputRef.current.value = '';
+      if (field === 'afterImages' && nmAfterInputRef.current) nmAfterInputRef.current.value = '';
+    }
+  };
+
+  const openNmLightbox = (
+    entry: PortalEntry | null,
+    nData: NearMissExtraData,
+    targetSrc: string,
+  ) => {
+    const allImages = [
+      ...nData.beforeImages.map((src, i) => ({
+        src,
+        label: `صورة الحالة (وقت الواقعة) ${i + 1} / ${nData.beforeImages.length}`,
+      })),
+      ...nData.afterImages.map((src, i) => ({
+        src,
+        label: `صور الغلق (بعد التصحيح) ${i + 1} / ${nData.afterImages.length}`,
+      })),
+    ];
+    if (allImages.length === 0) return;
+    const idx = Math.max(0, allImages.findIndex((item) => item.src === targetSrc));
+    setLightboxZoom(1);
+    setLightboxState({
+      images: allImages.map((x) => x.src),
+      labels: allImages.map((x) => x.label),
+      index: idx,
+      title: `حادث وشيك ${nData.nearMissCode || ''} — ${getNearMissStatusLabel(nData.status)}`,
+      refCode: nData.nearMissCode || entry?.reference || 'NM',
+    });
+  };
+
+  const handleDownloadNmQrPng = (nData: NearMissExtraData) => {
+    const svg = nmCardQrWrapRef.current?.querySelector('svg');
+    if (!svg) return;
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(svg);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 560;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(svgUrl);
+        return;
+      }
+      ctx.fillStyle = '#0c2342';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(40, 40, 400, 400);
+      ctx.drawImage(img, 58, 58, 364, 364);
+      ctx.fillStyle = '#e8c65c';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(nData.nearMissCode || '#NM', 240, 478);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(`${getNearMissStatusLabel(nData.status)} · ${formatNearMissDateTime(nData.incidentDateTime)}`, 240, 508);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('RMED V3 • NEWKAIRO NEAR MISS QR', 240, 536);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      const safeName = (nData.nearMissCode || 'near-miss').replace(/[^a-zA-Z0-9-_]/g, '_');
+      a.download = `qr-near-miss-${safeName}.png`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -10581,6 +12126,21 @@ export function PortalModuleView({
         setObsLocalVersion((v) => v + 1);
         return;
       }
+      if (isNearMiss && entry.id.startsWith('local-nm-')) {
+        deleteLocalNmEntry(entry.id);
+        setNmLocalVersion((v) => v + 1);
+        return;
+      }
+      if (isAccident && entry.id.startsWith('local-acc-')) {
+        deleteLocalAccEntry(entry.id);
+        setAccLocalVersion((v) => v + 1);
+        return;
+      }
+      if (isWeekly && entry.id.startsWith('local-wl-')) {
+        deleteLocalWeeklyEntry(entry.id);
+        setWeeklyLocalVersion((v) => v + 1);
+        return;
+      }
       await deletePortalEntry(entry.id);
       await onRefresh();
     } catch (err) {
@@ -10597,8 +12157,70 @@ export function PortalModuleView({
           ? 'NcrCode,CompanyName,IssueDate,ActualClosureDate,Status,Description'
           : isObservation
             ? 'ObservationCode,ObservationTime,Classification,Status,ClosureDate,ClosureTime,Description'
-            : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
+            : isNearMiss
+              ? 'NearMissCode,IncidentDateTime,DirectCause,RootCause,Status,ClosureDateTime,Description'
+              : isAccident
+                ? 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,Severity,InjuredCount,InjuryNature,BodyPart,Classification,Status,DirectCause,RootCause,CorrectiveAction,PreventiveAction,Notes'
+                : isWeekly
+                  ? 'LectureCode,Title,Date,Time,TrainerName,CompanyName,AttendeesCount,TotalHours,Content'
+                  : 'Ref,Title,WorkerCode,WorkerName,Location,Contractor,Owner,Date,DueDate,Status,Severity,Color,Amount,Qty,Notes';
     const rows = filtered.map((e) => {
+      if (isWeekly) {
+        const wlCsv = extractWeeklyLectureData(e);
+        return [
+          wlCsv.lectureCode,
+          wlCsv.title,
+          wlCsv.lectureDate,
+          wlCsv.lectureTime,
+          wlCsv.trainerName,
+          wlCsv.companyName,
+          wlCsv.attendeesCount,
+          wlCsv.totalHours,
+          wlCsv.content,
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
+      if (isAccident) {
+        const adCsv = extractAccidentData(e);
+        return [
+          e.reference || '',
+          e.title || '',
+          e.workerCode || '',
+          e.workerName || '',
+          e.location || '',
+          e.contractor || '',
+          e.owner || '',
+          e.date || '',
+          SEVERITY_LABELS[e.severity] || e.severity,
+          e.quantity ?? 0,
+          e.injuryNature || '',
+          e.bodyPart || '',
+          adCsv.accClasses.map(getAccidentClassLabel).join(' | '),
+          getAccidentStatusLabel(adCsv.status),
+          e.directCause || '',
+          e.rootCause || '',
+          e.correctiveAction || '',
+          e.preventiveAction || '',
+          e.notes || '',
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
+      if (isNearMiss) {
+        const nmCsv = extractNearMissData(e);
+        return [
+          nmCsv.nearMissCode,
+          formatNearMissDateTime(nmCsv.incidentDateTime),
+          nmCsv.directCause,
+          nmCsv.rootCause,
+          getNearMissStatusLabel(nmCsv.status),
+          nmCsv.closureDateTime ? formatNearMissDateTime(nmCsv.closureDateTime) : 'لم يُغلق بعد',
+          nmCsv.description,
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(',');
+      }
       if (isObservation) {
         const obsCsv = extractObsData(e);
         return [
@@ -10704,6 +12326,700 @@ export function PortalModuleView({
   };
 
   const obsPublicUrl = getObsPublicPageUrl();
+
+  const weeklyFormFieldsJsx = isWeekly ? (
+    <div className="space-y-4">
+      {/* Box 1: Unique Lecture Code */}
+      <div
+        className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+          duplicateWeeklyMatch ? 'border-rose-400/75' : 'border-white/20'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-extrabold text-amber-300">
+            رقم المحاضرة / الكود (`lectureCode`) * — فريد وغير مكرر
+          </label>
+          <span className="text-[10px] font-mono text-slate-300">Unique Code</span>
+        </div>
+        <input
+          type="text"
+          dir="ltr"
+          required
+          value={weeklyData.lectureCode}
+          onChange={(e) => {
+            const val = e.target.value;
+            setWeeklyData((prev) => ({ ...prev, lectureCode: val }));
+            setForm((p) => ({ ...p, reference: val, itemCode: val }));
+          }}
+          placeholder="#WL-1001"
+          className="w-full px-3.5 py-2 text-sm font-mono font-bold rounded-xl bg-slate-950/65 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+        />
+        {duplicateWeeklyMatch && (
+          <div className="flex items-center gap-2 text-xs font-bold text-rose-200 bg-rose-500/20 border border-rose-400/50 rounded-xl px-3 py-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" />
+            <span>
+              هذا الكود مسجّل بالفعل لمحاضرة أسبوعية أخرى — لا يمكن تكرار الكود
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Box 2: Lecture Title */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-extrabold text-amber-300">
+          موضوع / عنوان المحاضرة *
+        </label>
+        <input
+          type="text"
+          required
+          value={weeklyData.title}
+          onChange={(e) => {
+            const val = e.target.value;
+            setWeeklyData((prev) => ({ ...prev, title: val }));
+            setForm((p) => ({ ...p, title: val }));
+          }}
+          placeholder="مثال: محاضرة السلامة الأسبوعية لمشرفي Zones 02-09"
+          className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-950/65 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+        />
+      </div>
+
+      {/* Boxes 3 & 4: Date & Time */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
+            <Calendar className="w-3.5 h-3.5" />
+            التاريخ *
+          </label>
+          <input
+            type="date"
+            required
+            dir="ltr"
+            value={weeklyData.lectureDate}
+            onChange={(e) => {
+              const val = e.target.value;
+              setWeeklyData((prev) => ({ ...prev, lectureDate: val }));
+              setForm((p) => ({ ...p, date: val }));
+            }}
+            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-950/65 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+          />
+        </div>
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="flex items-center gap-1.5 text-xs font-extrabold text-sky-300">
+            <Clock className="w-3.5 h-3.5" />
+            الوقت
+          </label>
+          <input
+            type="time"
+            dir="ltr"
+            value={weeklyData.lectureTime}
+            onChange={(e) => setWeeklyData((prev) => ({ ...prev, lectureTime: e.target.value }))}
+            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-950/65 border border-white/20 text-white focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+          />
+        </div>
+      </div>
+
+      {/* Boxes 5 & 6: Trainer & Company */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-extrabold text-amber-300">
+            المدرب *
+          </label>
+          <input
+            type="text"
+            required
+            value={weeklyData.trainerName}
+            onChange={(e) => {
+              const val = e.target.value;
+              setWeeklyData((prev) => ({ ...prev, trainerName: val }));
+              setForm((p) => ({ ...p, owner: val }));
+            }}
+            placeholder="اسم المدرب / مهندس السلامة"
+            className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-950/65 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+          />
+        </div>
+        <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-extrabold text-sky-300">
+            الشركة / الجهة المنظمة
+          </label>
+          <input
+            type="text"
+            value={weeklyData.companyName}
+            onChange={(e) => {
+              const val = e.target.value;
+              setWeeklyData((prev) => ({ ...prev, companyName: val }));
+              setForm((p) => ({ ...p, contractor: val }));
+            }}
+            placeholder="اسم الشركة أو الجهة المنظمة"
+            className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-950/65 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+          />
+        </div>
+      </div>
+
+      {/* Boxes 7 & 8: Attendees Count & Auto-Calculated Total Hours */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-slate-950/45 border border-emerald-400/35 rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-extrabold text-emerald-300">
+            عدد الحضور *
+          </label>
+          <input
+            type="number"
+            min={0}
+            max={10000}
+            required
+            value={weeklyData.attendeesCount}
+            onChange={(e) => {
+              const count = Math.max(0, Math.round(Number(e.target.value) || 0));
+              const autoHours = calcWeeklyLectureHours(count);
+              setWeeklyData((prev) => ({
+                ...prev,
+                attendeesCount: count,
+                totalHours: autoHours,
+              }));
+              setForm((p) => ({
+                ...p,
+                attendance: count,
+                quantity: count,
+                hours: autoHours,
+              }));
+            }}
+            className="w-full px-3.5 py-2 text-base font-mono font-extrabold rounded-xl bg-slate-950/65 border border-emerald-400/40 text-white focus:outline-none focus:ring-2 focus:ring-emerald-400/60"
+          />
+        </div>
+        <div className="bg-slate-950/45 border border-amber-400/40 rounded-2xl p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-xs font-extrabold text-amber-300">
+              إجمالي الساعات (× 0.5)
+            </label>
+            <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/45 text-[10px] font-bold text-amber-200">
+              حساب تلقائي
+            </span>
+          </div>
+          <div className="w-full px-3.5 py-2 rounded-xl bg-slate-900/80 border border-amber-400/35 flex items-center justify-between">
+            <span className="text-base font-mono font-extrabold text-amber-300">
+              {formatWeeklyHoursLabel(calcWeeklyLectureHours(weeklyData.attendeesCount))}
+            </span>
+            <span className="text-[11px] font-mono text-slate-300" dir="ltr">
+              {weeklyData.attendeesCount} × 0.5
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Box 9: Content & Topics */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-extrabold text-amber-300">
+          محتوى ومحاور المحاضرة
+        </label>
+        <textarea
+          rows={3}
+          value={weeklyData.content}
+          onChange={(e) => {
+            const val = e.target.value;
+            setWeeklyData((prev) => ({ ...prev, content: val }));
+            setForm((p) => ({ ...p, notes: val }));
+          }}
+          placeholder="اكتب أبرز المحاور والنقاط التي تم شرحها خلال المحاضرة..."
+          className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-950/65 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+        />
+      </div>
+
+      {/* Box 10: Lecture Photos (Field Training) */}
+      <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-extrabold text-amber-300">
+            صور المحاضرة — التدريب الميداني
+          </label>
+          <span className="text-[11px] font-mono font-bold text-slate-200">
+            {weeklyData.lectureImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingWeeklyLecture(true);
+          }}
+          onDragLeave={() => setIsDraggingWeeklyLecture(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingWeeklyLecture(false);
+            void handleWeeklyFiles('lectureImages', e.dataTransfer.files);
+          }}
+          onClick={() => weeklyLectureInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingWeeklyLecture
+              ? 'border-amber-400 bg-amber-500/15'
+              : 'border-white/25 bg-white/5 hover:border-amber-400'
+          }`}
+        >
+          <input
+            ref={weeklyLectureInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(e) => void handleWeeklyFiles('lectureImages', e.target.files)}
+            className="hidden"
+          />
+          <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+          <div className="text-xs font-bold text-white">
+            {compressingImgs
+              ? 'جاري ضغط وتجهيز صور المحاضرة...'
+              : 'اضغط لاختيار صور المحاضرة أو اسحبها وأفلتها هنا'}
+          </div>
+          <div className="text-[11px] text-slate-300 mt-0.5">
+            يدعم رفع عدة صور معاً (JPG / PNG / WebP) وتُفتح بملء الشاشة للمراجعة
+          </div>
+        </div>
+        {weeklyData.lectureImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {weeklyData.lectureImages.map((src, idx) => (
+              <div
+                key={`wl-lec-${idx}`}
+                className="relative aspect-square rounded-lg overflow-hidden border border-amber-400/45 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openWeeklyLightbox(weeklyData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="اضغط لعرض الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`صورة محاضرة ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWeeklyData((prev) => ({
+                      ...prev,
+                      lectureImages: prev.lectureImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Box 11: Paper Photos (Attendance Sheets & Papers) */}
+      <div className="bg-slate-950/45 border border-sky-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-extrabold text-sky-300">
+            صور الورق — كشوف الحضور والورقيات
+          </label>
+          <span className="text-[11px] font-mono font-bold text-slate-200">
+            {weeklyData.paperImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingWeeklyPaper(true);
+          }}
+          onDragLeave={() => setIsDraggingWeeklyPaper(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingWeeklyPaper(false);
+            void handleWeeklyFiles('paperImages', e.dataTransfer.files);
+          }}
+          onClick={() => weeklyPaperInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingWeeklyPaper
+              ? 'border-sky-400 bg-sky-500/15'
+              : 'border-white/25 bg-white/5 hover:border-sky-400'
+          }`}
+        >
+          <input
+            ref={weeklyPaperInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(e) => void handleWeeklyFiles('paperImages', e.target.files)}
+            className="hidden"
+          />
+          <Upload className="w-5 h-5 mx-auto text-sky-300 mb-1.5" />
+          <div className="text-xs font-bold text-white">
+            {compressingImgs
+              ? 'جاري ضغط وتجهيز صور الورق...'
+              : 'اضغط لاختيار صور كشوف الحضور والورق أو اسحبها وأفلتها هنا'}
+          </div>
+          <div className="text-[11px] text-slate-300 mt-0.5">
+            يدعم رفع عدة صور معاً (JPG / PNG / WebP) وتُفتح بملء الشاشة للمراجعة
+          </div>
+        </div>
+        {weeklyData.paperImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {weeklyData.paperImages.map((src, idx) => (
+              <div
+                key={`wl-pap-${idx}`}
+                className="relative aspect-square rounded-lg overflow-hidden border border-sky-400/45 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openWeeklyLightbox(weeklyData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="اضغط لعرض الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`كشف حضور ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWeeklyData((prev) => ({
+                      ...prev,
+                      paperImages: prev.paperImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  const nmFormFieldsJsx = isNearMiss ? (
+    <div className="space-y-4">
+      {/* Box 1: Unique Near Miss Code */}
+      <div
+        className={`bg-slate-950/45 border rounded-2xl p-4 space-y-2 ${
+          duplicateNmMatch ? 'border-rose-400/75' : 'border-white/20'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-amber-300">
+            رقم الحادث الوشيك / الكود (فريد وغير مكرر — Unique) *
+          </label>
+          {nmData.nearMissCode.trim() && !duplicateNmMatch && (
+            <span className="text-[11px] font-bold text-emerald-300">
+              كود متاح وفريد ✓
+            </span>
+          )}
+        </div>
+        <input
+          type="text"
+          required
+          dir="ltr"
+          value={nmData.nearMissCode}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, nearMissCode: val }));
+            setForm((p) => ({ ...p, reference: val, itemCode: val }));
+          }}
+          placeholder="#NM-1001"
+          className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 text-white placeholder:text-slate-400 border ${
+            duplicateNmMatch ? 'border-rose-400' : 'border-white/20'
+          }`}
+        />
+        {duplicateNmMatch && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/25 border border-rose-400/60 text-rose-100 text-xs font-bold">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+            <span>هذا الكود مسجّل بالفعل لحادث وشيك آخر — لا يمكن تكرار الكود</span>
+          </div>
+        )}
+      </div>
+
+      {/* Box 2: Incident Date & Time */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          الوقت والتاريخ (وقت وقوع الحادث الوشيك) *
+        </label>
+        <input
+          type="datetime-local"
+          required
+          dir="ltr"
+          value={nmData.incidentDateTime}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, incidentDateTime: val }));
+            setForm((p) => ({ ...p, date: val ? val.slice(0, 10) : p.date }));
+          }}
+          className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+        />
+      </div>
+
+      {/* Box 3: Two-Option Status ONLY (Open / Closed) */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+        <label className="block text-xs font-bold text-amber-300">
+          الحالة *
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setNmData((prev) => ({ ...prev, status: 'Open' }));
+              setForm((p) => ({ ...p, status: 'Open' }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              nmData.status === 'Open'
+                ? 'bg-rose-500/30 border-rose-400 text-rose-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            مفتوح
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const dt = nowDateTimeLocal();
+              setNmData((prev) => ({
+                ...prev,
+                status: 'Closed',
+                closureDateTime: prev.closureDateTime || dt,
+              }));
+              setForm((p) => ({ ...p, status: 'Closed', closeDate: p.closeDate || dt.slice(0, 10) }));
+            }}
+            className={`py-3 px-4 rounded-xl border text-xs font-extrabold cursor-pointer transition-all ${
+              nmData.status === 'Closed'
+                ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-lg'
+                : 'bg-slate-900/60 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            مغلق
+          </button>
+        </div>
+      </div>
+
+      {/* Box 4: Closure Date & Time */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          تاريخ ووقت الغلق {nmData.status === 'Closed' ? '*' : '(اختياري عند الفتح)'}
+        </label>
+        <input
+          type="datetime-local"
+          required={nmData.status === 'Closed'}
+          dir="ltr"
+          value={nmData.closureDateTime}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, closureDateTime: val }));
+            setForm((p) => ({ ...p, closeDate: val ? val.slice(0, 10) : '' }));
+          }}
+          className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-slate-900/75 border border-white/20 text-white"
+        />
+      </div>
+
+      {/* Box 5: Direct Cause */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          السبب المباشر (Direct Cause) *
+        </label>
+        <input
+          type="text"
+          required
+          value={nmData.directCause}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, directCause: val }));
+            setForm((p) => ({ ...p, directCause: val }));
+          }}
+          placeholder="مثال: سقوط أداة يدوية من ارتفاع بسبب عدم تأمين الحبل..."
+          className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+        />
+      </div>
+
+      {/* Box 6: Root Cause */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          السبب الجذري (Root Cause) *
+        </label>
+        <input
+          type="text"
+          required
+          value={nmData.rootCause}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, rootCause: val }));
+            setForm((p) => ({ ...p, rootCause: val }));
+          }}
+          placeholder="مثال: غياب التفتيش المسبق ونقص التدريب على العمل على ارتفاع..."
+          className="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+        />
+      </div>
+
+      {/* Box 7: Description & Corrective Action */}
+      <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+        <label className="block text-xs font-bold text-amber-300">
+          وصف الحادث الوشيك والإجراء التصحيحي *
+        </label>
+        <textarea
+          rows={3}
+          required
+          value={nmData.description}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNmData((prev) => ({ ...prev, description: val }));
+            setForm((p) => ({ ...p, notes: val, correctiveAction: val }));
+          }}
+          placeholder="اشرح تفاصيل الحادث الوشيك والإجراء التصحيحي والوقائي لمنع تكراره..."
+          className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-slate-900/75 border border-white/20 text-white placeholder:text-slate-400"
+        />
+      </div>
+
+      {/* Box 8: Before Images (صورة الحالة — وقت الواقعة) */}
+      <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-amber-300">
+            صورة الحالة — وقت الواقعة (متعدد)
+          </label>
+          <span className="text-[11px] font-mono font-bold text-amber-200">
+            {nmData.beforeImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingNmBefore(true);
+          }}
+          onDragLeave={() => setIsDraggingNmBefore(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingNmBefore(false);
+            void handleNmFiles('beforeImages', e.dataTransfer.files);
+          }}
+          onClick={() => nmBeforeInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingNmBefore
+              ? 'border-amber-400 bg-amber-500/15'
+              : 'border-white/25 bg-slate-900/50 hover:border-amber-400/60'
+          }`}
+        >
+          <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1" />
+          <div className="text-xs font-bold text-slate-200">
+            {compressingImgs ? 'جاري ضغط الصور...' : 'اسحب صور الحالة (وقت الواقعة) هنا أو اضغط للاختيار'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ضغط تلقائي (JPG / PNG / WebP) — حتى 6 صور
+          </div>
+          <input
+            ref={nmBeforeInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleNmFiles('beforeImages', e.target.files)}
+          />
+        </div>
+        {nmData.beforeImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            {nmData.beforeImages.map((src, idx) => (
+              <div
+                key={`nm-before-form-${idx}`}
+                className="relative aspect-square rounded-xl overflow-hidden border border-amber-400/40 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openNmLightbox(editing, nmData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="معاينة الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`وقت الواقعة ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNmData((prev) => ({
+                      ...prev,
+                      beforeImages: prev.beforeImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Box 9: After Images (صور الغلق — بعد التصحيح) */}
+      <div className="bg-slate-950/45 border border-emerald-400/35 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-xs font-bold text-emerald-300">
+            صور الغلق — بعد التصحيح (متعدد)
+          </label>
+          <span className="text-[11px] font-mono font-bold text-emerald-200">
+            {nmData.afterImages.length} / 6 صور
+          </span>
+        </div>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingNmAfter(true);
+          }}
+          onDragLeave={() => setIsDraggingNmAfter(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingNmAfter(false);
+            void handleNmFiles('afterImages', e.dataTransfer.files);
+          }}
+          onClick={() => nmAfterInputRef.current?.click()}
+          className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+            isDraggingNmAfter
+              ? 'border-emerald-400 bg-emerald-500/15'
+              : 'border-white/25 bg-slate-900/50 hover:border-emerald-400/60'
+          }`}
+        >
+          <Upload className="w-5 h-5 mx-auto text-emerald-300 mb-1" />
+          <div className="text-xs font-bold text-slate-200">
+            {compressingImgs ? 'جاري ضغط الصور...' : 'اسحب صور الغلق (بعد التصحيح) هنا أو اضغط للاختيار'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ضغط تلقائي (JPG / PNG / WebP) — حتى 6 صور
+          </div>
+          <input
+            ref={nmAfterInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleNmFiles('afterImages', e.target.files)}
+          />
+        </div>
+        {nmData.afterImages.length > 0 && (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            {nmData.afterImages.map((src, idx) => (
+              <div
+                key={`nm-after-form-${idx}`}
+                className="relative aspect-square rounded-xl overflow-hidden border border-emerald-400/40 bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => openNmLightbox(editing, nmData, src)}
+                  className="w-full h-full block cursor-pointer"
+                  title="معاينة الصورة بملء الشاشة"
+                >
+                  <img src={src} alt={`بعد التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNmData((prev) => ({
+                      ...prev,
+                      afterImages: prev.afterImages.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                  title="حذف الصورة"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   const obsFormFieldsJsx = isObservation ? (
     <div className="space-y-4">
@@ -11255,9 +13571,18 @@ export function PortalModuleView({
             {(isLiftingEquip || isHeavyEquip) && <Truck className="w-6 h-6 text-[#f97316]" />}
             {isFirstAid && <Stethoscope className="w-6 h-6 text-[#f97316]" />}
             {isScaffold && <Building2 className="w-6 h-6 text-[#f97316]" />}
-            {(isNcr || isObservation) && <ShieldAlert className="w-6 h-6 text-[#f97316]" />}
-            <span>{isFirstAid ? 'سجل الإسعافات الأولية والعيادة' : meta.titleAr}</span>
-            <span className="text-[#f97316] text-base font-bold">· {meta.titleEn}</span>
+            {(isNcr || isObservation || isNearMiss || isAccident) && <ShieldAlert className="w-6 h-6 text-[#f97316]" />}
+            {isWeekly && <UserCheck className="w-6 h-6 text-[#f97316]" />}
+            <span>
+              {isFirstAid
+                ? 'سجل الإسعافات الأولية والعيادة'
+                : isWeekly
+                  ? 'المحاضرة الأسبوعية'
+                  : meta.titleAr}
+            </span>
+            <span className="text-[#f97316] text-base font-bold">
+              · {isWeekly ? 'Weekly Lecture' : meta.titleEn}
+            </span>
           </h1>
           <p className={`text-xs mt-1 ${isDarkGlass ? 'text-slate-300' : 'text-slate-500'}`}>
             {isVehicles
@@ -11286,7 +13611,13 @@ export function PortalModuleView({
                                     ? 'NEWKAIRO • تقارير عدم المطابقة (NCR): كود فريد غير مكرر، اسم الشركة المسؤولة، تاريخ الإصدار والغلق الفعلي، الحالة (مفتوح / مغلق)، وصف عدم المطابقة والإجراء التصحيحي، الصور والخط الزمني وQR'
                                     : isObservation
                                       ? 'NEWKAIRO • ملاحظات السلامة: كود فريد غير مكرر، وقت الملاحظة، التصنيف (ظرف غير آمن / سلوك غير آمن)، الحالة (مفتوح / مغلق)، مقارنة صور قبل وبعد الغلق، وQR الصفحة العامة للإبلاغ السريع'
-                                      : meta.description}
+                                      : isNearMiss
+                                        ? 'NEWKAIRO • الحوادث الوشيكة: كود فريد غير مكرر، الوقت والتاريخ، السبب المباشر والجذري، الحالة (مفتوح / مغلق)، مقارنة صور وقت الواقعة وبعد الغلق، وQR التقرير'
+                                        : isAccident
+                                          ? 'NEWKAIRO • الحوادث والإصابات: تحليل الأسباب والإجراءات، التصنيفات شاملة حالة وفاة (Fatality)، الحالة (مفتوح / مغلق)، توثيق صور الحادث، وملف التفاصيل وQR'
+                                          : isWeekly
+                                            ? 'NEWKAIRO • المحاضرة الأسبوعية (Weekly Lecture): كود فريد غير مكرر، المدرب، التاريخ والوقت، عدد الحضور وإجمالي الساعات المحسوبة تلقائياً (× 0.5)، صور المحاضرة وصور الورق، وQR التقرير'
+                                            : meta.description}
           </p>
         </div>
 
@@ -11359,7 +13690,13 @@ export function PortalModuleView({
                                     ? 'تسجيل تقرير عدم مطابقة جديد'
                                     : isObservation
                                       ? 'تسجيل ملاحظة سلامة جديدة'
-                                      : 'إضافة سجل جديد'}
+                                      : isNearMiss
+                                        ? 'تسجيل حادث وشيك جديد'
+                                        : isAccident
+                                          ? 'تسجيل حادث أو إصابة جديدة'
+                                          : isWeekly
+                                            ? 'تسجيل محاضرة أسبوعية جديدة'
+                                            : 'إضافة سجل جديد'}
           </button>
         </div>
       </div>
@@ -11406,7 +13743,13 @@ export function PortalModuleView({
                                       ? 'إجمالي تقارير عدم المطابقة'
                                       : isObservation
                                         ? 'إجمالي الملاحظات'
-                                        : 'إجمالي السجلات'}
+                                        : isNearMiss
+                                          ? 'إجمالي الحوادث الوشيكة'
+                                          : isAccident
+                                            ? 'إجمالي الحوادث والإصابات'
+                                            : isWeekly
+                                              ? 'إجمالي المحاضرات الأسبوعية'
+                                              : 'إجمالي السجلات'}
           </div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${isDarkGlass ? 'text-white' : 'text-[#0f223d]'}`}>
             {kpis.total}
@@ -11415,18 +13758,25 @@ export function PortalModuleView({
 
         {moduleId === 'weekly' ? (
           <>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">إجمالي الحضور</div>
-              <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1">{kpis.totalAttendance}</div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">إجمالي الحضور</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {weeklyStats.totalAttendance}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-0.5 font-mono">
+                المتوسط / محاضرة: {weeklyStats.avgAttendance}
+              </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">إجمالي الساعات (×0.5)</div>
-              <div className="text-2xl font-extrabold font-mono text-[#f97316] mt-1">{kpis.totalHours} س</div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-amber-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-amber-200">إجمالي الساعات (× 0.5)</div>
+              <div className="text-2xl font-extrabold font-mono text-amber-300 mt-1">
+                {formatWeeklyHoursLabel(weeklyStats.totalHours)}
+              </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs font-semibold text-slate-500">معدل الحضور / جلسة</div>
-              <div className="text-2xl font-extrabold font-mono text-[#0f223d] mt-1">
-                {kpis.total > 0 ? Math.round(kpis.totalAttendance / kpis.total) : 0}
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-sky-200">إجمالي الصور الموثقة</div>
+              <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
+                {weeklyStats.totalPhotos}
               </div>
             </div>
           </>
@@ -11775,6 +14125,66 @@ export function PortalModuleView({
               </div>
             </div>
           </>
+        ) : isNearMiss ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200">مفتوح</div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {nmStats.openCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200">مغلق</div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {nmStats.closedCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-slate-300">نسبة الإغلاق والصور</div>
+              <div className="text-2xl font-extrabold font-mono text-sky-300 mt-1">
+                {nmStats.closePct}%
+              </div>
+              <div className="text-[11px] text-amber-300 mt-0.5 font-mono">
+                صور موثقة: {nmStats.totalPhotos}
+              </div>
+            </div>
+          </>
+        ) : isAccident ? (
+          <>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-rose-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-rose-200 inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                مفتوح
+              </div>
+              <div className="text-2xl font-extrabold font-mono text-rose-300 mt-1">
+                {accidentStats.openCount}
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-4 text-white shadow-xl">
+              <div className="text-xs font-semibold text-emerald-200 inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                مغلق
+              </div>
+              <div className="text-2xl font-extrabold font-mono text-emerald-300 mt-1">
+                {accidentStats.closedCount}
+              </div>
+            </div>
+            <div
+              className={`backdrop-blur-md rounded-2xl p-4 text-white shadow-xl border ${
+                accidentStats.fatalityCount > 0
+                  ? 'bg-red-950/75 border-red-500/75'
+                  : 'bg-slate-900/55 border-white/20'
+              }`}
+            >
+              <div className="text-xs font-semibold text-red-200">حالات وفاة (Fatality)</div>
+              <div className="text-2xl font-extrabold font-mono text-red-300 mt-1">
+                {accidentStats.fatalityCount}
+              </div>
+              <div className="text-[11px] text-amber-300 mt-0.5 font-mono">
+                صور موثقة: {accidentStats.totalPhotos}
+              </div>
+            </div>
+          </>
         ) : isInspection ? (
           <>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -12077,7 +14487,13 @@ export function PortalModuleView({
                                         ? 'بحث برقم التقرير / الكود، اسم الشركة، تاريخ الإصدار، تاريخ الغلق الفعلي، الوصف...'
                                         : isObservation
                                           ? 'بحث بالكود، الوقت، التصنيف (ظرف / سلوك غير آمن)، تاريخ أو وقت الغلق، الوصف...'
-                                          : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
+                                          : isNearMiss
+                                            ? 'بحث بالكود، الوقت والتاريخ، السبب المباشر، السبب الجذري، تاريخ الغلق، الوصف...'
+                                            : isAccident
+                                              ? 'بحث بالعنوان، المرجع، العامل، الموقع، المقاول، التصنيف (Fatality...)، الإصابة، الأسباب...'
+                                              : isWeekly
+                                                ? 'بحث بالكود، موضوع المحاضرة، التاريخ، الوقت، المدرب، الشركة / الجهة، المحتوى...'
+                                                : 'بحث بالعنوان، الكود، الموقع، المقاول، العامل...'
               }
               className={`w-full pr-9 pl-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 ${
                 isDarkGlass
@@ -12087,7 +14503,7 @@ export function PortalModuleView({
             />
           </div>
 
-          {!isViolations && !isFirstAid && (
+          {!isViolations && !isFirstAid && !isWeekly && (
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | PortalEntryStatus)}
@@ -12098,7 +14514,7 @@ export function PortalModuleView({
               }`}
             >
               <option value="all" className="bg-slate-900 text-white">كل الحالات</option>
-              {isNcr || isObservation ? (
+              {isNcr || isObservation || isNearMiss || isAccident ? (
                 <>
                   <option value="Open" className="bg-slate-900 text-white">مفتوح</option>
                   <option value="Closed" className="bg-slate-900 text-white">مغلق</option>
@@ -13673,6 +16089,521 @@ export function PortalModuleView({
               </tbody>
             </table>
           </div>
+        ) : isNearMiss ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الوقت والتاريخ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">السبب المباشر</th>
+                  <th className="py-3 px-4 whitespace-nowrap">السبب الجذري</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">تاريخ ووقت الغلق</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صورة الحالة (قبل)</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الغلق (بعد)</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const nd = extractNearMissData(item);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                        {nd.nearMissCode}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {formatNearMissDateTime(nd.incidentDateTime)}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-white font-semibold max-w-[180px] truncate" title={nd.directCause}>
+                        {nd.directCause || '—'}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-200 max-w-[180px] truncate" title={nd.rootCause}>
+                        {nd.rootCause || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {nd.status === 'Closed' ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            مفتوح
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs" dir="ltr">
+                        {nd.closureDateTime ? (
+                          <span className="text-emerald-200 font-semibold">
+                            {formatNearMissDateTime(nd.closureDateTime)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-sans text-[11px]">لم يُغلق بعد</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {nd.beforeImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صورة
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {nd.beforeImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`nm-b-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openNmLightbox(item, nd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-amber-400/45 hover:border-amber-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="عرض صورة الحالة بملء الشاشة"
+                              >
+                                <img src={src} alt={`قبل ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {nd.beforeImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openNmLightbox(item, nd, nd.beforeImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{nd.beforeImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {nd.afterImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صورة
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {nd.afterImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`nm-a-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openNmLightbox(item, nd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-emerald-400/45 hover:border-emerald-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="عرض صور الغلق بملء الشاشة"
+                              >
+                                <img src={src} alt={`بعد ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {nd.afterImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openNmLightbox(item, nd, nd.afterImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-emerald-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{nd.afterImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingNmEntry(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض التفاصيل ومقارنة قبل/بعد وQR"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isWeekly ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">الكود</th>
+                  <th className="py-3 px-4 whitespace-nowrap">موضوع المحاضرة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التاريخ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الوقت</th>
+                  <th className="py-3 px-4 whitespace-nowrap">المدرب</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الشركة / الجهة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">عدد الحضور</th>
+                  <th className="py-3 px-4 whitespace-nowrap">إجمالي الساعات</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور المحاضرة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الورق</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const wd = extractWeeklyLectureData(item);
+                  return (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors align-middle">
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs font-extrabold text-amber-300" dir="ltr">
+                        {wd.lectureCode}
+                      </td>
+                      <td className="py-3 px-4 max-w-[240px]">
+                        <div className="text-xs font-bold text-white line-clamp-2" title={wd.title}>
+                          {wd.title || '—'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-slate-200" dir="ltr">
+                        {wd.lectureDate || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-xs text-sky-200" dir="ltr">
+                        {wd.lectureTime || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold text-white">
+                        {wd.trainerName || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs text-slate-200">
+                        {wd.companyName || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/45 font-mono font-extrabold text-xs text-emerald-200">
+                          {wd.attendeesCount}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/45 font-mono font-extrabold text-xs text-amber-200">
+                          {formatWeeklyHoursLabel(wd.totalHours)}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        {wd.lectureImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {wd.lectureImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`wl-tbl-l-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openWeeklyLightbox(wd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-amber-400/45 hover:border-amber-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="اضغط لعرض صور المحاضرة بملء الشاشة"
+                              >
+                                <img src={src} alt={`محاضرة ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {wd.lectureImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openWeeklyLightbox(wd, wd.lectureImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{wd.lectureImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {wd.paperImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {wd.paperImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`wl-tbl-p-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() => openWeeklyLightbox(wd, src)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-sky-400/45 hover:border-sky-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="اضغط لعرض صور الورق بملء الشاشة"
+                              >
+                                <img src={src} alt={`ورق ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {wd.paperImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => openWeeklyLightbox(wd, wd.paperImages[2])}
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-sky-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{wd.paperImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingWeeklyEntry(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض ملف وتفاصيل المحاضرة وQR"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : isAccident ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-white/10 border-b border-white/15 text-xs font-bold text-slate-200">
+                <tr>
+                  <th className="py-3 px-4 whitespace-nowrap">العنوان والمرجع</th>
+                  <th className="py-3 px-4 whitespace-nowrap">ربط بعامل (QR)</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الموقع / المقاول</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التصنيف</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الإصابة والمصابين</th>
+                  <th className="py-3 px-4 whitespace-nowrap">التاريخ / الأهمية</th>
+                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
+                  <th className="py-3 px-4 whitespace-nowrap">صور الحادث</th>
+                  <th className="py-3 px-4 text-left whitespace-nowrap">الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {filtered.map((item) => {
+                  const ad = extractAccidentData(item);
+                  const hasFatality = ad.accClasses.includes('Fatality');
+                  const hasActivePermit =
+                    Boolean(item.location) &&
+                    activePermitZones.has(item.location!.trim().toLowerCase());
+                  const refLabel = item.reference || item.itemCode || item.id.slice(-6).toUpperCase();
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`transition-colors align-middle ${
+                        hasFatality ? 'bg-red-950/35 hover:bg-red-950/50' : 'hover:bg-white/5'
+                      }`}
+                    >
+                      <td className="py-3 px-4 max-w-[240px]">
+                        <div className="font-bold text-white line-clamp-1" title={item.title}>
+                          {item.title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] mt-0.5">
+                          <span className="font-mono text-amber-300 font-bold" dir="ltr">
+                            {refLabel}
+                          </span>
+                          {hasActivePermit && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-bold text-[10px]">
+                              تصريح نشط بالموقع
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {item.workerCode ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile(item.workerCode!)}
+                            className="inline-flex items-center gap-1.5 text-right px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-colors cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5 text-[#f97316] shrink-0" />
+                            <span>
+                              <span className="block text-xs font-bold leading-tight">
+                                {item.workerName || item.workerCode}
+                              </span>
+                              <span className="block text-[10px] font-mono text-amber-200" dir="ltr">
+                                {item.workerCode}
+                              </span>
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-xs">
+                        <div className="font-semibold text-white">{item.location || '—'}</div>
+                        {item.contractor && (
+                          <div className="text-[11px] text-slate-300">{item.contractor}</div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ad.accClasses.length === 0 ? (
+                          <span className="text-xs text-slate-400">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5 max-w-[200px]">
+                            {ad.accClasses.map((cls) =>
+                              cls === 'Fatality' ? (
+                                <span
+                                  key={cls}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-950 border border-red-500/80 text-red-100 text-[11px] font-extrabold shadow-md whitespace-nowrap"
+                                >
+                                  <AlertTriangle className="w-3 h-3 text-red-400 shrink-0" />
+                                  حالة وفاة (Fatality)
+                                </span>
+                              ) : (
+                                <span
+                                  key={cls}
+                                  className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-100 text-[11px] font-bold whitespace-nowrap"
+                                >
+                                  {cls}
+                                </span>
+                              ),
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-xs text-slate-200 whitespace-nowrap">
+                        <div className="font-semibold text-white">
+                          {item.injuryNature || '—'}
+                          {item.bodyPart ? ` · ${item.bodyPart}` : ''}
+                        </div>
+                        <div className="text-[11px] text-amber-200 font-mono">
+                          المصابين: {item.quantity ?? 0}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap text-xs">
+                        <div className="font-mono tabular-nums text-slate-200" dir="ltr">
+                          {item.date || '—'}
+                        </div>
+                        <div
+                          className={`text-[11px] font-bold mt-0.5 ${
+                            item.severity === 'Critical' || item.severity === 'High'
+                              ? 'text-rose-300'
+                              : item.severity === 'Medium'
+                                ? 'text-amber-300'
+                                : 'text-slate-300'
+                          }`}
+                        >
+                          {SEVERITY_LABELS[item.severity]}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {ad.status === 'Closed' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                            مفتوح
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4">
+                        {ad.accidentImages.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 whitespace-nowrap">
+                            <ImageIcon className="w-3.5 h-3.5 opacity-60" />
+                            بدون صور
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {ad.accidentImages.slice(0, 2).map((src, idx) => (
+                              <button
+                                key={`acc-img-${item.id}-${idx}`}
+                                type="button"
+                                onClick={() =>
+                                  openAccidentLightbox(ad.accidentImages, idx, item.title, refLabel)
+                                }
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-amber-400/45 hover:border-amber-300 cursor-pointer shrink-0 bg-slate-950/60"
+                                title="اضغط لفتح الصورة بملء الشاشة"
+                              >
+                                <img src={src} alt={`دليل حادث ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                            ))}
+                            {ad.accidentImages.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openAccidentLightbox(ad.accidentImages, 2, item.title, refLabel)
+                                }
+                                className="w-10 h-10 rounded-lg border border-white/25 bg-white/10 text-[11px] font-bold text-amber-200 hover:bg-white/20 cursor-pointer shrink-0"
+                              >
+                                +{ad.accidentImages.length - 2}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-4 text-left whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingAccidentEntry(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-xs font-bold cursor-pointer whitespace-nowrap"
+                            title="عرض ملف وتفاصيل الحادث وQR"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            عرض التفاصيل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item)}
+                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : isElectricPanel ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
@@ -14507,10 +17438,6 @@ export function PortalModuleView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((item) => {
-                  const hasActivePermit =
-                    moduleId === 'accident' &&
-                    item.location &&
-                    activePermitZones.has(item.location.trim().toLowerCase());
                   const expDays = isInspection ? daysUntil(item.calExpiry) : null;
                   const swatch = SAFETY_COLOR_CODES.find((c) => c.value === item.colorCode)?.swatch;
 
@@ -14521,11 +17448,6 @@ export function PortalModuleView({
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 mt-0.5">
                           {item.reference && <span className="font-mono" dir="ltr">{item.reference}</span>}
                           {item.itemCode && <span className="font-mono text-[#0f223d] font-bold" dir="ltr">{item.itemCode}</span>}
-                          {hasActivePermit && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                              تصريح نشط بالموقع
-                            </span>
-                          )}
                         </div>
                       </td>
 
@@ -14572,18 +17494,12 @@ export function PortalModuleView({
                             )}
                           </div>
                         )}
-                        {moduleId === 'weekly' && (
-                          <span className="font-mono font-bold text-[#0f223d]">
-                            {item.attendance || item.quantity} حضور · {item.hours || (item.attendance || item.quantity) * 0.5} س
-                          </span>
-                        )}
                         {moduleId === 'employee_violation' && (
                           <div>
                             <div className="font-bold text-red-700">{item.subType || 'إنذار كتابي'}</div>
                             <div className="text-[11px] text-slate-500">{item.warningNo}</div>
                           </div>
                         )}
-                        {moduleId === 'accident' && <div>{item.injuryNature} · {item.bodyPart}</div>}
                         {moduleId === 'minutes' && <div>{item.quantity} بنود عمل</div>}
                       </td>
 
@@ -17768,6 +20684,725 @@ export function PortalModuleView({
         );
       })()}
 
+      {/* Weekly Lecture Details Modal (All Info + Auto Hours + Lecture/Paper Images + QR + Print/Download) */}
+      {viewingWeeklyEntry && (() => {
+        const wd = extractWeeklyLectureData(viewingWeeklyEntry);
+        const qrPayload = `${window.location.origin}/?weekly=${encodeURIComponent(wd.lectureCode)}&attendees=${wd.attendeesCount}&hours=${wd.totalHours}`;
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingWeeklyEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <UserCheck className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف المحاضرة الأسبوعية (Weekly Lecture)
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {wd.lectureCode} · {wd.lectureDate || '—'} {wd.lectureTime || ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadWeeklyQrPng(wd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSingleWeeklyReport(wd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingWeeklyEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Specs + QR */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 space-y-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">موضوع / عنوان المحاضرة</div>
+                      <div className="text-base font-extrabold text-white mt-1">
+                        {wd.title || '—'}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
+                        <span className="font-mono font-bold px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200" dir="ltr">
+                          {wd.lectureCode}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-slate-100 font-semibold">
+                          المدرب: {wd.trainerName || '—'}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-slate-200">
+                          الجهة: {wd.companyName || '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">التاريخ</div>
+                        <div className="text-xs font-mono font-bold text-white mt-1" dir="ltr">
+                          {wd.lectureDate || '—'}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">الوقت</div>
+                        <div className="text-xs font-mono font-bold text-sky-200 mt-1" dir="ltr">
+                          {wd.lectureTime || '—'}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-emerald-400/35 rounded-xl p-3">
+                        <div className="text-[10px] text-emerald-200 font-bold">عدد الحضور</div>
+                        <div className="text-base font-mono font-extrabold text-emerald-300 mt-0.5">
+                          {wd.attendeesCount}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-amber-400/40 rounded-xl p-3">
+                        <div className="text-[10px] text-amber-200 font-bold">إجمالي الساعات (× 0.5)</div>
+                        <div className="text-sm font-mono font-extrabold text-amber-300 mt-0.5">
+                          {formatWeeklyHoursLabel(wd.totalHours)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* QR Card */}
+                  <div
+                    ref={weeklyCardQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={96}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {wd.lectureCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600">
+                      NEWKAIRO · Weekly Lecture
+                    </span>
+                  </div>
+                </div>
+
+                {/* Lecture Content */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <div className="text-xs font-bold text-amber-300">محتوى ومحاور المحاضرة</div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {wd.content || 'لم يُسجّل محتوى للمحاضرة.'}
+                  </p>
+                </div>
+
+                {/* Lecture Photos vs Paper Photos */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-amber-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-amber-300">
+                        صور المحاضرة — التدريب الميداني
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-200">
+                        {wd.lectureImages.length} صور
+                      </span>
+                    </div>
+                    {wd.lectureImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور للمحاضرة
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {wd.lectureImages.map((src, idx) => (
+                          <button
+                            key={`wl-view-l-${idx}`}
+                            type="button"
+                            onClick={() => openWeeklyLightbox(wd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-amber-400/40 hover:border-amber-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة المحاضرة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-sky-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-sky-300">
+                        صور الورق — كشوف الحضور والورقيات
+                      </span>
+                      <span className="text-[11px] font-mono text-sky-200">
+                        {wd.paperImages.length} صور
+                      </span>
+                    </div>
+                    {wd.paperImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور لكشوف الحضور والورق
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {wd.paperImages.map((src, idx) => (
+                          <button
+                            key={`wl-view-p-${idx}`}
+                            type="button"
+                            onClick={() => openWeeklyLightbox(wd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-sky-400/40 hover:border-sky-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`صورة الورق ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Accident & Injury Details Modal (All Fields + Fatality Badge + Evidence Images + QR + Print) */}
+      {viewingAccidentEntry && (() => {
+        const ad = extractAccidentData(viewingAccidentEntry);
+        const hasFatality = ad.accClasses.includes('Fatality');
+        const refLabel =
+          viewingAccidentEntry.reference ||
+          viewingAccidentEntry.itemCode ||
+          viewingAccidentEntry.id.slice(-6).toUpperCase();
+        const qrPayload = `${window.location.origin}/?accident=${encodeURIComponent(refLabel)}&status=${ad.status}${hasFatality ? '&fatality=1' : ''}`;
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingAccidentEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        ملف وتفاصيل الحادث والإصابة
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {refLabel} · {viewingAccidentEntry.date || '—'} · {getAccidentStatusLabel(ad.status)}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAccidentQrPng(viewingAccidentEntry, ad)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR (PNG)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة تقرير الحادث
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingAccidentEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Fatality Critical Banner */}
+                {hasFatality && (
+                  <div className="bg-red-950/90 border-2 border-red-500 rounded-2xl px-4 py-3 flex items-center gap-3 shadow-lg">
+                    <AlertTriangle className="w-6 h-6 text-red-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-extrabold text-red-100">
+                        تصنيف حرج: حالة وفاة (Fatality)
+                      </div>
+                      <div className="text-xs text-red-200/90">
+                        يتطلب هذا الحادث توثيقاً كاملاً ومراجعة فورية من إدارة السلامة والصحة المهنية والإدارة العليا.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Title + Summary Cards + QR */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 space-y-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">العنوان / الوصف</div>
+                      <div className="text-base font-extrabold text-white mt-1">
+                        {viewingAccidentEntry.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-2">
+                        {ad.status === 'Closed' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-extrabold">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-extrabold">
+                            <span className="w-2 h-2 rounded-full bg-rose-500" />
+                            مفتوح
+                          </span>
+                        )}
+                        {ad.accClasses.map((cls) =>
+                          cls === 'Fatality' ? (
+                            <span
+                              key={cls}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-red-950 border border-red-500/85 text-red-100 text-xs font-extrabold shadow"
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
+                              حالة وفاة (Fatality)
+                            </span>
+                          ) : (
+                            <span
+                              key={cls}
+                              className="inline-flex items-center px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/45 text-amber-100 text-xs font-bold"
+                            >
+                              {cls}
+                            </span>
+                          ),
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">رقم مرجعي</div>
+                        <div className="text-xs font-mono font-extrabold text-amber-300 mt-1" dir="ltr">
+                          {refLabel}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">التاريخ</div>
+                        <div className="text-xs font-mono font-bold text-white mt-1" dir="ltr">
+                          {viewingAccidentEntry.date || '—'}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">الأهمية</div>
+                        <div className="text-xs font-bold text-rose-300 mt-1">
+                          {SEVERITY_LABELS[viewingAccidentEntry.severity]}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950/50 border border-white/15 rounded-xl p-3">
+                        <div className="text-[10px] text-slate-300 font-bold">عدد المصابين</div>
+                        <div className="text-sm font-mono font-extrabold text-amber-200 mt-0.5">
+                          {viewingAccidentEntry.quantity ?? 0}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* QR Card */}
+                  <div
+                    ref={accidentCardQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={96}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {refLabel}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600">
+                      NEWKAIRO · Accident
+                    </span>
+                  </div>
+                </div>
+
+                {/* Location / Contractor / Owner / Worker / Injury Details */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">الموقع / Zone</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {viewingAccidentEntry.location || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">الشركة / المقاول</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {viewingAccidentEntry.contractor || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">المسؤول / المبلّغ / الفاحص</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {viewingAccidentEntry.owner || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">نوع الإصابة</div>
+                    <div className="text-sm font-semibold text-amber-200 mt-1">
+                      {viewingAccidentEntry.injuryNature || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">الجزء المصاب</div>
+                    <div className="text-sm font-semibold text-white mt-1">
+                      {viewingAccidentEntry.bodyPart || '—'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/15 rounded-xl p-3.5">
+                    <div className="text-[11px] text-slate-300 font-bold">العامل المرتبط (QR)</div>
+                    {viewingAccidentEntry.workerCode ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile(viewingAccidentEntry.workerCode!)}
+                        className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        <QrCode className="w-3.5 h-3.5" />
+                        {viewingAccidentEntry.workerName || viewingAccidentEntry.workerCode} ({viewingAccidentEntry.workerCode})
+                      </button>
+                    ) : (
+                      <div className="text-sm text-slate-400 mt-1">غير مرتبط بعامل محدد</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Causes & Actions */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-amber-300">السبب المباشر (Direct Cause)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {viewingAccidentEntry.directCause || 'لم يُسجّل سبب مباشر.'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-950/45 border border-sky-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-sky-300">السبب الجذري (Root Cause)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {viewingAccidentEntry.rootCause || 'لم يُسجّل سبب جذري.'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-950/45 border border-emerald-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-emerald-300">الإجراء التصحيحي (Corrective Action)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {viewingAccidentEntry.correctiveAction || 'لم يُسجّل إجراء تصحيحي.'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-950/45 border border-indigo-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-indigo-300">الإجراء الوقائي (Preventive Action)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {viewingAccidentEntry.preventiveAction || 'لم يُسجّل إجراء وقائي.'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Notes & Recommendations */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-1.5">
+                  <div className="text-xs font-bold text-amber-300">ملاحظات وتوصيات</div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {viewingAccidentEntry.notes || 'لا توجد ملاحظات أو توصيات مسجلة.'}
+                  </p>
+                </div>
+
+                {/* Accident Evidence Images */}
+                <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-amber-300">
+                      صور الحادث (أدلة الواقعة)
+                    </span>
+                    <span className="text-[11px] font-mono text-amber-200">
+                      {ad.accidentImages.length} صور
+                    </span>
+                  </div>
+                  {ad.accidentImages.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                      لا توجد صور مرفقة لهذا الحادث
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {ad.accidentImages.map((src, idx) => (
+                        <button
+                          key={`acc-view-img-${idx}`}
+                          type="button"
+                          onClick={() =>
+                            openAccidentLightbox(
+                              ad.accidentImages,
+                              idx,
+                              viewingAccidentEntry.title,
+                              refLabel,
+                            )
+                          }
+                          className="aspect-square rounded-xl overflow-hidden border border-amber-400/40 hover:border-amber-300 cursor-pointer bg-slate-900"
+                          title="اضغط لعرض الصورة بملء الشاشة"
+                        >
+                          <img src={src} alt={`صورة الحادث ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Near Misses Comparison & Details Modal (Before vs After + Causes + QR) */}
+      {viewingNmEntry && (() => {
+        const nd = extractNearMissData(viewingNmEntry);
+        const qrPayload = `${window.location.origin}/?near_miss=${encodeURIComponent(nd.nearMissCode)}&status=${nd.status}`;
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setViewingNmEntry(null)}
+          >
+            <div
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
+                    <RmedLogo variant="light" size="badgeSm" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[#f97316]" />
+                      <h3 className="text-base font-extrabold text-white">
+                        تقرير تفاصيل الحادث الوشيك ومقارنة قبل وبعد
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-mono text-amber-300 mt-0.5" dir="ltr">
+                      NEWKAIRO • {nd.nearMissCode} · {formatNearMissDateTime(nd.incidentDateTime)} · {getNearMissStatusLabel(nd.status)}
+                    </p>
+                  </div>
+                </div>
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadNmQrPng(nd)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    تحميل QR (PNG)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة التقرير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingNmEntry(null)}
+                    className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Summary Specs + QR Code */}
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">كود الحادث الوشيك</div>
+                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                        {nd.nearMissCode}
+                      </div>
+                      <div className="text-xs font-mono text-sky-200 mt-1.5" dir="ltr">
+                        الرصد: {formatNearMissDateTime(nd.incidentDateTime)}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">الحالة</div>
+                      <div className="mt-2">
+                        {nd.status === 'Closed' ? (
+                          <span className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-extrabold">
+                            مغلق
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-extrabold">
+                            مفتوح
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                      <div className="text-[11px] text-amber-300 font-bold">تاريخ ووقت الغلق</div>
+                      <div className="text-xs font-mono text-emerald-200 mt-2" dir="ltr">
+                        {nd.closureDateTime ? formatNearMissDateTime(nd.closureDateTime) : 'لم يُغلق بعد'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* QR Card */}
+                  <div
+                    ref={nmCardQrWrapRef}
+                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
+                  >
+                    <QRCodeSVG
+                      value={qrPayload}
+                      size={92}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#ffffff"
+                      fgColor="#0b1f3b"
+                    />
+                    <span className="text-[10px] font-mono font-extrabold mt-1.5" dir="ltr">
+                      {nd.nearMissCode}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-600">
+                      NEWKAIRO · Near Miss
+                    </span>
+                  </div>
+                </div>
+
+                {/* Direct & Root Causes Side-by-Side */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-amber-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-amber-300">السبب المباشر (Direct Cause)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {nd.directCause || 'لم يُسجّل سبب مباشر.'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-950/45 border border-sky-400/35 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-sky-300">السبب الجذري (Root Cause)</div>
+                    <p className="text-sm text-white leading-relaxed">
+                      {nd.rootCause || 'لم يُسجّل سبب جذري.'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Description & Corrective Action */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <div className="text-xs font-bold text-amber-300">
+                    وصف الحادث الوشيك والإجراء التصحيحي
+                  </div>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {nd.description || 'لم يُسجّل وصف.'}
+                  </p>
+                </div>
+
+                {/* Before vs After Images Comparison */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-amber-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-amber-300">
+                        قبل — صورة الحالة (وقت الواقعة)
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-200">
+                        {nd.beforeImages.length} صور
+                      </span>
+                    </div>
+                    {nd.beforeImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور مسجّلة وقت الواقعة
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {nd.beforeImages.map((src, idx) => (
+                          <button
+                            key={`nm-cmp-before-${idx}`}
+                            type="button"
+                            onClick={() => openNmLightbox(viewingNmEntry, nd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-amber-400/40 hover:border-amber-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`وقت الواقعة ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-emerald-400/40 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-emerald-300">
+                        بعد — صور الغلق (بعد التصحيح)
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-200">
+                        {nd.afterImages.length} صور
+                      </span>
+                    </div>
+                    {nd.afterImages.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/15 rounded-xl">
+                        لا توجد صور مسجّلة بعد التصحيح
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {nd.afterImages.map((src, idx) => (
+                          <button
+                            key={`nm-cmp-after-${idx}`}
+                            type="button"
+                            onClick={() => openNmLightbox(viewingNmEntry, nd, src)}
+                            className="aspect-square rounded-xl overflow-hidden border border-emerald-400/40 hover:border-emerald-300 cursor-pointer bg-slate-900"
+                          >
+                            <img src={src} alt={`بعد التصحيح ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Safety Observations Comparison & Details Modal (Before vs After + QR) */}
       {viewingObsEntry && (() => {
         const od = extractObsData(viewingObsEntry);
@@ -18883,6 +22518,8 @@ export function PortalModuleView({
                 !isScaffold &&
                 !isNcr &&
                 !isObservation &&
+                !isNearMiss &&
+                !isWeekly &&
                 !isFirstAid && (
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
@@ -19271,6 +22908,12 @@ export function PortalModuleView({
                   </div>
                 </div>
               )}
+
+              {/* Dedicated Approved Weekly Lecture Form Boxes ONLY (weekly) */}
+              {isWeekly && weeklyFormFieldsJsx}
+
+              {/* Dedicated Approved Near Misses Form Boxes ONLY (near_miss) */}
+              {isNearMiss && nmFormFieldsJsx}
 
               {/* Dedicated Approved Safety Observations Form Boxes ONLY (observation) */}
               {isObservation && obsFormFieldsJsx}
@@ -24094,6 +27737,8 @@ export function PortalModuleView({
                 !isScaffold &&
                 !isNcr &&
                 !isObservation &&
+                !isNearMiss &&
+                !isWeekly &&
                 !isFirstAid && (
                 <div
                   className={`rounded-xl p-3 space-y-1.5 border ${
@@ -24134,6 +27779,8 @@ export function PortalModuleView({
                 !isScaffold &&
                 !isNcr &&
                 !isObservation &&
+                !isNearMiss &&
+                !isWeekly &&
                 !isFirstAid && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -24208,21 +27855,51 @@ export function PortalModuleView({
                 </div>
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الحالة</label>
-                  <select
-                    value={form.status}
-                    onChange={(e) => handleStatusSelect(e.target.value as PortalEntryStatus)}
-                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
-                      isDarkGlass
-                        ? 'bg-slate-950/55 border border-white/20 text-white'
-                        : 'border border-slate-300 bg-white'
-                    }`}
-                  >
-                    {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
-                      <option key={st} value={st} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
-                        {PORTAL_STATUS_LABELS[st]}
-                      </option>
-                    ))}
-                  </select>
+                  {isAccident ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['Open', 'Closed'] as AccidentStatus[]).map((st) => {
+                        const active = normalizeAccidentStatus(form.status) === st;
+                        const isClosed = st === 'Closed';
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => handleStatusSelect(st)}
+                            className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-extrabold rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? isClosed
+                                  ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow'
+                                  : 'bg-rose-500/30 border-rose-400 text-rose-100 shadow'
+                                : 'bg-slate-950/55 border-white/20 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                isClosed ? 'bg-emerald-400' : 'bg-rose-500'
+                              }`}
+                            />
+                            <span>{getAccidentStatusLabel(st)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <select
+                      value={form.status}
+                      onChange={(e) => handleStatusSelect(e.target.value as PortalEntryStatus)}
+                      className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                        isDarkGlass
+                          ? 'bg-slate-950/55 border border-white/20 text-white'
+                          : 'border border-slate-300 bg-white'
+                      }`}
+                    >
+                      {(Object.keys(PORTAL_STATUS_LABELS) as PortalEntryStatus[]).map((st) => (
+                        <option key={st} value={st} className={isDarkGlass ? 'bg-slate-900 text-white' : ''}>
+                          {PORTAL_STATUS_LABELS[st]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>الأهمية</label>
@@ -24243,44 +27920,21 @@ export function PortalModuleView({
                   </select>
                 </div>
 
-                {moduleId === 'weekly' ? (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                      عدد الحضور (الساعات = {((form.attendance || 0) * 0.5).toFixed(1)} س)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={5000}
-                      value={form.attendance || 0}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          attendance: Number(e.target.value),
-                          quantity: Number(e.target.value),
-                          hours: Number(e.target.value) * 0.5,
-                        }))
-                      }
-                      className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>{meta.quantityLabel}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100000}
-                      value={form.quantity}
-                      onChange={(e) => setForm((p) => ({ ...p, quantity: Number(e.target.value) }))}
-                      className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl ${
-                        isDarkGlass
-                          ? 'bg-slate-950/55 border border-white/20 text-white'
-                          : 'border border-slate-300'
-                      }`}
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>{meta.quantityLabel}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    value={form.quantity}
+                    onChange={(e) => setForm((p) => ({ ...p, quantity: Number(e.target.value) }))}
+                    className={`w-full px-3.5 py-2 text-sm font-mono rounded-xl ${
+                      isDarkGlass
+                        ? 'bg-slate-950/55 border border-white/20 text-white'
+                        : 'border border-slate-300'
+                    }`}
+                  />
+                </div>
               </div>
               )}
 
@@ -24383,31 +28037,50 @@ export function PortalModuleView({
                 </div>
               )}
 
-              {(moduleId === 'accident' || moduleId === 'near_miss') && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-                  {moduleId === 'accident' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {moduleId === 'accident' && (
+                <div className="p-4 bg-slate-950/45 border border-white/20 rounded-2xl space-y-3 text-white">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع الإصابة</label>
                       <select
                         value={form.injuryNature || ''}
                         onChange={(e) => setForm((p) => ({ ...p, injuryNature: e.target.value }))}
-                        className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white"
                       >
                         {INJURY_NATURES.map((n) => (
-                          <option key={n} value={n}>{n}</option>
+                          <option key={n} value={n} className="bg-slate-900 text-white">{n}</option>
                         ))}
                       </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">الجزء المصاب</label>
                       <input
                         type="text"
                         value={form.bodyPart || ''}
                         onChange={(e) => setForm((p) => ({ ...p, bodyPart: e.target.value }))}
                         placeholder="الجزء المصاب (مثال: اليد اليمنى)"
-                        className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white placeholder:text-slate-400"
                       />
-                      <div className="sm:col-span-2 flex flex-wrap gap-3">
-                        {ACCIDENT_CLASSES.map((c) => {
+                    </div>
+                    <div className="sm:col-span-2 space-y-1.5">
+                      <div className="text-[11px] font-bold text-amber-300">تصنيف الحادث</div>
+                      <div className="flex flex-wrap gap-2.5">
+                        {EXTENDED_ACCIDENT_CLASSES.map((c) => {
                           const on = accClasses.includes(c);
+                          const isFatality = c === 'Fatality';
                           return (
-                            <label key={c} className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                            <label
+                              key={c}
+                              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-all ${
+                                isFatality
+                                  ? on
+                                    ? 'bg-red-950 border-red-500 text-red-100 shadow-md'
+                                    : 'bg-red-950/40 border-red-500/45 text-red-200 hover:bg-red-950/70'
+                                  : on
+                                    ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                                    : 'bg-slate-950/55 border-white/20 text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
                               <input
                                 type="checkbox"
                                 checked={on}
@@ -24416,42 +28089,64 @@ export function PortalModuleView({
                                     on ? prev.filter((x) => x !== c) : [...prev, c],
                                   )
                                 }
+                                className={isFatality ? 'accent-red-600' : 'accent-amber-500'}
                               />
-                              {c}
+                              {isFatality ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
+                                  حالة وفاة (Fatality)
+                                </span>
+                              ) : (
+                                c
+                              )}
                             </label>
                           );
                         })}
                       </div>
                     </div>
-                  )}
-                  <input
-                    type="text"
-                    value={form.directCause || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, directCause: e.target.value }))}
-                    placeholder="السبب المباشر (Direct Cause)"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                  <input
-                    type="text"
-                    value={form.rootCause || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, rootCause: e.target.value }))}
-                    placeholder="السبب الجذري (Root Cause)"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                  <input
-                    type="text"
-                    value={form.correctiveAction || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, correctiveAction: e.target.value }))}
-                    placeholder="الإجراء التصحيحي (Corrective Action)"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                  <input
-                    type="text"
-                    value={form.preventiveAction || ''}
-                    onChange={(e) => setForm((p) => ({ ...p, preventiveAction: e.target.value }))}
-                    placeholder="الإجراء الوقائي (Preventive Action)"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-amber-300 mb-1">السبب المباشر (Direct Cause)</label>
+                      <input
+                        type="text"
+                        value={form.directCause || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, directCause: e.target.value }))}
+                        placeholder="السبب المباشر (Direct Cause)"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-sky-300 mb-1">السبب الجذري (Root Cause)</label>
+                      <input
+                        type="text"
+                        value={form.rootCause || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, rootCause: e.target.value }))}
+                        placeholder="السبب الجذري (Root Cause)"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-emerald-300 mb-1">الإجراء التصحيحي (Corrective Action)</label>
+                      <input
+                        type="text"
+                        value={form.correctiveAction || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, correctiveAction: e.target.value }))}
+                        placeholder="الإجراء التصحيحي (Corrective Action)"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-indigo-300 mb-1">الإجراء الوقائي (Preventive Action)</label>
+                      <input
+                        type="text"
+                        value={form.preventiveAction || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, preventiveAction: e.target.value }))}
+                        placeholder="الإجراء الوقائي (Preventive Action)"
+                        className="w-full px-3 py-2 text-sm border border-white/20 rounded-xl bg-slate-950/65 text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -24658,21 +28353,111 @@ export function PortalModuleView({
                 !isScaffold &&
                 !isNcr &&
                 !isObservation &&
+                !isNearMiss &&
+                !isWeekly &&
                 !isFirstAid && (
-                <div>
-                  <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
-                    ملاحظات وتوصيات
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.notes}
-                    onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                    className={`w-full px-3.5 py-2 text-sm rounded-xl ${
-                      isDarkGlass
-                        ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
-                        : 'border border-slate-300'
-                    }`}
-                  />
+                <div className="space-y-4">
+                  {isAccident && (
+                    <div className="p-4 bg-slate-950/45 border border-amber-400/35 rounded-2xl space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-extrabold text-amber-300">
+                          صور الحادث (أدلة الواقعة)
+                        </label>
+                        <span className="text-[11px] font-mono font-bold text-slate-200">
+                          {accidentImages.length} / 8 صور
+                        </span>
+                      </div>
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingAccidentImg(true);
+                        }}
+                        onDragLeave={() => setIsDraggingAccidentImg(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingAccidentImg(false);
+                          void handleAccidentFiles(e.dataTransfer.files);
+                        }}
+                        onClick={() => accidentImgInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                          isDraggingAccidentImg
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-white/25 bg-white/5 hover:border-amber-400'
+                        }`}
+                      >
+                        <input
+                          ref={accidentImgInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => void handleAccidentFiles(e.target.files)}
+                          className="hidden"
+                        />
+                        <Upload className="w-5 h-5 mx-auto text-amber-300 mb-1.5" />
+                        <div className="text-xs font-bold text-white">
+                          {compressingImgs
+                            ? 'جاري ضغط وتجهيز صور الحادث...'
+                            : 'اضغط لاختيار صور الحادث أو اسحبها وأفلتها هنا'}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          يدعم رفع عدة صور معاً (JPG / PNG / WebP) وتُضغط تلقائياً مع إمكانية المعاينة بملء الشاشة
+                        </div>
+                      </div>
+
+                      {accidentImages.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                          {accidentImages.map((src, idx) => (
+                            <div
+                              key={`acc-preview-${idx}`}
+                              className="relative group aspect-square rounded-lg overflow-hidden border border-amber-400/40 bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openAccidentLightbox(
+                                    accidentImages,
+                                    idx,
+                                    form.title || 'صور الحادث',
+                                    form.reference || 'ACC',
+                                  )
+                                }
+                                className="w-full h-full block cursor-pointer"
+                                title="اضغط لفتح الصورة بملء الشاشة"
+                              >
+                                <img src={src} alt={`معاينة حادث ${idx + 1}`} className="w-full h-full object-cover" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAccidentImages((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="absolute top-1 left-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer"
+                                title="حذف الصورة"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className={`block text-xs font-semibold mb-1.5 ${isDarkGlass ? 'text-slate-200' : 'text-slate-700'}`}>
+                      ملاحظات وتوصيات
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.notes}
+                      onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                      className={`w-full px-3.5 py-2 text-sm rounded-xl ${
+                        isDarkGlass
+                          ? 'bg-slate-950/55 border border-white/20 text-white placeholder:text-slate-400'
+                          : 'border border-slate-300'
+                      }`}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -24712,7 +28497,9 @@ export function PortalModuleView({
                     (isPowerTool && Boolean(duplicatePowerToolMatch)) ||
                     (isScaffold && Boolean(duplicateScaffoldMatch)) ||
                     (isNcr && Boolean(duplicateNcrMatch)) ||
-                    (isObservation && Boolean(duplicateObsMatch))
+                    (isObservation && Boolean(duplicateObsMatch)) ||
+                    (isNearMiss && Boolean(duplicateNmMatch)) ||
+                    (isWeekly && Boolean(duplicateWeeklyMatch))
                   }
                   className={`inline-flex items-center gap-1.5 px-5 py-2 text-sm font-bold text-white rounded-xl disabled:opacity-60 cursor-pointer ${
                     isDarkGlass ? 'bg-[#f97316] hover:bg-[#ea580c]' : 'bg-[#0f223d] hover:bg-[#0a1f3a]'

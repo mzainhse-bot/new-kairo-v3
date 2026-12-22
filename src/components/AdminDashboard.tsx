@@ -1,26 +1,38 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type DragEvent } from 'react';
 import { signOut, type User } from 'firebase/auth';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Ban,
   Building2,
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   ClipboardList,
+  Clock,
   Database,
+  Download,
   ExternalLink,
+  Eye,
   FileCheck2,
   FileSpreadsheet,
   FileText,
   Flame,
   GraduationCap,
   HardHat,
+  Image as ImageIcon,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   Package,
   Pencil,
   Plus,
+  Printer,
   QrCode,
   RefreshCw,
   Search,
@@ -29,12 +41,16 @@ import {
   Stethoscope,
   Trash2,
   Truck,
+  Upload,
   User as UserIcon,
   UserCheck,
+  UserPlus,
   Users,
   Wrench,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import {
@@ -43,12 +59,19 @@ import {
   deleteWorkerAtomic,
   loadAdminDashboard,
   loadDashboardSummaryCounts,
+  READ_ONLY_MODE,
   saveQrSettings,
   saveWorkerAtomic,
-  seedSampleWorkers,
   type DashboardSummaryCounts,
   type SaveWorkerResult,
 } from '../lib/hseService';
+import {
+  createOrAssignUserRoleAsAdmin,
+  listUserRolesForAdmin,
+  setUserRoleAsAdmin,
+  type ManagedRole,
+  type UserRoleRecord,
+} from '../lib/userRolesService';
 import type { RecordFormInput, WorkerFormInput } from '../lib/validation';
 import {
   PORTAL_MODULES,
@@ -101,6 +124,423 @@ interface SidebarGroup {
   items: SidebarItem[];
 }
 
+// ============================================================================
+// System Users Only (In-Place in Employees View · 30-Min Cache · Read-Only Safe)
+// ============================================================================
+const LOCAL_SYSTEM_USERS_KEY = 'rmed_system_users_local_v1';
+const LOCAL_SYSTEM_USER_OVERRIDES_KEY = 'rmed_system_user_overrides_v1';
+
+interface LocalSystemUserEntry extends UserRoleRecord {
+  roleLabelCustom?: string;
+  source: 'system' | 'migrated_user' | 'local';
+}
+
+interface SystemUserOverride {
+  active?: boolean;
+  role?: ManagedRole;
+  roleLabelCustom?: string;
+  notes?: string;
+}
+
+const SYSTEM_ROLE_OPTIONS: Array<{ value: ManagedRole; label: string }> = [
+  { value: 'ADMIN', label: 'مدير النظام' },
+  { value: 'SUPERVISOR', label: 'مشرف سلامة' },
+  { value: 'MEDICAL', label: 'مسؤول طبي' },
+  { value: 'SUPERVISOR', label: 'مدرب' },
+  { value: 'VISITOR', label: 'حساب زائر (موقوف)' },
+];
+
+function getSystemUserRoleLabel(u: LocalSystemUserEntry): string {
+  if (u.roleLabelCustom && u.roleLabelCustom.trim()) return u.roleLabelCustom.trim();
+  const note = (u.notes || '').toLowerCase();
+  if (u.role === 'ADMIN') return 'مدير النظام';
+  if (u.role === 'MEDICAL') return 'مسؤول طبي';
+  if (u.role === 'SUPERVISOR') {
+    if (note.includes('مدرب') || note.includes('trainer')) return 'مدرب';
+    return 'مشرف سلامة';
+  }
+  if (u.role === 'EMPLOYEE') {
+    if (note.includes('مدرب') || note.includes('trainer')) return 'مدرب';
+    return 'موظف';
+  }
+  return 'مستخدم غير مفعّل';
+}
+
+function getSystemUserRoleBadgeCls(u: LocalSystemUserEntry): string {
+  const label = getSystemUserRoleLabel(u);
+  if (u.role === 'ADMIN') return 'bg-amber-500/20 text-amber-200 border-amber-400/35';
+  if (label === 'مدرب') return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/35';
+  if (u.role === 'MEDICAL') return 'bg-cyan-500/20 text-cyan-200 border-cyan-400/35';
+  if (u.role === 'SUPERVISOR' || u.role === 'EMPLOYEE') {
+    return 'bg-sky-500/20 text-sky-200 border-sky-400/35';
+  }
+  return 'bg-white/10 text-slate-300 border-white/20';
+}
+
+function readLocalSystemUsers(): LocalSystemUserEntry[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_SYSTEM_USERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LocalSystemUserEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSystemUsers(items: LocalSystemUserEntry[]): void {
+  try {
+    localStorage.setItem(LOCAL_SYSTEM_USERS_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+function readLocalSystemUserOverrides(): Record<string, SystemUserOverride> {
+  try {
+    const raw = localStorage.getItem(LOCAL_SYSTEM_USER_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, SystemUserOverride>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSystemUserOverrides(map: Record<string, SystemUserOverride>): void {
+  try {
+    localStorage.setItem(LOCAL_SYSTEM_USER_OVERRIDES_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+// ============================================================================
+// Training Management (In-Place · NEWKAIRO Glass · Local-First Read-Only Safe)
+// ============================================================================
+const LOCAL_TRAINING_SESSIONS_KEY = 'rmed_training_sessions_v1';
+const LOCAL_WORKER_TRAINING_LINKS_KEY = 'rmed_worker_training_links_v1';
+const MAX_TRAINING_IMAGES = 6;
+
+type TrainingPassStatus = 'اجتاز' | 'لم يجتز' | 'قيد التقييم';
+type TrainingDurationHours = 1 | 2 | 3;
+
+interface TrainingTraineeItem {
+  id: string;
+  workerCode: string;
+  traineeName: string;
+  jobTitle: string;
+  companyName: string;
+  inductionAttended: boolean;
+  inductionDetail?: string;
+  passStatus: TrainingPassStatus;
+}
+
+interface TrainingSessionRecord {
+  id: string;
+  trainingCode: string;
+  title: string;
+  specialty: string;
+  trainingDate: string;
+  trainingTime: string;
+  trainingDateTime: string;
+  location: string;
+  companyName: string;
+  trainerName: string;
+  durationHours: TrainingDurationHours;
+  totalTrainingHours: number;
+  trainees: TrainingTraineeItem[];
+  trainingImages: string[];
+  attendanceSheetImages: string[];
+  notes: string;
+  createdAt: string;
+}
+
+interface TrainingDraftState {
+  trainingCode: string;
+  title: string;
+  specialty: string;
+  customSpecialty: string;
+  trainingDate: string;
+  trainingTime: string;
+  location: string;
+  companyName: string;
+  trainerName: string;
+  durationHours: TrainingDurationHours;
+  trainees: TrainingTraineeItem[];
+  trainingImages: string[];
+  attendanceSheetImages: string[];
+  notes: string;
+}
+
+interface QualifiedPersonItem {
+  key: string;
+  category: string;
+  workerCode: string;
+  name: string;
+  jobTitle: string;
+  companyName: string;
+  courseTitle: string;
+  lastDate: string;
+  inductionAttended: boolean;
+  passStatus: TrainingPassStatus;
+}
+
+const CORE_SPECIALTIES = [
+  'مشغلي المعدات',
+  'السائقين',
+  'مستخدمي الأدوات الكهربائية',
+] as const;
+
+const SPECIALTY_PRESETS = [
+  'مشغلي المعدات',
+  'السائقين',
+  'مستخدمي الأدوات الكهربائية',
+  'الأعمال على ارتفاع',
+  'العمل في الأماكن المغلقة',
+  'الأعمال الساخنة',
+  'الرفع والتصبين',
+  'عام / توعية سلامة',
+];
+
+function normalizeArabicLookup(value?: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeTrainingCodeKey(value?: string): string {
+  return String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^#/, '')
+    .replace(/\s+/g, '');
+}
+
+function classifyTrainingSpecialty(specialty?: string, title?: string): string {
+  const combined = normalizeArabicLookup(`${specialty || ''} ${title || ''}`);
+  if (
+    /مشغل|معدات ثقيله|تشغيل معد|كلارك|فورك|لودر|حفار|ونش|رافع|بوكلين|بوبكات|equipment|forklift|crane|loader|excavator|bobcat|boom\s*lift|man\s*lift|telehandler/.test(
+      combined,
+    )
+  ) {
+    return 'مشغلي المعدات';
+  }
+  if (
+    /سائق|سواقه|قياده|مركب|سيار|شاحن|تريلا|ميني باص|اتوبيس|نقل|driver|driving|defensive|vehicle|truck|bus/.test(
+      combined,
+    )
+  ) {
+    return 'السائقين';
+  }
+  if (
+    /ادوات كهرب|عدد كهرب|اداه كهرب|صاروخ|هيلتي|شنيور|جلخ|منشار|مثقاب|لحام|power\s*tool|grinder|drill|saw|cutting|welding/.test(
+      combined,
+    )
+  ) {
+    return 'مستخدمي الأدوات الكهربائية';
+  }
+  const cleanSpec = String(specialty || '').trim();
+  if (cleanSpec && cleanSpec !== 'أخرى') return cleanSpec;
+  if (/ارتفاع|سقال|work\s*at\s*height|wah|harness|scaffold/.test(combined)) {
+    return 'الأعمال على ارتفاع';
+  }
+  if (/مغلق|confined\s*space/.test(combined)) {
+    return 'العمل في الأماكن المغلقة';
+  }
+  if (/ساخن|حريق|اطفاء|hot\s*work|fire/.test(combined)) {
+    return 'الأعمال الساخنة';
+  }
+  if (/رفع|تصبين|rigging|lifting|sling/.test(combined)) {
+    return 'الرفع والتصبين';
+  }
+  return 'عام / توعية سلامة';
+}
+
+function readLocalTrainingSessions(): TrainingSessionRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_TRAINING_SESSIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TrainingSessionRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalTrainingSessions(sessions: TrainingSessionRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_TRAINING_SESSIONS_KEY, JSON.stringify(sessions));
+  } catch {
+    // Handle storage quota gracefully
+  }
+}
+
+function buildWorkerTrainingLinks(sessions: TrainingSessionRecord[], createdBy = 'local'): HseRecord[] {
+  const links: HseRecord[] = [];
+  for (const s of sessions) {
+    const trainees = Array.isArray(s.trainees) ? s.trainees : [];
+    for (const t of trainees) {
+      const code = (t.workerCode || '').trim() || `NAME:${t.traineeName.trim()}`;
+      const inductionTag = t.inductionAttended
+        ? 'محاضرة التوعية: مسجل'
+        : 'محاضرة التوعية: غير مسجل';
+      const detailParts = [
+        s.specialty ? `التخصص: ${s.specialty}` : '',
+        s.trainingCode ? `الكود: ${s.trainingCode}` : '',
+        t.companyName || s.companyName ? `الشركة: ${t.companyName || s.companyName}` : '',
+        inductionTag,
+        s.notes ? s.notes : '',
+      ].filter(Boolean);
+      links.push({
+        id: `local-trlink-${s.id}-${t.id}`,
+        workerCode: code,
+        workerName: t.traineeName,
+        kind: 'training',
+        title: s.title || s.specialty || 'دورة تدريبية',
+        subtitle: `المدرب: ${s.trainerName || '—'} · المدة: ${s.durationHours} ساعة · الحالة: ${t.passStatus || 'اجتاز'}`,
+        location: s.location || '',
+        quantity: Number(s.durationHours) || 1,
+        date: s.trainingDateTime || s.trainingDate || '',
+        notes: detailParts.join(' · '),
+        createdBy,
+      });
+    }
+  }
+  return links;
+}
+
+function writeLocalWorkerTrainingLinks(links: HseRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_WORKER_TRAINING_LINKS_KEY, JSON.stringify(links));
+  } catch {
+    // Handle storage quota gracefully
+  }
+}
+
+function readCachedSnapshotInduction(): Array<{ code?: string; name?: string; job?: string; company?: string; detail?: string }> {
+  if (typeof window === 'undefined') return [];
+  const results: Array<{ code?: string; name?: string; job?: string; company?: string; detail?: string }> = [];
+  try {
+    const raw = window.localStorage.getItem('rmed_v3_snapshot_v1');
+    if (!raw) return results;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const scanArr = (arr: unknown, label: string) => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const mod = String(rec.module || '').toLowerCase();
+        const kind = String(rec.kind || '').toLowerCase();
+        const id = String(rec.id || '').toLowerCase();
+        const title = String(rec.title || '').toLowerCase();
+        if (
+          mod === 'induction' ||
+          id.startsWith('mig-induction-') ||
+          (kind === 'training' && (title.includes('induction') || title.includes('توعية')))
+        ) {
+          results.push({
+            code: String(rec.workerCode || rec.code || ''),
+            name: String(rec.workerName || rec.name || rec.operator || ''),
+            job: String(rec.job || rec.jobTitle || ''),
+            company: String(rec.company || rec.companyName || ''),
+            detail: `${rec.title || label}${rec.date ? ` · ${rec.date}` : ''}`,
+          });
+        }
+      }
+    };
+    scanArr(parsed.records, 'محاضرة التوعية');
+    scanArr(parsed.portalEntries, 'محاضرة التوعية');
+    scanArr(parsed.induction, 'محاضرة التوعية');
+    if (parsed.data && typeof parsed.data === 'object') {
+      const dataObj = parsed.data as Record<string, unknown>;
+      scanArr(dataObj.records, 'محاضرة التوعية');
+      scanArr(dataObj.portalEntries, 'محاضرة التوعية');
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+  return results;
+}
+
+async function compressTrainingImage(file: File, maxDim = 480, quality = 0.48): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('الملف المختار ليس صورة صالحة.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر قراءة الصورة.'));
+      el.src = objectUrl;
+    });
+    const w0 = img.naturalWidth || img.width || 1;
+    const h0 = img.naturalHeight || img.height || 1;
+    const ratio = Math.min(1, maxDim / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * ratio));
+    const h = Math.max(1, Math.round(h0 * ratio));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور.');
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function getTodayDateStr(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getCurrentTimeStr(): string {
+  const d = new Date();
+  const h = String(d.getHours()).padStart(2, '0');
+  const m = String(d.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+function formatHoursArabic(hours: number): string {
+  const clean = Math.round((Number(hours) || 0) * 10) / 10;
+  return `${clean} ساعة تدريب`;
+}
+
+function createEmptyTrainingDraft(nextCode: string): TrainingDraftState {
+  return {
+    trainingCode: nextCode,
+    title: '',
+    specialty: 'مشغلي المعدات',
+    customSpecialty: '',
+    trainingDate: getTodayDateStr(),
+    trainingTime: getCurrentTimeStr(),
+    location: '',
+    companyName: '',
+    trainerName: '',
+    durationHours: 1,
+    trainees: [],
+    trainingImages: [],
+    attendanceSheetImages: [],
+    notes: '',
+  };
+}
+
 const SIDEBAR_GROUPS: SidebarGroup[] = [
   {
     title: 'MAIN',
@@ -119,7 +559,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'daily_count', label: 'عدد عمال اليوم', icon: ClipboardList },
       { id: 'induction', label: 'التوعية الأولية (Induction)', icon: FileCheck2 },
       { id: 'training', label: 'التدريبات', icon: GraduationCap },
-      { id: 'weekly', label: 'Weekly Meeting', icon: ClipboardCheck },
+      { id: 'weekly', label: 'المحاضرة الأسبوعية (Weekly Lecture)', icon: ClipboardCheck },
       { id: 'minutes', label: 'Minutes of Meeting', icon: FileText },
       { id: 'badges', label: 'الكارنيهات وQR', icon: QrCode },
       { id: 'evaluation', label: 'تقييم الموظفين', icon: UserCheck },
@@ -209,8 +649,29 @@ export function AdminDashboard({
   } | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | WorkerStatus>('all');
-  const [seeding, setSeeding] = useState(false);
+  const [systemUserStatusFilter, setSystemUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [systemUserSearchLocal, setSystemUserSearchLocal] = useState('');
+  const [systemUsersRemote, setSystemUsersRemote] = useState<UserRoleRecord[]>([]);
+  const [systemUsersLocal, setSystemUsersLocal] = useState<LocalSystemUserEntry[]>(() =>
+    readLocalSystemUsers(),
+  );
+  const [systemUserOverrides, setSystemUserOverrides] = useState<Record<string, SystemUserOverride>>(() =>
+    readLocalSystemUserOverrides(),
+  );
+  const [systemUsersLoading, setSystemUsersLoading] = useState(false);
+  const [systemUsersLoadedOnce, setSystemUsersLoadedOnce] = useState(false);
+  const [systemUsersRefreshing, setSystemUsersRefreshing] = useState(false);
+  const [systemUsersError, setSystemUsersError] = useState<string | null>(null);
+  const [viewingSystemUser, setViewingSystemUser] = useState<LocalSystemUserEntry | null>(null);
+  const [addSystemUserOpen, setAddSystemUserOpen] = useState(false);
+  const [newSysUserName, setNewSysUserName] = useState('');
+  const [newSysUserEmail, setNewSysUserEmail] = useState('');
+  const [newSysUserRoleLabel, setNewSysUserRoleLabel] = useState('مشرف سلامة');
+  const [newSysUserActive, setNewSysUserActive] = useState(true);
+  const [newSysUserCompany, setNewSysUserCompany] = useState('');
+  const [newSysUserNotes, setNewSysUserNotes] = useState('');
+  const [newSysUserError, setNewSysUserError] = useState<string | null>(null);
+  const [savingSystemUser, setSavingSystemUser] = useState(false);
 
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [editingWorker, setEditingWorker] = useState<Worker | null>(null);
@@ -220,6 +681,40 @@ export function AdminDashboard({
     workerCode: string;
   }>({ open: false, kind: 'training', workerCode: '' });
   const [focusedBadgeCode, setFocusedBadgeCode] = useState<string | null>(null);
+
+  // Training Management (In-Place State)
+  const [trainingSessions, setTrainingSessions] = useState<TrainingSessionRecord[]>(() =>
+    readLocalTrainingSessions(),
+  );
+  const [trainingFormOpen, setTrainingFormOpen] = useState(false);
+  const [editingTrainingId, setEditingTrainingId] = useState<string | null>(null);
+  const [trainingDraft, setTrainingDraft] = useState<TrainingDraftState>(() =>
+    createEmptyTrainingDraft('#TR-1001'),
+  );
+  const [trainingFormError, setTrainingFormError] = useState<string | null>(null);
+  const [traineeSearchInput, setTraineeSearchInput] = useState('');
+  const [traineeDropdownOpen, setTraineeDropdownOpen] = useState(false);
+  const [traineeFeedback, setTraineeFeedback] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+  const [isDraggingTrainImgs, setIsDraggingTrainImgs] = useState(false);
+  const [isDraggingSheetImgs, setIsDraggingSheetImgs] = useState(false);
+  const trainImgInputRef = useRef<HTMLInputElement | null>(null);
+  const sheetImgInputRef = useRef<HTMLInputElement | null>(null);
+  const trainingQrWrapRef = useRef<HTMLDivElement | null>(null);
+  const [trainingSearchLocal, setTrainingSearchLocal] = useState('');
+  const [trainingFilterSpecialty, setTrainingFilterSpecialty] = useState('all');
+  const [qualifiedCategoryFilter, setQualifiedCategoryFilter] = useState<string>('مشغلي المعدات');
+  const [qualifiedSearch, setQualifiedSearch] = useState('');
+  const [viewingTrainingSession, setViewingTrainingSession] =
+    useState<TrainingSessionRecord | null>(null);
+  const [trainingLightbox, setTrainingLightbox] = useState<{
+    images: string[];
+    index: number;
+    title: string;
+  } | null>(null);
+  const [trainingLightboxZoom, setTrainingLightboxZoom] = useState(1);
 
   const refreshAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -264,9 +759,87 @@ export function AdminDashboard({
     };
   }, []);
 
+  // Sync training Lightbox ESC & arrow navigation
+  useEffect(() => {
+    if (!trainingLightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTrainingLightbox(null);
+      } else if (e.key === 'ArrowLeft') {
+        setTrainingLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null,
+        );
+        setTrainingLightboxZoom(1);
+      } else if (e.key === 'ArrowRight') {
+        setTrainingLightbox((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
+            : null,
+        );
+        setTrainingLightboxZoom(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [trainingLightbox]);
+
+  // Keep worker training links synchronized in localStorage whenever trainingSessions change
+  useEffect(() => {
+    const links = buildWorkerTrainingLinks(trainingSessions, user.email || user.uid || 'local');
+    writeLocalWorkerTrainingLinks(links);
+  }, [trainingSessions, user.email, user.uid]);
+
+  const syncedTrainingLinks = useMemo(
+    () => buildWorkerTrainingLinks(trainingSessions, user.email || user.uid || 'local'),
+    [trainingSessions, user.email, user.uid],
+  );
+
+  const mergedRecords = useMemo<HseRecord[]>(() => {
+    if (syncedTrainingLinks.length === 0) return records;
+    const map = new Map<string, HseRecord>();
+    for (const r of records) map.set(r.id, r);
+    for (const link of syncedTrainingLinks) map.set(link.id, link);
+    return Array.from(map.values());
+  }, [records, syncedTrainingLinks]);
+
+  const loadSystemUsers = useCallback(async (forceRefresh = false) => {
+    if (forceRefresh) setSystemUsersRefreshing(true);
+    else setSystemUsersLoading(true);
+    setSystemUsersError(null);
+    try {
+      const list = await listUserRolesForAdmin(200, forceRefresh);
+      setSystemUsersRemote(list);
+      setSystemUsersLoadedOnce(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر تحميل حسابات المستخدمين.';
+      setSystemUsersError(
+        msg.includes('Missing or insufficient permissions')
+          ? 'صلاحيات القراءة مرفوضة على قائمة المستخدمين — يتم عرض الحسابات المحفوظة محلياً وحسابك الحالي فقط.'
+          : msg.includes('Quota exceeded')
+            ? 'تم الوصول للحد اليومي المجاني لقاعدة البيانات — يتم عرض البيانات المخزنة في الكاش المحلي.'
+            : msg,
+      );
+      setSystemUsersLoadedOnce(true);
+    } finally {
+      setSystemUsersLoading(false);
+      setSystemUsersRefreshing(false);
+    }
+  }, []);
+
+  // Lazy-load registered system users ONLY when the Employees/Users view is opened (30-min cache, zero extra reads)
+  useEffect(() => {
+    if (activeView === 'workers' && !systemUsersLoadedOnce && !systemUsersLoading) {
+      void loadSystemUsers(false);
+    }
+  }, [activeView, systemUsersLoadedOnce, systemUsersLoading, loadSystemUsers]);
+
   const isExecutiveDashboard = activeView === 'dashboard';
   const isDarkGlassView =
-    isExecutiveDashboard || activeView === 'supervisors' || activeView === 'users_roles';
+    isExecutiveDashboard ||
+    activeView === 'supervisors' ||
+    activeView === 'users_roles' ||
+    activeView === 'training' ||
+    activeView === 'workers';
   const accidentsCount = useMemo(
     () => portalEntries.filter((e) => e.module === 'accident').length,
     [portalEntries],
@@ -357,38 +930,250 @@ export function AdminDashboard({
     showNotice(`تم تحديث إجمالي عمال اليوم إلى ${count}.`);
   };
 
-  const handleSeedWorkers = async () => {
-    setSeeding(true);
-    setError(null);
+  // Strictly Registered System Users Only (excludes workers, induction, daily counts, visitors, and non-account records)
+  const registeredSystemUsers = useMemo<LocalSystemUserEntry[]>(() => {
+    const byEmail = new Map<string, LocalSystemUserEntry>();
+
+    // 1) Remote registered accounts from /userRoles and password-free /migratedLegacy/users/docs (30-min cache)
+    for (const u of systemUsersRemote) {
+      const emailClean = (u.email || '').trim();
+      if (!emailClean || !emailClean.includes('@')) continue;
+      const emailKey = emailClean.toLowerCase();
+      const ov = systemUserOverrides[emailKey];
+      const nextRole = ov?.role ?? u.role;
+      const isMigrated = u.uid.startsWith('migrated-') || u.updatedBy === 'migrated';
+      const nextActive = ov?.active !== undefined ? ov.active : Boolean(u.active && nextRole !== 'VISITOR');
+      byEmail.set(emailKey, {
+        ...u,
+        email: emailClean,
+        role: nextRole,
+        active: nextActive,
+        notes: ov?.notes !== undefined ? ov.notes : u.notes,
+        roleLabelCustom: ov?.roleLabelCustom,
+        source: isMigrated ? 'migrated_user' : 'system',
+      });
+    }
+
+    // 2) Locally added system users (read-only safe mode)
+    for (const lu of systemUsersLocal) {
+      const emailClean = (lu.email || '').trim();
+      if (!emailClean || !emailClean.includes('@')) continue;
+      const emailKey = emailClean.toLowerCase();
+      const ov = systemUserOverrides[emailKey];
+      if (!byEmail.has(emailKey)) {
+        byEmail.set(emailKey, {
+          ...lu,
+          email: emailClean,
+          role: ov?.role ?? lu.role,
+          active: ov?.active !== undefined ? ov.active : lu.active,
+          roleLabelCustom: ov?.roleLabelCustom ?? lu.roleLabelCustom,
+          notes: ov?.notes !== undefined ? ov.notes : lu.notes,
+          source: 'local',
+        });
+      }
+    }
+
+    // 3) Ensure the currently authenticated admin account is always present
+    const currentEmail = (user.email || '').trim();
+    if (currentEmail && currentEmail.includes('@')) {
+      const emailKey = currentEmail.toLowerCase();
+      if (!byEmail.has(emailKey)) {
+        byEmail.set(emailKey, {
+          uid: user.uid,
+          email: currentEmail,
+          displayName: user.displayName || currentEmail.split('@')[0] || 'مدير النظام',
+          company: 'NEWKAIRO · RMED',
+          role: 'ADMIN',
+          active: true,
+          updatedBy: user.uid,
+          roleLabelCustom: 'مدير النظام',
+          source: 'system',
+        });
+      }
+    }
+
+    return Array.from(byEmail.values()).sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return (a.displayName || a.email).localeCompare(b.displayName || b.email, 'ar');
+    });
+  }, [systemUsersRemote, systemUsersLocal, systemUserOverrides, user.email, user.uid, user.displayName]);
+
+  const systemUserStats = useMemo(() => {
+    let activeCount = 0;
+    let suspendedCount = 0;
+    for (const u of registeredSystemUsers) {
+      if (u.active) activeCount += 1;
+      else suspendedCount += 1;
+    }
+    return { total: registeredSystemUsers.length, activeCount, suspendedCount };
+  }, [registeredSystemUsers]);
+
+  const filteredSystemUsers = useMemo(() => {
+    const q = (systemUserSearchLocal || globalSearch).trim().toLowerCase();
+    return registeredSystemUsers.filter((u) => {
+      if (systemUserStatusFilter === 'active' && !u.active) return false;
+      if (systemUserStatusFilter === 'suspended' && u.active) return false;
+      if (!q) return true;
+      const roleLabel = getSystemUserRoleLabel(u).toLowerCase();
+      return (
+        (u.displayName || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.company || '').toLowerCase().includes(q) ||
+        (u.uid || '').toLowerCase().includes(q) ||
+        roleLabel.includes(q)
+      );
+    });
+  }, [registeredSystemUsers, systemUserSearchLocal, globalSearch, systemUserStatusFilter]);
+
+  const handleToggleSystemUserActive = async (target: LocalSystemUserEntry) => {
+    const nextActive = !target.active;
+    const isSelf = target.uid === user.uid || target.email.toLowerCase() === (user.email || '').toLowerCase();
+    if (isSelf && !nextActive) {
+      showNotice('لا يمكنك إيقاف حسابك الحالي لمنع قفل لوحة الإدارة.');
+      return;
+    }
+    const emailKey = target.email.trim().toLowerCase();
+    const nextRole: ManagedRole = nextActive
+      ? target.role === 'VISITOR' || target.role === 'EMPLOYEE'
+        ? 'SUPERVISOR'
+        : target.role
+      : 'VISITOR';
+
+    if (!READ_ONLY_MODE && target.source === 'system' && !target.uid.startsWith('local-')) {
+      try {
+        const updated = await setUserRoleAsAdmin({
+          target,
+          nextRole,
+          currentAdmin: user,
+        });
+        setSystemUsersRemote((prev) => prev.map((u) => (u.uid === updated.uid ? updated : u)));
+      } catch (err) {
+        setSystemUsersError(err instanceof Error ? err.message : 'تعذّر تحديث حالة المستخدم.');
+        return;
+      }
+    }
+
+    const preservedManagedRole: ManagedRole =
+      target.role === 'EMPLOYEE'
+        ? 'SUPERVISOR'
+        : nextActive && target.role === 'VISITOR'
+          ? 'SUPERVISOR'
+          : target.role;
+
+    const nextOverrides: Record<string, SystemUserOverride> = {
+      ...systemUserOverrides,
+      [emailKey]: {
+        ...(systemUserOverrides[emailKey] || {}),
+        active: nextActive,
+        role: preservedManagedRole,
+      },
+    };
+    setSystemUserOverrides(nextOverrides);
+    writeLocalSystemUserOverrides(nextOverrides);
+
+    if (target.source === 'local') {
+      const nextLocal = systemUsersLocal.map((lu) =>
+        lu.email.trim().toLowerCase() === emailKey ? { ...lu, active: nextActive } : lu,
+      );
+      setSystemUsersLocal(nextLocal);
+      writeLocalSystemUsers(nextLocal);
+    }
+
+    setViewingSystemUser((prev) =>
+      prev && prev.email.trim().toLowerCase() === emailKey ? { ...prev, active: nextActive } : prev,
+    );
+    showNotice(
+      nextActive
+        ? `تم تفعيل حساب «${target.displayName}»${READ_ONLY_MODE ? ' (محلياً)' : ''}.`
+        : `تم إيقاف حساب «${target.displayName}»${READ_ONLY_MODE ? ' (محلياً)' : ''}.`,
+    );
+  };
+
+  const handleAddSystemUserSubmit = async () => {
+    setNewSysUserError(null);
+    const cleanName = newSysUserName.trim();
+    const cleanEmail = newSysUserEmail.trim().toLowerCase();
+    const cleanCompany = newSysUserCompany.trim();
+    const cleanNotes = newSysUserNotes.trim();
+
+    if (!cleanName) {
+      setNewSysUserError('يرجى إدخال اسم المستخدم.');
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setNewSysUserError('يرجى إدخال بريد إلكتروني صحيح.');
+      return;
+    }
+    if (registeredSystemUsers.some((u) => u.email.trim().toLowerCase() === cleanEmail)) {
+      setNewSysUserError('هذا البريد الإلكتروني مسجل بالفعل في قائمة المستخدمين.');
+      return;
+    }
+
+    const mappedOption =
+      SYSTEM_ROLE_OPTIONS.find((opt) => opt.label === newSysUserRoleLabel) || SYSTEM_ROLE_OPTIONS[1];
+    const finalRole: ManagedRole = newSysUserActive ? mappedOption.value : 'VISITOR';
+    const localUid = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+    setSavingSystemUser(true);
     try {
-      await seedSampleWorkers();
-      await refreshAll();
-      showNotice('تم تحميل 3 عمال تجريبيين وسجلاتهم وربطهم بالكارنيهات.');
+      const mergedNotes = [
+        newSysUserRoleLabel === 'مدرب' ? 'الدور: مدرب' : '',
+        cleanNotes,
+      ]
+        .filter(Boolean)
+        .join(' — ');
+
+      if (!READ_ONLY_MODE) {
+        const created = await createOrAssignUserRoleAsAdmin({
+          uid: localUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          company: cleanCompany || undefined,
+          notes: mergedNotes || undefined,
+          role: finalRole,
+          currentAdmin: user,
+        });
+        setSystemUsersRemote((prev) => [created, ...prev]);
+      } else {
+        const newEntry: LocalSystemUserEntry = {
+          uid: localUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          company: cleanCompany || undefined,
+          notes: mergedNotes || undefined,
+          role: mappedOption.value,
+          roleLabelCustom: newSysUserRoleLabel,
+          active: newSysUserActive,
+          updatedBy: user.uid,
+          source: 'local',
+        };
+        const nextLocal = [newEntry, ...systemUsersLocal];
+        setSystemUsersLocal(nextLocal);
+        writeLocalSystemUsers(nextLocal);
+      }
+
+      setAddSystemUserOpen(false);
+      setNewSysUserName('');
+      setNewSysUserEmail('');
+      setNewSysUserRoleLabel('مشرف سلامة');
+      setNewSysUserActive(true);
+      setNewSysUserCompany('');
+      setNewSysUserNotes('');
+      showNotice(
+        READ_ONLY_MODE
+          ? `تمت إضافة المستخدم «${cleanName}» وحفظه محلياً (وضع القراءة فقط مفعّل).`
+          : `تمت إضافة المستخدم «${cleanName}» بنجاح.`,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر تحميل البيانات التجريبية.');
+      setNewSysUserError(err instanceof Error ? err.message : 'تعذّر حفظ المستخدم الجديد.');
     } finally {
-      setSeeding(false);
+      setSavingSystemUser(false);
     }
   };
 
-  const filteredWorkers = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    return workers.filter((w) => {
-      if (statusFilter !== 'all' && w.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        w.name.toLowerCase().includes(q) ||
-        w.code.toLowerCase().includes(q) ||
-        (w.job || '').toLowerCase().includes(q) ||
-        (w.company || '').toLowerCase().includes(q) ||
-        (w.nationalId || '').toLowerCase().includes(q)
-      );
-    });
-  }, [workers, globalSearch, statusFilter]);
-
   const filteredRecords = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
-    return records.filter((r) => {
+    return mergedRecords.filter((r) => {
       if (activeView === 'training' && r.kind !== 'training') return false;
       if (activeView === 'incident' && r.kind !== 'incident') return false;
       if (activeView === 'ppe' && r.kind !== 'ppe') return false;
@@ -400,7 +1185,718 @@ export function AdminDashboard({
         (r.location || '').toLowerCase().includes(q)
       );
     });
-  }, [records, activeView, globalSearch]);
+  }, [mergedRecords, activeView, globalSearch]);
+
+  // ========================================================================
+  // Training Management Derived Indexes & Handlers (0 Extra Firestore Reads)
+  // ========================================================================
+  const workerByCode = useMemo(() => {
+    const map = new Map<string, Worker>();
+    for (const w of workers) {
+      map.set(w.code.trim().toLowerCase(), w);
+    }
+    return map;
+  }, [workers]);
+
+  const inductionIndex = useMemo(() => {
+    const byCode = new Map<
+      string,
+      { workerCode: string; name: string; jobTitle: string; companyName: string; detail: string }
+    >();
+    const byName = new Map<
+      string,
+      { workerCode: string; name: string; jobTitle: string; companyName: string; detail: string }
+    >();
+
+    const register = (info: {
+      code?: string;
+      name?: string;
+      job?: string;
+      company?: string;
+      detail?: string;
+    }) => {
+      const cleanCode = String(info.code || '').trim();
+      const codeKey = cleanCode.toLowerCase();
+      const cleanName = String(info.name || '').trim();
+      const nameKey = normalizeArabicLookup(cleanName);
+      const matchedWorker = codeKey ? workerByCode.get(codeKey) : undefined;
+      const entry = {
+        workerCode: cleanCode || matchedWorker?.code || '',
+        name: cleanName || matchedWorker?.name || cleanCode,
+        jobTitle: String(info.job || matchedWorker?.job || '').trim(),
+        companyName: String(info.company || matchedWorker?.company || '').trim(),
+        detail: String(info.detail || 'مسجل في محاضرة التوعية الأولية').trim(),
+      };
+      if (codeKey && codeKey !== 'site' && !codeKey.startsWith('name:')) {
+        if (!byCode.has(codeKey)) byCode.set(codeKey, entry);
+      }
+      if (nameKey && nameKey.length >= 2) {
+        if (!byName.has(nameKey)) byName.set(nameKey, entry);
+      }
+    };
+
+    // 1. Cached snapshot induction records (0 extra Firestore reads)
+    for (const snap of readCachedSnapshotInduction()) {
+      register(snap);
+    }
+
+    // 2. Portal induction entries
+    for (const e of portalEntries) {
+      if (e.module === 'induction') {
+        register({
+          code: e.workerCode || '',
+          name: e.workerName || e.operator || '',
+          company: e.contractor || '',
+          detail: `${e.title || 'محاضرة التوعية الأولية'}${e.date ? ` · ${e.date}` : ''}`,
+        });
+      }
+    }
+
+    // 3. Migrated / cached training records with induction markers
+    for (const r of records) {
+      if (r.kind !== 'training') continue;
+      const isInd =
+        r.id.startsWith('mig-induction-') ||
+        r.title.toLowerCase().includes('induction') ||
+        r.title.includes('توعية');
+      if (isInd || r.workerCode || r.workerName) {
+        register({
+          code: r.workerCode,
+          name: r.workerName,
+          detail: `${r.title}${r.date ? ` · ${r.date}` : ''}`,
+        });
+      }
+    }
+
+    // 4. Workers who already have trainingCount > 0
+    for (const w of workers) {
+      if ((w.trainingCount || 0) > 0) {
+        register({
+          code: w.code,
+          name: w.name,
+          job: w.job,
+          company: w.company,
+          detail: `مسجل في سجل التدريب والتوعية (${w.trainingCount})`,
+        });
+        if (w.nameEn) {
+          register({
+            code: w.code,
+            name: w.nameEn,
+            job: w.job,
+            company: w.company,
+            detail: `مسجل في سجل التدريب والتوعية (${w.trainingCount})`,
+          });
+        }
+      }
+    }
+
+    return { byCode, byName };
+  }, [portalEntries, records, workers, workerByCode]);
+
+  const checkTraineeInduction = useCallback(
+    (code?: string, name?: string) => {
+      const codeKey = String(code || '').trim().toLowerCase();
+      const nameKey = normalizeArabicLookup(name);
+      if (codeKey && inductionIndex.byCode.has(codeKey)) {
+        const hit = inductionIndex.byCode.get(codeKey)!;
+        return { attended: true, ...hit };
+      }
+      if (nameKey && inductionIndex.byName.has(nameKey)) {
+        const hit = inductionIndex.byName.get(nameKey)!;
+        return { attended: true, ...hit };
+      }
+      if (nameKey && nameKey.length >= 3) {
+        for (const [storedName, hit] of inductionIndex.byName.entries()) {
+          if (storedName.includes(nameKey) || nameKey.includes(storedName)) {
+            return { attended: true, ...hit };
+          }
+        }
+      }
+      const w = codeKey ? workerByCode.get(codeKey) : undefined;
+      return {
+        attended: false,
+        workerCode: String(code || w?.code || '').trim(),
+        name: String(name || w?.name || '').trim(),
+        jobTitle: w?.job || '',
+        companyName: w?.company || '',
+        detail: '',
+      };
+    },
+    [inductionIndex, workerByCode],
+  );
+
+  const traineeSearchCandidates = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        workerCode: string;
+        name: string;
+        jobTitle: string;
+        companyName: string;
+        attended: boolean;
+        detail: string;
+      }
+    >();
+
+    for (const w of workers) {
+      const key = w.code.trim().toLowerCase() || normalizeArabicLookup(w.name);
+      if (!key) continue;
+      const check = checkTraineeInduction(w.code, w.name);
+      map.set(key, {
+        workerCode: w.code,
+        name: w.name,
+        jobTitle: w.job || check.jobTitle || '',
+        companyName: w.company || check.companyName || '',
+        attended: check.attended,
+        detail: check.detail || '',
+      });
+    }
+
+    for (const hit of inductionIndex.byCode.values()) {
+      const key = hit.workerCode.trim().toLowerCase();
+      if (!key || map.has(key)) continue;
+      map.set(key, {
+        workerCode: hit.workerCode,
+        name: hit.name,
+        jobTitle: hit.jobTitle,
+        companyName: hit.companyName,
+        attended: true,
+        detail: hit.detail,
+      });
+    }
+
+    for (const hit of inductionIndex.byName.values()) {
+      const key = (hit.workerCode || '').trim().toLowerCase() || `n:${normalizeArabicLookup(hit.name)}`;
+      if (!key || map.has(key)) continue;
+      map.set(key, {
+        workerCode: hit.workerCode,
+        name: hit.name,
+        jobTitle: hit.jobTitle,
+        companyName: hit.companyName,
+        attended: true,
+        detail: hit.detail,
+      });
+    }
+
+    const q = traineeSearchInput.trim().toLowerCase();
+    const qNorm = normalizeArabicLookup(traineeSearchInput);
+    const list = Array.from(map.values());
+    if (!q) return list.slice(0, 12);
+    return list
+      .filter(
+        (c) =>
+          c.workerCode.toLowerCase().includes(q) ||
+          normalizeArabicLookup(c.name).includes(qNorm) ||
+          normalizeArabicLookup(c.jobTitle).includes(qNorm) ||
+          normalizeArabicLookup(c.companyName).includes(qNorm),
+      )
+      .slice(0, 16);
+  }, [workers, inductionIndex, checkTraineeInduction, traineeSearchInput]);
+
+  const generateNextTrainingCode = useCallback(() => {
+    let maxNum = 1000;
+    for (const s of trainingSessions) {
+      const m = /TR[-_]?(\d+)/i.exec(s.trainingCode || '');
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return `#TR-${maxNum + 1}`;
+  }, [trainingSessions]);
+
+  const duplicateTrainingCodeMatch = useMemo(() => {
+    const key = normalizeTrainingCodeKey(trainingDraft.trainingCode);
+    if (!key) return null;
+    return (
+      trainingSessions.find(
+        (s) => s.id !== editingTrainingId && normalizeTrainingCodeKey(s.trainingCode) === key,
+      ) || null
+    );
+  }, [trainingDraft.trainingCode, trainingSessions, editingTrainingId]);
+
+  const resolvedDraftSpecialty = useMemo(() => {
+    if (trainingDraft.specialty === 'أخرى') {
+      return trainingDraft.customSpecialty.trim() || 'عام / توعية سلامة';
+    }
+    return trainingDraft.specialty.trim() || 'عام / توعية سلامة';
+  }, [trainingDraft.specialty, trainingDraft.customSpecialty]);
+
+  const draftTotalTrainingHours =
+    trainingDraft.trainees.length * Number(trainingDraft.durationHours || 0);
+
+  const openNewTrainingForm = () => {
+    setEditingTrainingId(null);
+    setTrainingDraft(createEmptyTrainingDraft(generateNextTrainingCode()));
+    setTrainingFormError(null);
+    setTraineeSearchInput('');
+    setTraineeFeedback(null);
+    setTrainingFormOpen(true);
+  };
+
+  const openEditTrainingForm = (session: TrainingSessionRecord) => {
+    const isPreset = SPECIALTY_PRESETS.includes(session.specialty);
+    setEditingTrainingId(session.id);
+    setTrainingDraft({
+      trainingCode: session.trainingCode,
+      title: session.title,
+      specialty: isPreset ? session.specialty : 'أخرى',
+      customSpecialty: isPreset ? '' : session.specialty,
+      trainingDate: session.trainingDate || getTodayDateStr(),
+      trainingTime: session.trainingTime || '09:00',
+      location: session.location || '',
+      companyName: session.companyName || '',
+      trainerName: session.trainerName || '',
+      durationHours: ([1, 2, 3].includes(session.durationHours) ? session.durationHours : 1) as TrainingDurationHours,
+      trainees: [...session.trainees],
+      trainingImages: [...session.trainingImages],
+      attendanceSheetImages: [...session.attendanceSheetImages],
+      notes: session.notes || '',
+    });
+    setTrainingFormError(null);
+    setTraineeSearchInput('');
+    setTraineeFeedback(null);
+    setTrainingFormOpen(true);
+    setViewingTrainingSession(null);
+  };
+
+  const handleAddTraineeCandidate = (candidate: {
+    workerCode: string;
+    name: string;
+    jobTitle: string;
+    companyName: string;
+    attended: boolean;
+    detail?: string;
+  }) => {
+    const dup = trainingDraft.trainees.some(
+      (t) =>
+        (candidate.workerCode &&
+          t.workerCode &&
+          t.workerCode.trim().toLowerCase() === candidate.workerCode.trim().toLowerCase()) ||
+        normalizeArabicLookup(t.traineeName) === normalizeArabicLookup(candidate.name),
+    );
+    if (dup) {
+      setTraineeFeedback({
+        type: 'warning',
+        text: `المتدرب "${candidate.name}" مضاف بالفعل في قائمة الحضور.`,
+      });
+      return;
+    }
+    const newItem: TrainingTraineeItem = {
+      id: `tr-p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      workerCode: candidate.workerCode || '',
+      traineeName: candidate.name || candidate.workerCode,
+      jobTitle: candidate.jobTitle || 'غير محدد',
+      companyName: candidate.companyName || '',
+      inductionAttended: candidate.attended,
+      inductionDetail: candidate.detail || '',
+      passStatus: 'اجتاز',
+    };
+    setTrainingDraft((prev) => ({
+      ...prev,
+      trainees: [...prev.trainees, newItem],
+      companyName: prev.companyName || newItem.companyName || '',
+    }));
+    setTraineeSearchInput('');
+    setTraineeDropdownOpen(false);
+    setTraineeFeedback(
+      candidate.attended
+        ? {
+            type: 'success',
+            text: `تمت إضافة "${newItem.traineeName}" — مسجل في محاضرة التوعية.`,
+          }
+        : {
+            type: 'warning',
+            text: `تنبيه: المتدرب "${newItem.traineeName}" غير مسجل في محاضرة التوعية.`,
+          },
+    );
+  };
+
+  const handleAddManualTrainee = () => {
+    const raw = traineeSearchInput.trim();
+    if (!raw) return;
+    const isCodeLike = /^[a-z0-9#_-]+$/i.test(raw);
+    const check = checkTraineeInduction(isCodeLike ? raw : '', isCodeLike ? '' : raw);
+    handleAddTraineeCandidate({
+      workerCode: check.workerCode || (isCodeLike ? raw.toUpperCase() : ''),
+      name: check.name || raw,
+      jobTitle: check.jobTitle || 'غير محدد',
+      companyName: check.companyName || trainingDraft.companyName || '',
+      attended: check.attended,
+      detail: check.detail,
+    });
+  };
+
+  const handleRemoveTrainee = (id: string) => {
+    setTrainingDraft((prev) => ({
+      ...prev,
+      trainees: prev.trainees.filter((t) => t.id !== id),
+    }));
+  };
+
+  const handleUpdateTraineePassStatus = (id: string, passStatus: TrainingPassStatus) => {
+    setTrainingDraft((prev) => ({
+      ...prev,
+      trainees: prev.trainees.map((t) => (t.id === id ? { ...t, passStatus } : t)),
+    }));
+  };
+
+  const handleUploadTrainingFiles = async (
+    target: 'trainingImages' | 'attendanceSheetImages',
+    fileList: FileList | File[] | null,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setTrainingFormError('يرجى اختيار ملفات صور صالحة (JPG / PNG / WebP).');
+      return;
+    }
+    const existing = trainingDraft[target].length;
+    const remaining = MAX_TRAINING_IMAGES - existing;
+    if (remaining <= 0) {
+      setTrainingFormError(`الحد الأقصى للصور في هذا المربع هو ${MAX_TRAINING_IMAGES} صور.`);
+      return;
+    }
+    const slice = files.slice(0, remaining);
+    try {
+      const compressed = await Promise.all(slice.map((f) => compressTrainingImage(f, 480, 0.48)));
+      setTrainingDraft((prev) => ({
+        ...prev,
+        [target]: [...prev[target], ...compressed].slice(0, MAX_TRAINING_IMAGES),
+      }));
+      setTrainingFormError(null);
+    } catch (err) {
+      setTrainingFormError(err instanceof Error ? err.message : 'تعذّر معالجة بعض الصور.');
+    }
+  };
+
+  const handleDropTrainingFiles = (
+    e: DragEvent<HTMLDivElement>,
+    target: 'trainingImages' | 'attendanceSheetImages',
+  ) => {
+    e.preventDefault();
+    if (target === 'trainingImages') setIsDraggingTrainImgs(false);
+    else setIsDraggingSheetImgs(false);
+    void handleUploadTrainingFiles(target, e.dataTransfer.files);
+  };
+
+  const handleSaveTrainingSession = () => {
+    setTrainingFormError(null);
+    if (!trainingDraft.trainingCode.trim()) {
+      setTrainingFormError('يرجى إدخال كود التدريب.');
+      return;
+    }
+    if (duplicateTrainingCodeMatch) {
+      setTrainingFormError(
+        `كود التدريب "${trainingDraft.trainingCode}" مسجّل مسبقاً لدورة أخرى.`,
+      );
+      return;
+    }
+    if (!trainingDraft.title.trim()) {
+      setTrainingFormError('يرجى إدخال عنوان / موضوع التدريب.');
+      return;
+    }
+    if (!trainingDraft.trainingDate) {
+      setTrainingFormError('يرجى تحديد تاريخ التدريب.');
+      return;
+    }
+    if (trainingDraft.trainees.length === 0) {
+      setTrainingFormError('يرجى إضافة متدرب واحد على الأقل إلى قائمة الحضور.');
+      return;
+    }
+    if (!trainingDraft.trainerName.trim()) {
+      setTrainingFormError('يرجى إدخال اسم المدرب.');
+      return;
+    }
+
+    const durationHours = ([1, 2, 3].includes(trainingDraft.durationHours)
+      ? trainingDraft.durationHours
+      : 1) as TrainingDurationHours;
+    const totalTrainingHours = trainingDraft.trainees.length * Number(durationHours || 0);
+    const trainingDateTime = `${trainingDraft.trainingDate}${
+      trainingDraft.trainingTime ? ` ${trainingDraft.trainingTime}` : ''
+    }`;
+    const newSession: TrainingSessionRecord = {
+      id: editingTrainingId || `local-tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      trainingCode: trainingDraft.trainingCode.trim(),
+      title: trainingDraft.title.trim(),
+      specialty: resolvedDraftSpecialty,
+      trainingDate: trainingDraft.trainingDate,
+      trainingTime: trainingDraft.trainingTime || '09:00',
+      trainingDateTime,
+      location: trainingDraft.location.trim(),
+      companyName: trainingDraft.companyName.trim(),
+      trainerName: trainingDraft.trainerName.trim(),
+      durationHours,
+      totalTrainingHours,
+      trainees: trainingDraft.trainees,
+      trainingImages: trainingDraft.trainingImages,
+      attendanceSheetImages: trainingDraft.attendanceSheetImages,
+      notes: trainingDraft.notes.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextList = editingTrainingId
+      ? trainingSessions.map((s) => (s.id === editingTrainingId ? newSession : s))
+      : [newSession, ...trainingSessions];
+
+    setTrainingSessions(nextList);
+    writeLocalTrainingSessions(nextList);
+    const links = buildWorkerTrainingLinks(nextList, user.email || user.uid || 'local');
+    writeLocalWorkerTrainingLinks(links);
+
+    setTrainingFormOpen(false);
+    setEditingTrainingId(null);
+    setTraineeFeedback(null);
+    showNotice(
+      editingTrainingId
+        ? `تم تحديث التدريب ${newSession.trainingCode} ومزامنة ملفات ${newSession.trainees.length} متدرب.`
+        : `تم حفظ التدريب ${newSession.trainingCode} (${totalTrainingHours} ساعة تدريب) وربطه تلقائياً بملف ${newSession.trainees.length} متدرب.`,
+    );
+  };
+
+  const handleDeleteTrainingSession = (session: TrainingSessionRecord) => {
+    const confirmed = window.confirm(
+      `هل أنت متأكد من حذف التدريب "${session.title}" (${session.trainingCode}) وإزالة ارتباطه من ملفات المتدربين؟`,
+    );
+    if (!confirmed) return;
+    const nextList = trainingSessions.filter((s) => s.id !== session.id);
+    setTrainingSessions(nextList);
+    writeLocalTrainingSessions(nextList);
+    const links = buildWorkerTrainingLinks(nextList, user.email || user.uid || 'local');
+    writeLocalWorkerTrainingLinks(links);
+    if (viewingTrainingSession?.id === session.id) setViewingTrainingSession(null);
+    showNotice(`تم حذف التدريب ${session.trainingCode}.`);
+  };
+
+  const handleExportTrainingCsv = () => {
+    const header = [
+      'Code',
+      'DateTime',
+      'Title',
+      'Specialty',
+      'TraineesCount',
+      'Trainees',
+      'Company',
+      'Location',
+      'Trainer',
+      'DurationHours',
+      'TotalTrainingHours',
+      'TrainingImagesCount',
+      'AttendanceImagesCount',
+    ];
+    const rows = trainingSessions.map((s) => [
+      s.trainingCode,
+      s.trainingDateTime,
+      s.title,
+      s.specialty,
+      String(s.trainees.length),
+      s.trainees.map((t) => `${t.traineeName}${t.workerCode ? ` (${t.workerCode})` : ''}`).join(' | '),
+      s.companyName,
+      s.location,
+      s.trainerName,
+      String(s.durationHours),
+      String(s.totalTrainingHours),
+      String(s.trainingImages.length),
+      String(s.attendanceSheetImages.length),
+    ]);
+    const csv = `\uFEFF${[header, ...rows]
+      .map((row) => row.map((v) => `"${String(v || '').replace(/"/g, '""')}"`).join(','))
+      .join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `newkairo-training-log-${getTodayDateStr()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadTrainingQrPng = (code: string) => {
+    const svg = trainingQrWrapRef.current?.querySelector('svg');
+    if (!svg) return;
+    const svgData = new XMLSerializer().serializeToString(svg);
+    const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 480;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 24, 24, 432, 432);
+        const pngUrl = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = `training-qr-${code.replace(/[^a-zA-Z0-9_-]/g, '')}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
+
+  // Filtered local training sessions
+  const filteredTrainingSessions = useMemo(() => {
+    const q = (trainingSearchLocal || globalSearch).trim().toLowerCase();
+    const qNorm = normalizeArabicLookup(trainingSearchLocal || globalSearch);
+    return trainingSessions.filter((s) => {
+      const cat = classifyTrainingSpecialty(s.specialty, s.title);
+      if (trainingFilterSpecialty !== 'all' && cat !== trainingFilterSpecialty) return false;
+      if (!q) return true;
+      return (
+        s.trainingCode.toLowerCase().includes(q) ||
+        normalizeArabicLookup(s.title).includes(qNorm) ||
+        normalizeArabicLookup(s.specialty).includes(qNorm) ||
+        normalizeArabicLookup(s.companyName).includes(qNorm) ||
+        normalizeArabicLookup(s.location).includes(qNorm) ||
+        normalizeArabicLookup(s.trainerName).includes(qNorm) ||
+        s.trainees.some(
+          (t) =>
+            normalizeArabicLookup(t.traineeName).includes(qNorm) ||
+            t.workerCode.toLowerCase().includes(q) ||
+            normalizeArabicLookup(t.jobTitle).includes(qNorm),
+        )
+      );
+    });
+  }, [trainingSessions, trainingSearchLocal, globalSearch, trainingFilterSpecialty]);
+
+  // Legacy/cached training records (excluding synced local links already shown via trainingSessions)
+  const legacyTrainingRecords = useMemo(() => {
+    const q = (trainingSearchLocal || globalSearch).trim().toLowerCase();
+    const qNorm = normalizeArabicLookup(trainingSearchLocal || globalSearch);
+    return records.filter((r) => {
+      if (r.kind !== 'training') return false;
+      const cat = classifyTrainingSpecialty('', r.title);
+      if (trainingFilterSpecialty !== 'all' && cat !== trainingFilterSpecialty) return false;
+      if (!q) return true;
+      return (
+        r.workerCode.toLowerCase().includes(q) ||
+        normalizeArabicLookup(r.workerName).includes(qNorm) ||
+        normalizeArabicLookup(r.title).includes(qNorm) ||
+        normalizeArabicLookup(r.location).includes(qNorm) ||
+        normalizeArabicLookup(r.subtitle).includes(qNorm)
+      );
+    });
+  }, [records, trainingSearchLocal, globalSearch, trainingFilterSpecialty]);
+
+  // Qualified Personnel Lists automatically generated from sessions + cached training records
+  const qualifiedPersonnelGroups = useMemo(() => {
+    const byCat = new Map<string, Map<string, QualifiedPersonItem>>();
+    for (const core of CORE_SPECIALTIES) {
+      byCat.set(core, new Map());
+    }
+
+    const addItem = (item: QualifiedPersonItem) => {
+      if (!byCat.has(item.category)) byCat.set(item.category, new Map());
+      const bucket = byCat.get(item.category)!;
+      const existing = bucket.get(item.key);
+      if (!existing || (item.lastDate || '') >= (existing.lastDate || '')) {
+        bucket.set(item.key, item);
+      }
+    };
+
+    for (const s of trainingSessions) {
+      const cat = classifyTrainingSpecialty(s.specialty, s.title);
+      for (const t of s.trainees) {
+        if (t.passStatus === 'لم يجتز') continue;
+        const personKey =
+          (t.workerCode || '').trim().toLowerCase() || `n:${normalizeArabicLookup(t.traineeName)}`;
+        addItem({
+          key: personKey,
+          category: cat,
+          workerCode: t.workerCode || '—',
+          name: t.traineeName,
+          jobTitle: t.jobTitle || 'غير محدد',
+          companyName: t.companyName || s.companyName || '—',
+          courseTitle: s.title,
+          lastDate: s.trainingDateTime || s.trainingDate,
+          inductionAttended: t.inductionAttended,
+          passStatus: t.passStatus || 'اجتاز',
+        });
+      }
+    }
+
+    for (const r of records) {
+      if (r.kind !== 'training') continue;
+      if (r.id.startsWith('mig-induction-') || r.title.toLowerCase().includes('induction')) {
+        continue;
+      }
+      const cat = classifyTrainingSpecialty('', r.title);
+      const w = workerByCode.get((r.workerCode || '').trim().toLowerCase());
+      const personKey =
+        (r.workerCode || '').trim().toLowerCase() || `n:${normalizeArabicLookup(r.workerName)}`;
+      if (!personKey || personKey === 'n:') continue;
+      addItem({
+        key: personKey,
+        category: cat,
+        workerCode: r.workerCode || '—',
+        name: r.workerName || w?.name || r.workerCode,
+        jobTitle: w?.job || 'غير محدد',
+        companyName: w?.company || '—',
+        courseTitle: r.title,
+        lastDate: r.date || '',
+        inductionAttended: checkTraineeInduction(r.workerCode, r.workerName || w?.name).attended,
+        passStatus: 'اجتاز',
+      });
+    }
+
+    const categories: string[] = [
+      ...CORE_SPECIALTIES,
+      ...Array.from(byCat.keys()).filter(
+        (k) => !(CORE_SPECIALTIES as readonly string[]).includes(k),
+      ),
+    ];
+
+    const grouped: Record<string, QualifiedPersonItem[]> = {};
+    for (const cat of categories) {
+      grouped[cat] = Array.from(byCat.get(cat)?.values() || []).sort((a, b) =>
+        (b.lastDate || '').localeCompare(a.lastDate || ''),
+      );
+    }
+
+    return { categories, grouped };
+  }, [trainingSessions, records, workerByCode, checkTraineeInduction]);
+
+  const activeQualifiedList = useMemo(() => {
+    const base =
+      qualifiedCategoryFilter === 'all'
+        ? qualifiedPersonnelGroups.categories.flatMap((c) => qualifiedPersonnelGroups.grouped[c] || [])
+        : qualifiedPersonnelGroups.grouped[qualifiedCategoryFilter] || [];
+    const q = qualifiedSearch.trim().toLowerCase();
+    const qNorm = normalizeArabicLookup(qualifiedSearch);
+    if (!q) return base;
+    return base.filter(
+      (p) =>
+        p.workerCode.toLowerCase().includes(q) ||
+        normalizeArabicLookup(p.name).includes(qNorm) ||
+        normalizeArabicLookup(p.jobTitle).includes(qNorm) ||
+        normalizeArabicLookup(p.companyName).includes(qNorm) ||
+        normalizeArabicLookup(p.courseTitle).includes(qNorm),
+    );
+  }, [qualifiedPersonnelGroups, qualifiedCategoryFilter, qualifiedSearch]);
+
+  const trainingStats = useMemo(() => {
+    const totalSessions = trainingSessions.length;
+    const totalTrainees = trainingSessions.reduce((acc, s) => acc + s.trainees.length, 0);
+    const totalHours = trainingSessions.reduce(
+      (acc, s) => acc + (Number(s.totalTrainingHours) || s.trainees.length * Number(s.durationHours || 0)),
+      0,
+    );
+    const totalImages = trainingSessions.reduce(
+      (acc, s) => acc + s.trainingImages.length + s.attendanceSheetImages.length,
+      0,
+    );
+    const legacyCount = records.filter((r) => r.kind === 'training').length;
+    return { totalSessions, totalTrainees, totalHours, totalImages, legacyCount };
+  }, [trainingSessions, records]);
 
   const isPortalModuleView = activeView in PORTAL_MODULES;
 
@@ -435,7 +1931,7 @@ export function AdminDashboard({
         <UsersRolesView
           currentUser={user}
           permits={permits}
-          records={records}
+          records={mergedRecords}
           portalEntries={portalEntries}
           globalSearch={globalSearch}
           onNavigate={navigate}
@@ -449,7 +1945,7 @@ export function AdminDashboard({
           user={user}
           role="ADMIN"
           permits={permits}
-          records={records}
+          records={mergedRecords}
           portalEntries={portalEntries}
         />
       );
@@ -474,7 +1970,7 @@ export function AdminDashboard({
         <div className="space-y-5">
           <ExecutiveDashboardView
             workers={workers}
-            records={records}
+            records={mergedRecords}
             permits={permits}
             portalEntries={portalEntries}
             dailyCounts={dailyCounts}
@@ -498,7 +1994,7 @@ export function AdminDashboard({
               <PublicStatsPublisherCard
                 currentAdmin={user}
                 summaryCounts={summaryCounts}
-                fallbackTrainingCount={records.filter((r) => r.kind === 'training').length}
+                fallbackTrainingCount={mergedRecords.filter((r) => r.kind === 'training').length}
               />
             )}
           </div>
@@ -512,7 +2008,7 @@ export function AdminDashboard({
           mode={activeView}
           currentUser={user}
           workers={workers}
-          records={records}
+          records={mergedRecords}
           permits={permits}
           portalEntries={portalEntries}
           dailyCounts={dailyCounts}
@@ -527,7 +2023,7 @@ export function AdminDashboard({
       return (
         <EmployeeFileView
           workers={workers}
-          records={records}
+          records={mergedRecords}
           portalEntries={portalEntries}
           onOpenProfile={onOpenProfile}
           canViewMedical={true}
@@ -629,189 +2125,241 @@ export function AdminDashboard({
 
     if (activeView === 'workers') {
       return (
-        <div className="space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-extrabold text-[#0f223d]">
-                ملفات العمال <span className="text-[#f97316] text-lg">· Employees</span>
-              </h1>
-              <p className="text-xs text-slate-500 mt-1">
-                كل عامل مرتبط مباشرة بكارنيه QR مستقل مع عزل البيانات الشخصية للمشرفين فقط.
+        <div className="space-y-5 text-white" dir="rtl">
+          {/* Header Card */}
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-xl">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl sm:text-2xl font-extrabold text-white">
+                  ملفات المستخدمين <span className="text-amber-300 text-base sm:text-lg">• System Users Only</span>
+                </h1>
+                {READ_ONLY_MODE && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/35">
+                    <Clock className="w-3 h-3" />
+                    كاش محلي 30 دقيقة
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-200/90 leading-relaxed">
+                تظهر هذه الصفحة بيانات المستخدمين المسجلين في النظام فقط — مع استبعاد أي سجلات أخرى بالموقع
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingWorker(null);
-                setWorkerModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              إضافة عامل جديد
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={systemUsersRefreshing}
+                onClick={() => void loadSystemUsers(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl whitespace-nowrap cursor-pointer disabled:opacity-60 transition-colors"
+                title="تحديث قائمة المستخدمين"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${systemUsersRefreshing ? 'animate-spin' : ''}`} />
+                تحديث
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewSysUserError(null);
+                  setAddSystemUserOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl whitespace-nowrap cursor-pointer shadow-lg shadow-amber-500/20 transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                + إضافة مستخدم جديد
+              </button>
+            </div>
           </div>
 
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs font-bold text-slate-600">
-                النتائج: <span className="font-mono tabular-nums text-[#0f223d]">{filteredWorkers.length}</span>
+          {systemUsersError && (
+            <div className="bg-amber-500/15 backdrop-blur-md border border-amber-400/35 rounded-2xl px-4 py-3 text-xs font-semibold text-amber-100 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{systemUsersError}</span>
+            </div>
+          )}
+
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-300">إجمالي المستخدمين المسجلين</div>
+                <div className="text-2xl font-extrabold text-white font-mono tabular-nums mt-1">
+                  {systemUserStats.total}
+                </div>
               </div>
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                {(['all', 'Active', 'Resigned', 'Excluded'] as const).map((st) => (
+              <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-300">
+                <Users className="w-5 h-5" />
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-300">الحسابات النشطة</div>
+                <div className="text-2xl font-extrabold text-emerald-300 font-mono tabular-nums mt-1">
+                  {systemUserStats.activeCount}
+                </div>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
+                <UserCheck className="w-5 h-5" />
+              </div>
+            </div>
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-300">الحسابات الموقوفة</div>
+                <div className="text-2xl font-extrabold text-rose-300 font-mono tabular-nums mt-1">
+                  {systemUserStats.suspendedCount}
+                </div>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-300">
+                <Ban className="w-5 h-5" />
+              </div>
+            </div>
+          </div>
+
+          {/* Users Table Card */}
+          <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-4 border-b border-white/15 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="text-xs font-bold text-slate-200">
+                  النتائج:{' '}
+                  <span className="font-mono tabular-nums text-amber-300 text-sm">
+                    {filteredSystemUsers.length}
+                  </span>
+                </div>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-300 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={systemUserSearchLocal}
+                    onChange={(e) => setSystemUserSearchLocal(e.target.value)}
+                    placeholder="بحث بالاسم أو البريد أو الدور..."
+                    className="w-full pr-8 pl-3 py-1.5 text-xs bg-white/10 text-white placeholder:text-slate-300/80 border border-white/20 focus:border-amber-400/60 rounded-xl focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 p-1 bg-slate-950/50 border border-white/15 rounded-xl self-start md:self-auto">
+                {(
+                  [
+                    { id: 'all', label: 'الكل' },
+                    { id: 'active', label: 'نشط' },
+                    { id: 'suspended', label: 'موقوف' },
+                  ] as const
+                ).map((st) => (
                   <button
-                    key={st}
+                    key={st.id}
                     type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                      statusFilter === st ? 'bg-white text-[#0f223d]' : 'text-slate-600'
+                    onClick={() => setSystemUserStatusFilter(st.id)}
+                    className={`px-3.5 py-1.5 text-xs font-bold rounded-lg cursor-pointer transition-colors ${
+                      systemUserStatusFilter === st.id
+                        ? 'bg-amber-400 text-slate-950 shadow'
+                        : 'text-slate-200 hover:bg-white/10'
                     }`}
                   >
-                    {st === 'all' ? 'الكل' : STATUS_LABELS[st]}
+                    {st.label}
                   </button>
                 ))}
               </div>
             </div>
 
-            {workers.length === 0 ? (
+            {systemUsersLoading && registeredSystemUsers.length <= 1 ? (
+              <div className="p-12 text-center text-sm text-slate-200">
+                جاري تحميل حسابات المستخدمين المسجلين...
+              </div>
+            ) : filteredSystemUsers.length === 0 ? (
               <div className="p-12 text-center space-y-4">
-                <div className="text-base font-bold text-[#0f223d]">قاعدة العمال جاهزة وفارغة</div>
-                <p className="text-sm text-slate-600 max-w-md mx-auto">
-                  أضف أول عامل، أو استورد داتا Firebase/Excel القديمة، أو حمّل 3 عمال تجريبيين.
+                <div className="text-base font-bold text-white">لا توجد حسابات مستخدمين مطابقة</div>
+                <p className="text-xs text-slate-300 max-w-md mx-auto">
+                  تُعرض هنا حسابات المستخدمين المسجلين في النظام فقط مع استبعاد جميع السجلات الأخرى بالموقع.
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-3">
+                <div className="flex items-center justify-center">
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingWorker(null);
-                      setWorkerModalOpen(true);
+                      setNewSysUserError(null);
+                      setAddSystemUserOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl cursor-pointer transition-colors"
                   >
-                    <Plus className="w-4 h-4" />
-                    إضافة أول عامل
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate('import')}
-                    className="px-4 py-2 text-xs font-bold text-[#0f223d] border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    استيراد الداتا القديمة
-                  </button>
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={() => void handleSeedWorkers()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f223d] bg-[#f5ecd0] border border-[#d4af37] rounded-lg hover:bg-[#ecdca9] disabled:opacity-60 cursor-pointer"
-                  >
-                    <Database className="w-4 h-4" />
-                    {seeding ? 'جاري التحميل...' : 'تحميل بيانات تجريبية'}
+                    <UserPlus className="w-4 h-4" />
+                    + إضافة مستخدم جديد
                   </button>
                 </div>
               </div>
-            ) : filteredWorkers.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">لا توجد نتائج مطابقة للبحث.</div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-sm text-right">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                <table className="w-full text-sm text-right" dir="rtl">
+                  <thead className="bg-slate-950/45 border-b border-white/15 text-xs font-bold text-slate-200">
                     <tr>
-                      <th className="py-3 px-4">العامل</th>
-                      <th className="py-3 px-4">الكود</th>
-                      <th className="py-3 px-4">الوظيفة والشركة</th>
-                      <th className="py-3 px-4">الحالة</th>
-                      <th className="py-3 px-4 text-center">التدريب</th>
-                      <th className="py-3 px-4 text-center">الحوادث</th>
-                      <th className="py-3 px-4 text-center">PPE</th>
-                      <th className="py-3 px-4 text-left">إجراءات QR</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">الاسم / المستخدم</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">البريد الإلكتروني</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">الصلاحية / الدور</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap text-center">الحالة</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap text-center">الإجراءات</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredWorkers.map((worker) => (
-                      <tr key={worker.code} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-3">
-                            <WorkerPhoto src={worker.photoUrl} alt={worker.name} className="w-9 h-9 rounded-lg" compact />
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900 truncate">{worker.name}</div>
-                              <div className="text-xs text-slate-500 truncate">
-                                {worker.nationalId || worker.phone || '—'}
-                                {worker.age ? ` · ${worker.age} سنة` : ''}
-                                {worker.governorate ? ` · ${worker.governorate}` : ''}
+                  <tbody className="divide-y divide-white/10">
+                    {filteredSystemUsers.map((sysUser) => {
+                      const initial = (sysUser.displayName || sysUser.email || 'U').trim().charAt(0).toUpperCase();
+                      const roleLabel = getSystemUserRoleLabel(sysUser);
+                      return (
+                        <tr
+                          key={`${sysUser.uid}-${sysUser.email}`}
+                          className="hover:bg-white/10 transition-colors"
+                        >
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-300/35 text-amber-200 font-extrabold text-sm flex items-center justify-center shrink-0">
+                                {initial}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-bold text-white truncate">
+                                  {sysUser.displayName || 'مستخدم مسجل'}
+                                </div>
+                                <div className="text-[11px] text-slate-300 truncate">
+                                  {sysUser.company || (sysUser.source === 'local' ? 'مضاف محلياً' : sysUser.source === 'migrated_user' ? 'حساب مستخدم مُرحَّل' : 'حساب نظام')}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono font-semibold text-[#0f223d] tabular-nums whitespace-nowrap" dir="ltr">
-                          {worker.code}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-900">{worker.job}</div>
-                          <div className="text-xs text-slate-500">{worker.company || '—'}</div>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
-                          <span className={worker.status === 'Active' ? 'text-emerald-700' : 'text-red-700'}>
-                            {STATUS_LABELS[worker.status]}
-                          </span>
-                          {worker.isRehab && <span className="text-amber-800"> · إعادة تأهيل</span>}
-                        </td>
-                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">{worker.trainingCount}</td>
-                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">{worker.incidentCount}</td>
-                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">{worker.ppeCount}</td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-slate-200 whitespace-nowrap" dir="ltr">
+                            <div className="inline-flex items-center gap-1.5 justify-end">
+                              <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>{sysUser.email}</span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-bold ${getSystemUserRoleBadgeCls(sysUser)}`}
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              {roleLabel}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap text-center">
+                            {sysUser.active ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                نشط
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-500/20 text-rose-200 border border-rose-400/40">
+                                <Ban className="w-3.5 h-3.5" />
+                                موقوف
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap text-center">
                             <button
                               type="button"
-                              onClick={() => onOpenProfile(worker.code)}
-                              className="p-2 text-[#0f223d] hover:bg-slate-100 rounded-lg cursor-pointer"
-                              title="فتح ملف الـ QR"
+                              onClick={() => setViewingSystemUser(sysUser)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-white/10 hover:bg-amber-400 hover:text-slate-950 border border-white/20 rounded-xl cursor-pointer transition-colors"
                             >
-                              <ExternalLink className="w-4 h-4" />
+                              <Eye className="w-3.5 h-3.5" />
+                              عرض الملف
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFocusedBadgeCode(worker.code);
-                                setActiveView('badges');
-                              }}
-                              className="p-2 text-[#f97316] hover:bg-orange-50 rounded-lg cursor-pointer"
-                              title="طباعة كارنيه QR"
-                            >
-                              <QrCode className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRecordModalState({ open: true, kind: 'training', workerCode: worker.code })
-                              }
-                              className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
-                              title="إضافة سجل"
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingWorker(worker);
-                                setWorkerModalOpen(true);
-                              }}
-                              className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
-                              title="تعديل"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteWorker(worker)}
-                              className="p-2 text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
-                              title="حذف"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -821,7 +2369,1573 @@ export function AdminDashboard({
       );
     }
 
-    // Worker-linked records: training / incident / ppe
+    // Dedicated In-Place Training Management Module (NEWKAIRO Dark Glassmorphism)
+    if (activeView === 'training') {
+      return (
+        <div className="space-y-5 text-white" dir="rtl">
+          {/* Header Card */}
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#f97316]/20 border border-[#f97316]/40 flex items-center justify-center shrink-0">
+                <GraduationCap className="w-6 h-6 text-[#f97316]" />
+              </div>
+              <div>
+                <h1 className="text-xl sm:text-2xl font-extrabold text-white">
+                  التدريب{' '}
+                  <span className="text-[#f97316] text-sm sm:text-base font-bold">
+                    · Training Management
+                  </span>
+                </h1>
+                <p className="text-xs text-slate-300 mt-1">
+                  ربط تلقائي بمحاضرة التوعية الأولية، حساب تلقائي لساعات التدريب (العدد × 1/2/3 ساعة)، مزامنة فورية لملف العامل، وقوائم المهن والتخصصات المؤهلة.
+                </p>
+              </div>
+            </div>
+            <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportTrainingCsv}
+                disabled={trainingSessions.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-100 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                تصدير CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => (trainingFormOpen ? setTrainingFormOpen(false) : openNewTrainingForm())}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] hover:bg-[#ea580c] rounded-xl shadow-lg cursor-pointer transition-colors"
+              >
+                {trainingFormOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                {trainingFormOpen ? 'إغلاق النموذج' : 'إضافة تدريب جديد'}
+              </button>
+            </div>
+          </div>
+
+          {/* KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs text-slate-300 font-semibold">
+                <span>إجمالي الدورات المسجلة</span>
+                <GraduationCap className="w-4 h-4 text-[#f97316]" />
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-2 font-mono tabular-nums">
+                {trainingStats.totalSessions}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                + {trainingStats.legacyCount} سجل مسبق مرتبط
+              </div>
+            </div>
+
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs text-slate-300 font-semibold">
+                <span>إجمالي المتدربين</span>
+                <Users className="w-4 h-4 text-emerald-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-emerald-300 mt-2 font-mono tabular-nums">
+                {trainingStats.totalTrainees}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                تمت مزامنة ملفاتهم تلقائياً
+              </div>
+            </div>
+
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs text-slate-300 font-semibold">
+                <span>إجمالي ساعات التدريب</span>
+                <Clock className="w-4 h-4 text-amber-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-amber-300 mt-2 font-mono tabular-nums">
+                {trainingStats.totalHours}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                المعادلة: عدد المتدربين × (1 أو 2 أو 3 ساعة)
+              </div>
+            </div>
+
+            <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs text-slate-300 font-semibold">
+                <span>إجمالي الصور الموثقة</span>
+                <ImageIcon className="w-4 h-4 text-sky-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-sky-300 mt-2 font-mono tabular-nums">
+                {trainingStats.totalImages}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                صور التدريب وكشوف الحضور
+              </div>
+            </div>
+          </div>
+
+          {/* Expandable Form: إضافة تدريب جديد */}
+          {trainingFormOpen && (
+            <section className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
+                <div>
+                  <h2 className="text-lg font-extrabold text-white flex items-center gap-2">
+                    <GraduationCap className="w-5 h-5 text-[#f97316]" />
+                    {editingTrainingId ? 'تعديل سجل التدريب' : 'إضافة تدريب جديد'}
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    كل خانة داخل بوكس مستقل — تُربط الدورة تلقائياً بملف كل متدرب عند الحفظ.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrainingFormOpen(false);
+                    setEditingTrainingId(null);
+                  }}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                  aria-label="إغلاق النموذج"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {trainingFormError && (
+                <div className="px-4 py-3 rounded-2xl bg-red-500/20 border border-red-400/50 text-red-100 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{trainingFormError}</span>
+                </div>
+              )}
+
+              {/* Row 1: Code, Title, Date & Time */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="text-xs font-bold text-slate-200 flex items-center justify-between">
+                    <span>كود التدريب *</span>
+                    {duplicateTrainingCodeMatch ? (
+                      <span className="text-[10px] text-red-300">مكرر!</span>
+                    ) : (
+                      <span className="text-[10px] text-emerald-300">فريد</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    value={trainingDraft.trainingCode}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, trainingCode: e.target.value }))
+                    }
+                    placeholder="#TR-1001"
+                    dir="ltr"
+                    className={`w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/70 border text-white focus:outline-none ${
+                      duplicateTrainingCodeMatch
+                        ? 'border-red-400 focus:border-red-300'
+                        : 'border-white/20 focus:border-[#f97316]'
+                    }`}
+                  />
+                  {duplicateTrainingCodeMatch && (
+                    <div className="text-[11px] text-red-300 font-semibold">
+                      مسجل مسبقاً: {duplicateTrainingCodeMatch.title}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2 lg:col-span-1">
+                  <label className="block text-xs font-bold text-slate-200">
+                    عنوان / موضوع التدريب *
+                  </label>
+                  <input
+                    type="text"
+                    value={trainingDraft.title}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, title: e.target.value }))
+                    }
+                    placeholder="مثال: تشغيل المعدات الثقيلة / العمل على ارتفاع"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                    <Calendar className="w-3.5 h-3.5 text-[#f97316]" />
+                    تاريخ التدريب *
+                  </label>
+                  <input
+                    type="date"
+                    value={trainingDraft.trainingDate}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, trainingDate: e.target.value }))
+                    }
+                    dir="ltr"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/70 border border-white/20 text-white focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                    <Clock className="w-3.5 h-3.5 text-[#f97316]" />
+                    وقت التدريب *
+                  </label>
+                  <input
+                    type="time"
+                    value={trainingDraft.trainingTime}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, trainingTime: e.target.value }))
+                    }
+                    dir="ltr"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-900/70 border border-white/20 text-white focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+              </div>
+
+              {/* Row 2: Specialty / Qualified List Classification */}
+              <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                <label className="block text-xs font-bold text-slate-200">
+                  التخصص / قائمة المهنة المؤهلة (لتوليد قوائم المهن الخاصة تلقائياً)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {SPECIALTY_PRESETS.map((spec) => (
+                    <button
+                      key={spec}
+                      type="button"
+                      onClick={() =>
+                        setTrainingDraft((p) => ({ ...p, specialty: spec, customSpecialty: '' }))
+                      }
+                      className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer ${
+                        trainingDraft.specialty === spec
+                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          : 'bg-slate-900/60 border-white/15 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      {spec}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setTrainingDraft((p) => ({ ...p, specialty: 'أخرى' }))}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer ${
+                      trainingDraft.specialty === 'أخرى'
+                        ? 'bg-[#f97316] border-[#f97316] text-white'
+                        : 'bg-slate-900/60 border-white/15 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    تخصص آخر...
+                  </button>
+                </div>
+                {trainingDraft.specialty === 'أخرى' && (
+                  <input
+                    type="text"
+                    value={trainingDraft.customSpecialty}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, customSpecialty: e.target.value }))
+                    }
+                    placeholder="اكتب اسم التخصص (مثال: فنيو الكهرباء / مشغلي السقالات)"
+                    className="w-full max-w-md px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                  />
+                )}
+              </div>
+
+              {/* Row 3: Multi-Trainee Induction Check Box */}
+              <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <UserCheck className="w-4 h-4 text-emerald-400" />
+                      المتدربون والربط التلقائي بمحاضرة التوعية (Induction Check) *
+                    </label>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      ابحث بالاسم أو الكود لإضافة متدرب أو أكثر — يُتحقق تلقائياً من الكاش المحلي دون قراءات إضافية.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold text-white font-mono tabular-nums">
+                    عدد المتدربين: {trainingDraft.trainees.length}
+                  </span>
+                </div>
+
+                <div className="relative flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={traineeSearchInput}
+                      onFocus={() => setTraineeDropdownOpen(true)}
+                      onChange={(e) => {
+                        setTraineeSearchInput(e.target.value);
+                        setTraineeDropdownOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddManualTrainee();
+                        }
+                      }}
+                      placeholder="ابحث باسم المتدرب أو كود العامل لإضافته..."
+                      className="w-full pr-9 pl-3 py-2.5 text-xs rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                    />
+
+                    {traineeDropdownOpen && (traineeSearchCandidates.length > 0 || traineeSearchInput.trim()) && (
+                      <div className="absolute z-40 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-950/95 backdrop-blur-xl border border-white/20 rounded-2xl shadow-2xl divide-y divide-white/10">
+                        {traineeSearchCandidates.map((cand) => (
+                          <button
+                            key={`${cand.workerCode}-${cand.name}`}
+                            type="button"
+                            onClick={() => handleAddTraineeCandidate(cand)}
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-right hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {cand.name}{' '}
+                                {cand.workerCode && (
+                                  <span className="font-mono text-[#f97316] text-[11px]" dir="ltr">
+                                    ({cand.workerCode})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-300 truncate">
+                                {cand.jobTitle || 'مهنة غير مسجلة'}
+                                {cand.companyName ? ` · ${cand.companyName}` : ''}
+                              </div>
+                            </div>
+                            {cand.attended ? (
+                              <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                مسجل في التوعية
+                              </span>
+                            ) : (
+                              <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 border border-red-400/40 text-red-200 text-[10px] font-bold">
+                                <AlertTriangle className="w-3 h-3" />
+                                غير مسجل بالتوعية
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                        {traineeSearchInput.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleAddManualTrainee}
+                            className="w-full px-3.5 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/15 text-right cursor-pointer"
+                          >
+                            + إضافة «{traineeSearchInput.trim()}» يدوياً مع التحقق من التوعية
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddManualTrainee}
+                    disabled={!traineeSearchInput.trim()}
+                    className="px-4 py-2.5 text-xs font-bold rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    + إضافة متدرب
+                  </button>
+                  {traineeDropdownOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setTraineeDropdownOpen(false)}
+                      className="px-3 py-2.5 text-xs font-bold rounded-xl bg-slate-800/80 border border-white/15 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                    >
+                      إخفاء القائمة
+                    </button>
+                  )}
+                </div>
+
+                {traineeFeedback && (
+                  <div
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                      traineeFeedback.type === 'success'
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                        : 'bg-red-500/20 border-red-400/50 text-red-200'
+                    }`}
+                  >
+                    {traineeFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{traineeFeedback.text}</span>
+                  </div>
+                )}
+
+                {/* Selected trainees list */}
+                {trainingDraft.trainees.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-400 border border-dashed border-white/15 rounded-xl">
+                    لم يتم إضافة متدربين بعد. ابحث أعلاه لإضافة متدرب واحد أو أكثر.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                    {trainingDraft.trainees.map((t) => (
+                      <div
+                        key={t.id}
+                        className={`rounded-xl border p-3 flex flex-col gap-2 ${
+                          t.inductionAttended
+                            ? 'bg-emerald-950/25 border-emerald-400/35'
+                            : 'bg-red-950/30 border-red-400/45'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-white flex flex-wrap items-center gap-1.5">
+                              <span>{t.traineeName}</span>
+                              {t.workerCode && (
+                                <span
+                                  className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white/10 text-amber-300"
+                                  dir="ltr"
+                                >
+                                  {t.workerCode}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-300 mt-0.5">
+                              المهنة: {t.jobTitle}
+                              {t.companyName ? ` · الشركة: ${t.companyName}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTrainee(t.id)}
+                            className="p-1 rounded-lg text-slate-300 hover:text-red-300 hover:bg-red-500/20 cursor-pointer shrink-0"
+                            title="إزالة المتدرب"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {t.inductionAttended ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              مسجل في محاضرة التوعية
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 text-[10px] font-bold">
+                              <AlertTriangle className="w-3 h-3" />
+                              تنبيه: المتدرب غير مسجل في محاضرة التوعية
+                            </span>
+                          )}
+
+                          <select
+                            value={t.passStatus}
+                            onChange={(e) =>
+                              handleUpdateTraineePassStatus(
+                                t.id,
+                                e.target.value as TrainingPassStatus,
+                              )
+                            }
+                            className="px-2 py-1 text-[10px] font-bold rounded-lg bg-slate-900/90 border border-white/20 text-white focus:outline-none"
+                          >
+                            <option value="اجتاز">اجتاز</option>
+                            <option value="قيد التقييم">قيد التقييم</option>
+                            <option value="لم يجتز">لم يجتز</option>
+                          </select>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Row 4: Location, Company, Trainer */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="block text-xs font-bold text-slate-200">
+                    مكان التدريب
+                  </label>
+                  <input
+                    type="text"
+                    value={trainingDraft.location}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, location: e.target.value }))
+                    }
+                    placeholder="مثال: قاعة التدريب / Zone A"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="block text-xs font-bold text-slate-200">
+                    اسم الشركة
+                  </label>
+                  <input
+                    type="text"
+                    value={trainingDraft.companyName}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, companyName: e.target.value }))
+                    }
+                    placeholder="اسم الشركة / المقاول"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                  <label className="block text-xs font-bold text-slate-200">
+                    اسم المدرب *
+                  </label>
+                  <input
+                    type="text"
+                    value={trainingDraft.trainerName}
+                    onChange={(e) =>
+                      setTrainingDraft((p) => ({ ...p, trainerName: e.target.value }))
+                    }
+                    placeholder="اسم المدرب المسؤول"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                  />
+                </div>
+              </div>
+
+              {/* Row 5: Duration (1/2/3 ONLY) + Auto-Calculated Total Hours */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                  <label className="block text-xs font-bold text-slate-200">
+                    مدة التدريب — 3 خيارات فقط *
+                  </label>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {([1, 2, 3] as TrainingDurationHours[]).map((hrs) => (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() =>
+                          setTrainingDraft((p) => ({ ...p, durationHours: hrs }))
+                        }
+                        className={`py-3 px-2 rounded-xl border text-center font-extrabold text-sm transition-all cursor-pointer ${
+                          trainingDraft.durationHours === hrs
+                            ? 'bg-[#f97316] border-[#f97316] text-white shadow-lg'
+                            : 'bg-slate-900/70 border-white/20 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        {hrs} ساعة
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/45 border border-amber-400/40 rounded-2xl p-4 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-amber-200">
+                      مجموع ساعات التدريب
+                    </label>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                      حساب تلقائي
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="text-2xl font-extrabold text-amber-300 font-mono tabular-nums">
+                      {formatHoursArabic(draftTotalTrainingHours)}
+                    </div>
+                    <div className="text-xs text-slate-300 font-mono tabular-nums">
+                      {trainingDraft.trainees.length} متدرب × {trainingDraft.durationHours} ساعة ={' '}
+                      <span className="font-bold text-white">{draftTotalTrainingHours}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 6: Dual Image Uploaders (صور التدريب & صور ورقة التدريب) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Training Images */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingTrainImgs(true);
+                  }}
+                  onDragLeave={() => setIsDraggingTrainImgs(false)}
+                  onDrop={(e) => handleDropTrainingFiles(e, 'trainingImages')}
+                  className={`bg-slate-950/45 border rounded-2xl p-4 space-y-3 transition-colors ${
+                    isDraggingTrainImgs
+                      ? 'border-[#f97316] bg-[#f97316]/10'
+                      : 'border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <ImageIcon className="w-4 h-4 text-sky-400" />
+                      صور التدريب
+                    </label>
+                    <span className="text-[11px] font-mono text-slate-300 tabular-nums">
+                      {trainingDraft.trainingImages.length} / {MAX_TRAINING_IMAGES} صور
+                    </span>
+                  </div>
+
+                  <input
+                    ref={trainImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadTrainingFiles('trainingImages', e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => trainImgInputRef.current?.click()}
+                    disabled={trainingDraft.trainingImages.length >= MAX_TRAINING_IMAGES}
+                    className="w-full py-4 border border-dashed border-white/25 hover:border-[#f97316] rounded-xl bg-slate-900/50 hover:bg-white/5 text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-5 h-5 text-sky-400" />
+                    <span>اضغط أو اسحب صور التدريب هنا (متعدد)</span>
+                  </button>
+
+                  {trainingDraft.trainingImages.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2">
+                      {trainingDraft.trainingImages.map((src, idx) => (
+                        <div
+                          key={idx}
+                          className="relative group rounded-xl overflow-hidden border border-white/20 aspect-video bg-slate-900"
+                        >
+                          <img
+                            src={src}
+                            alt={`صورة تدريب ${idx + 1}`}
+                            onClick={() => {
+                              setTrainingLightboxZoom(1);
+                              setTrainingLightbox({
+                                images: trainingDraft.trainingImages,
+                                index: idx,
+                                title: 'صور التدريب',
+                              });
+                            }}
+                            className="w-full h-full object-cover cursor-zoom-in"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTrainingDraft((p) => ({
+                                ...p,
+                                trainingImages: p.trainingImages.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="absolute top-1 left-1 p-1 rounded-full bg-red-600/90 text-white hover:bg-red-700 cursor-pointer"
+                            title="حذف الصورة"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Attendance Sheet Images */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingSheetImgs(true);
+                  }}
+                  onDragLeave={() => setIsDraggingSheetImgs(false)}
+                  onDrop={(e) => handleDropTrainingFiles(e, 'attendanceSheetImages')}
+                  className={`bg-slate-950/45 border rounded-2xl p-4 space-y-3 transition-colors ${
+                    isDraggingSheetImgs
+                      ? 'border-[#f97316] bg-[#f97316]/10'
+                      : 'border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-emerald-400" />
+                      صور ورقة التدريب — كشوف الحضور
+                    </label>
+                    <span className="text-[11px] font-mono text-slate-300 tabular-nums">
+                      {trainingDraft.attendanceSheetImages.length} / {MAX_TRAINING_IMAGES} صور
+                    </span>
+                  </div>
+
+                  <input
+                    ref={sheetImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadTrainingFiles('attendanceSheetImages', e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => sheetImgInputRef.current?.click()}
+                    disabled={trainingDraft.attendanceSheetImages.length >= MAX_TRAINING_IMAGES}
+                    className="w-full py-4 border border-dashed border-white/25 hover:border-emerald-400 rounded-xl bg-slate-900/50 hover:bg-white/5 text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-5 h-5 text-emerald-400" />
+                    <span>اضغط أو اسحب صور كشوف الحضور والورقيات (متعدد)</span>
+                  </button>
+
+                  {trainingDraft.attendanceSheetImages.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2">
+                      {trainingDraft.attendanceSheetImages.map((src, idx) => (
+                        <div
+                          key={idx}
+                          className="relative group rounded-xl overflow-hidden border border-white/20 aspect-video bg-slate-900"
+                        >
+                          <img
+                            src={src}
+                            alt={`كشف حضور ${idx + 1}`}
+                            onClick={() => {
+                              setTrainingLightboxZoom(1);
+                              setTrainingLightbox({
+                                images: trainingDraft.attendanceSheetImages,
+                                index: idx,
+                                title: 'صور ورقة التدريب — كشوف الحضور',
+                              });
+                            }}
+                            className="w-full h-full object-cover cursor-zoom-in"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTrainingDraft((p) => ({
+                                ...p,
+                                attendanceSheetImages: p.attendanceSheetImages.filter(
+                                  (_, i) => i !== idx,
+                                ),
+                              }))
+                            }
+                            className="absolute top-1 left-1 p-1 rounded-full bg-red-600/90 text-white hover:bg-red-700 cursor-pointer"
+                            title="حذف الصورة"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 7: Notes */}
+              <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2">
+                <label className="block text-xs font-bold text-slate-200">
+                  ملاحظات / محتوى التدريب (اختياري)
+                </label>
+                <textarea
+                  rows={2}
+                  value={trainingDraft.notes}
+                  onChange={(e) => setTrainingDraft((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="أضف ملخص محاور التدريب أو أي توصيات..."
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900/70 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+                />
+              </div>
+
+              {/* Submit Actions */}
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-white/15">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrainingFormOpen(false);
+                    setEditingTrainingId(null);
+                  }}
+                  className="px-4 py-2.5 text-xs font-bold rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-slate-200 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(duplicateTrainingCodeMatch)}
+                  onClick={handleSaveTrainingSession}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white shadow-lg disabled:opacity-40 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {editingTrainingId
+                    ? 'حفظ التعديلات ومزامنة ملفات المتدربين'
+                    : 'حفظ التدريب وربطه بملفات المتدربين'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Qualified Personnel Lists Section (Inside Same Page — ZERO New Route/Tab) */}
+          <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 space-y-4 shadow-xl">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  قوائم المهن الخاصة والتخصصات{' '}
+                  <span className="text-emerald-300 text-xs font-bold">
+                    · Qualified Personnel Lists
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  تُبنى القوائم تلقائياً من الدورات المسجلة والسجلات المسبقة (اضغط على اسم العامل لفتح ملفه).
+                </p>
+              </div>
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={qualifiedSearch}
+                    onChange={(e) => setQualifiedSearch(e.target.value)}
+                    placeholder="تصفية الأسماء أو الكود أو الشركة..."
+                    className="pr-8 pl-3 py-1.5 text-xs rounded-xl bg-slate-950/50 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400 w-52"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  طباعة القائمة
+                </button>
+              </div>
+            </div>
+
+            {/* Category selector buttons */}
+            <div className="no-print flex flex-wrap gap-2">
+              {qualifiedPersonnelGroups.categories.map((cat) => {
+                const count = (qualifiedPersonnelGroups.grouped[cat] || []).length;
+                const active = qualifiedCategoryFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setQualifiedCategoryFilter(cat)}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                        : 'bg-slate-950/40 border-white/15 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <span>{cat}</span>
+                    <span className="font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-white/10 text-[10px]">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setQualifiedCategoryFilter('all')}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer ${
+                  qualifiedCategoryFilter === 'all'
+                    ? 'bg-[#f97316] border-[#f97316] text-white'
+                    : 'bg-slate-950/40 border-white/15 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                عرض الكل
+              </button>
+            </div>
+
+            {activeQualifiedList.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-300 bg-slate-950/35 border border-dashed border-white/15 rounded-xl">
+                لا يوجد أفراد مؤهلون مسجلون في قائمة «{qualifiedCategoryFilter === 'all' ? 'الكل' : qualifiedCategoryFilter}» حالياً.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-white/15">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-950/60 text-slate-300 font-bold border-b border-white/15">
+                    <tr>
+                      <th className="py-2.5 px-3">الاسم (افتح ملف العامل)</th>
+                      <th className="py-2.5 px-3">الكود</th>
+                      <th className="py-2.5 px-3">المهنة</th>
+                      <th className="py-2.5 px-3">الشركة</th>
+                      <th className="py-2.5 px-3">القائمة / التخصص</th>
+                      <th className="py-2.5 px-3">آخر دورة</th>
+                      <th className="py-2.5 px-3">التوعية</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {activeQualifiedList.slice(0, 60).map((p) => (
+                      <tr
+                        key={`${p.category}-${p.key}`}
+                        className="hover:bg-white/5 transition-colors"
+                      >
+                        <td className="py-2.5 px-3 font-bold">
+                          {p.workerCode && p.workerCode !== '—' ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProfile(p.workerCode)}
+                              className="text-sky-300 hover:text-sky-200 hover:underline cursor-pointer text-right"
+                            >
+                              {p.name}
+                            </button>
+                          ) : (
+                            <span className="text-white">{p.name}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-amber-300" dir="ltr">
+                          {p.workerCode}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-200">{p.jobTitle}</td>
+                        <td className="py-2.5 px-3 text-slate-300">{p.companyName}</td>
+                        <td className="py-2.5 px-3">
+                          <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-bold text-white">
+                            {p.category}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-300">
+                          <div className="font-semibold text-white/90">{p.courseTitle}</div>
+                          <div className="font-mono text-[10px] text-slate-400" dir="ltr">
+                            {p.lastDate || '—'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {p.inductionAttended ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                              مسجل بالتوعية
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-red-500/20 border border-red-400/40 text-red-200 text-[10px] font-bold">
+                              غير مسجل
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Search & Filter Toolbar for Training Log Table */}
+          <div className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={trainingSearchLocal}
+                onChange={(e) => setTrainingSearchLocal(e.target.value)}
+                placeholder="بحث بالكود أو موضوع التدريب أو اسم المتدرب أو المدرب..."
+                className="w-full pr-9 pl-3 py-2 text-xs rounded-xl bg-slate-950/50 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={trainingFilterSpecialty}
+                onChange={(e) => setTrainingFilterSpecialty(e.target.value)}
+                className="px-3 py-2 text-xs font-bold rounded-xl bg-slate-950/60 border border-white/20 text-white focus:outline-none focus:border-[#f97316]"
+              >
+                <option value="all">كل التخصصات</option>
+                {qualifiedPersonnelGroups.categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 11-Column RTL Training Log Table */}
+          <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl overflow-hidden shadow-xl">
+            <div className="px-5 py-3.5 border-b border-white/15 flex items-center justify-between">
+              <h2 className="text-sm font-extrabold text-white">
+                سجل التدريبات ({filteredTrainingSessions.length + legacyTrainingRecords.length})
+              </h2>
+              <span className="text-[11px] text-slate-300">
+                اضغط على أي صورة لفتحها بملء الشاشة (Lightbox)
+              </span>
+            </div>
+
+            {filteredTrainingSessions.length === 0 && legacyTrainingRecords.length === 0 ? (
+              <div className="p-12 text-center space-y-3">
+                <div className="text-sm font-bold text-slate-200">
+                  لا توجد سجلات تدريبية مطابقة للبحث.
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewTrainingForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  إضافة أول تدريب
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-950/65 border-b border-white/15 font-bold text-slate-200">
+                    <tr>
+                      <th className="py-3 px-3 whitespace-nowrap">الكود</th>
+                      <th className="py-3 px-3 whitespace-nowrap">التاريخ والوقت</th>
+                      <th className="py-3 px-3 min-w-[200px]">المتدربون / المهنة</th>
+                      <th className="py-3 px-3 whitespace-nowrap">الشركة</th>
+                      <th className="py-3 px-3 whitespace-nowrap">مكان التدريب</th>
+                      <th className="py-3 px-3 whitespace-nowrap">المدرب</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">المدة</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">إجمالي الساعات</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">صور التدريب</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">صور ورقة التدريب</th>
+                      <th className="no-print py-3 px-3 text-left whitespace-nowrap">الإجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {filteredTrainingSessions.map((session) => {
+                      const firstWithCode = session.trainees.find(
+                        (t) => t.workerCode && t.workerCode.trim(),
+                      );
+                      const uninductedCount = session.trainees.filter(
+                        (t) => !t.inductionAttended,
+                      ).length;
+                      return (
+                        <tr
+                          key={session.id}
+                          className="hover:bg-white/5 transition-colors align-top"
+                        >
+                          <td className="py-3 px-3 font-mono font-bold text-amber-300 whitespace-nowrap" dir="ltr">
+                            {session.trainingCode}
+                            <div className="text-[10px] font-sans text-slate-400 mt-0.5">
+                              {session.specialty}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 font-mono tabular-nums text-slate-200 whitespace-nowrap" dir="ltr">
+                            {session.trainingDateTime || session.trainingDate}
+                          </td>
+                          <td className="py-3 px-3 space-y-1">
+                            <div className="font-bold text-white">{session.title}</div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {session.trainees.slice(0, 3).map((t) => (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => t.workerCode && onOpenProfile(t.workerCode)}
+                                  className={`px-1.5 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                    t.workerCode ? 'cursor-pointer hover:underline' : 'cursor-default'
+                                  } ${
+                                    t.inductionAttended
+                                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                                      : 'bg-red-500/20 border-red-400/45 text-red-200'
+                                  }`}
+                                  title={`${t.traineeName} · ${t.jobTitle}`}
+                                >
+                                  {t.traineeName} ({t.jobTitle})
+                                </button>
+                              ))}
+                              {session.trainees.length > 3 && (
+                                <span className="px-1.5 py-0.5 rounded-lg bg-white/10 text-[10px] font-bold text-slate-200">
+                                  +{session.trainees.length - 3} آخرين
+                                </span>
+                              )}
+                            </div>
+                            {uninductedCount > 0 && (
+                              <div className="text-[10px] font-bold text-red-300">
+                                تنبيه: {uninductedCount} غير مسجل بالتوعية
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-slate-200 whitespace-nowrap">
+                            {session.companyName || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-slate-200 whitespace-nowrap">
+                            {session.location || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-white font-semibold whitespace-nowrap">
+                            {session.trainerName || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold">
+                              {session.durationHours} ساعة
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 font-extrabold font-mono tabular-nums">
+                              {session.totalTrainingHours} ساعة
+                            </span>
+                            <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                              {session.trainees.length} × {session.durationHours}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            {session.trainingImages.length === 0 ? (
+                              <span className="text-slate-500">—</span>
+                            ) : (
+                              <div className="flex items-center justify-center gap-1">
+                                {session.trainingImages.slice(0, 2).map((src, idx) => (
+                                  <img
+                                    key={idx}
+                                    src={src}
+                                    alt={`تدريب ${idx + 1}`}
+                                    onClick={() => {
+                                      setTrainingLightboxZoom(1);
+                                      setTrainingLightbox({
+                                        images: session.trainingImages,
+                                        index: idx,
+                                        title: `${session.trainingCode} — صور التدريب`,
+                                      });
+                                    }}
+                                    className="w-9 h-9 rounded-lg object-cover border border-white/20 cursor-zoom-in hover:scale-105 transition-transform"
+                                  />
+                                ))}
+                                {session.trainingImages.length > 2 && (
+                                  <span className="text-[10px] font-bold text-slate-300">
+                                    +{session.trainingImages.length - 2}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            {session.attendanceSheetImages.length === 0 ? (
+                              <span className="text-slate-500">—</span>
+                            ) : (
+                              <div className="flex items-center justify-center gap-1">
+                                {session.attendanceSheetImages.slice(0, 2).map((src, idx) => (
+                                  <img
+                                    key={idx}
+                                    src={src}
+                                    alt={`كشف حضور ${idx + 1}`}
+                                    onClick={() => {
+                                      setTrainingLightboxZoom(1);
+                                      setTrainingLightbox({
+                                        images: session.attendanceSheetImages,
+                                        index: idx,
+                                        title: `${session.trainingCode} — صور ورقة التدريب`,
+                                      });
+                                    }}
+                                    className="w-9 h-9 rounded-lg object-cover border border-white/20 cursor-zoom-in hover:scale-105 transition-transform"
+                                  />
+                                ))}
+                                {session.attendanceSheetImages.length > 2 && (
+                                  <span className="text-[10px] font-bold text-slate-300">
+                                    +{session.attendanceSheetImages.length - 2}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="no-print py-3 px-3 text-left whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setViewingTrainingSession(session)}
+                                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sky-300 cursor-pointer"
+                                title="عرض التفاصيل"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              {firstWithCode && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProfile(firstWithCode.workerCode)}
+                                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-emerald-300 cursor-pointer"
+                                  title="ملف العامل"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditTrainingForm(session)}
+                                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-amber-300 cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTrainingSession(session)}
+                                className="p-1.5 rounded-lg bg-white/10 hover:bg-red-500/25 text-red-300 cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                    {/* Cached legacy records displayed cleanly inside the same table */}
+                    {legacyTrainingRecords.map((rec) => {
+                      const w = workerByCode.get((rec.workerCode || '').trim().toLowerCase());
+                      const spec = classifyTrainingSpecialty('', rec.title);
+                      return (
+                        <tr
+                          key={rec.id}
+                          className="hover:bg-white/5 transition-colors bg-slate-950/20"
+                        >
+                          <td className="py-3 px-3 font-mono text-slate-400 whitespace-nowrap" dir="ltr">
+                            {rec.workerCode || '—'}
+                            <div className="text-[10px] font-sans text-slate-500 mt-0.5">
+                              سجل مسبق · {spec}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 font-mono tabular-nums text-slate-300 whitespace-nowrap" dir="ltr">
+                            {rec.date || '—'}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-bold text-white/90">{rec.title}</div>
+                            <div className="text-[11px] text-slate-300">
+                              {rec.workerName || w?.name || rec.workerCode} · {w?.job || 'غير محدد'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                            {w?.company || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                            {rec.location || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                            {rec.subtitle || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-center text-slate-300 whitespace-nowrap">
+                            {rec.quantity ? `${rec.quantity}` : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-center text-slate-400 whitespace-nowrap">
+                            —
+                          </td>
+                          <td className="py-3 px-3 text-center text-slate-500">—</td>
+                          <td className="py-3 px-3 text-center text-slate-500">—</td>
+                          <td className="no-print py-3 px-3 text-left whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {rec.workerCode && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProfile(rec.workerCode)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-sky-300 text-[10px] font-bold cursor-pointer"
+                                  title="ملف العامل"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  ملف العامل
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Training Details Modal */}
+          {viewingTrainingSession && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setViewingTrainingSession(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-4xl max-h-[90vh] overflow-y-auto bg-slate-900/95 backdrop-blur-xl border border-white/20 rounded-2xl p-6 space-y-5 text-white shadow-2xl"
+                dir="rtl"
+              >
+                <div className="flex items-start justify-between gap-4 border-b border-white/15 pb-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#f97316]/25 border border-[#f97316]/50 text-[#f97316]" dir="ltr">
+                        {viewingTrainingSession.trainingCode}
+                      </span>
+                      <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-white/10 border border-white/15 text-slate-200">
+                        {viewingTrainingSession.specialty}
+                      </span>
+                    </div>
+                    <h3 className="text-xl font-extrabold text-white mt-2">
+                      {viewingTrainingSession.title}
+                    </h3>
+                    <div className="text-xs text-slate-300 mt-1 flex flex-wrap gap-3">
+                      <span dir="ltr">{viewingTrainingSession.trainingDateTime}</span>
+                      <span>المدرب: {viewingTrainingSession.trainerName}</span>
+                      {viewingTrainingSession.companyName && (
+                        <span>الشركة: {viewingTrainingSession.companyName}</span>
+                      )}
+                      {viewingTrainingSession.location && (
+                        <span>المكان: {viewingTrainingSession.location}</span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewingTrainingSession(null)}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Hours summary & QR */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2 bg-slate-950/45 border border-white/20 rounded-2xl p-4 grid grid-cols-3 gap-3 text-center">
+                    <div>
+                      <div className="text-[11px] text-slate-400 font-semibold">عدد المتدربين</div>
+                      <div className="text-2xl font-extrabold text-emerald-300 font-mono mt-1">
+                        {viewingTrainingSession.trainees.length}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-400 font-semibold">مدة الدورة</div>
+                      <div className="text-2xl font-extrabold text-sky-300 font-mono mt-1">
+                        {viewingTrainingSession.durationHours} س
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-400 font-semibold">إجمالي الساعات</div>
+                      <div className="text-2xl font-extrabold text-amber-300 font-mono mt-1">
+                        {viewingTrainingSession.totalTrainingHours} س
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 flex items-center gap-3">
+                    <div ref={trainingQrWrapRef} className="bg-white p-2 rounded-xl shrink-0">
+                      <QRCodeSVG
+                        value={`${qrSettings.baseUrl || window.location.origin}/?training=${encodeURIComponent(viewingTrainingSession.trainingCode)}`}
+                        size={74}
+                      />
+                    </div>
+                    <div className="space-y-2 min-w-0">
+                      <div className="text-xs font-bold text-white">رمز QR للتدريب</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDownloadTrainingQrPng(viewingTrainingSession.trainingCode)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          تحميل QR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Printer className="w-3 h-3" />
+                          طباعة
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Trainees table inside modal */}
+                <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                  <div className="text-xs font-extrabold text-white">
+                    قائمة المتدربين (مرتبطة تلقائياً بملفات العمال)
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-right">
+                      <thead className="text-slate-300 border-b border-white/15">
+                        <tr>
+                          <th className="py-2 px-2">الاسم</th>
+                          <th className="py-2 px-2">الكود</th>
+                          <th className="py-2 px-2">المهنة</th>
+                          <th className="py-2 px-2">الشركة</th>
+                          <th className="py-2 px-2">محاضرة التوعية</th>
+                          <th className="py-2 px-2">الاجتياز</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/10">
+                        {viewingTrainingSession.trainees.map((t) => (
+                          <tr key={t.id}>
+                            <td className="py-2 px-2 font-bold">
+                              {t.workerCode ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProfile(t.workerCode)}
+                                  className="text-sky-300 hover:underline cursor-pointer"
+                                >
+                                  {t.traineeName}
+                                </button>
+                              ) : (
+                                t.traineeName
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-mono text-amber-300" dir="ltr">
+                              {t.workerCode || '—'}
+                            </td>
+                            <td className="py-2 px-2 text-slate-200">{t.jobTitle}</td>
+                            <td className="py-2 px-2 text-slate-300">
+                              {t.companyName || viewingTrainingSession.companyName || '—'}
+                            </td>
+                            <td className="py-2 px-2">
+                              {t.inductionAttended ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold">
+                                  مسجل
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-red-500/20 text-red-200 text-[10px] font-bold">
+                                  غير مسجل
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-bold text-emerald-200">
+                              {t.passStatus}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Galleries inside modal */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <div className="text-xs font-bold text-sky-200">
+                      صور التدريب ({viewingTrainingSession.trainingImages.length})
+                    </div>
+                    {viewingTrainingSession.trainingImages.length === 0 ? (
+                      <div className="text-xs text-slate-400">لا توجد صور مرفوعة.</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {viewingTrainingSession.trainingImages.map((src, idx) => (
+                          <img
+                            key={idx}
+                            src={src}
+                            alt={`صورة تدريب ${idx + 1}`}
+                            onClick={() => {
+                              setTrainingLightboxZoom(1);
+                              setTrainingLightbox({
+                                images: viewingTrainingSession.trainingImages,
+                                index: idx,
+                                title: `${viewingTrainingSession.trainingCode} — صور التدريب`,
+                              });
+                            }}
+                            className="w-full aspect-video rounded-xl object-cover border border-white/20 cursor-zoom-in"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 space-y-2.5">
+                    <div className="text-xs font-bold text-emerald-200">
+                      صور ورقة التدريب — كشوف الحضور ({viewingTrainingSession.attendanceSheetImages.length})
+                    </div>
+                    {viewingTrainingSession.attendanceSheetImages.length === 0 ? (
+                      <div className="text-xs text-slate-400">لا توجد كشوف حضور مرفوعة.</div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {viewingTrainingSession.attendanceSheetImages.map((src, idx) => (
+                          <img
+                            key={idx}
+                            src={src}
+                            alt={`كشف حضور ${idx + 1}`}
+                            onClick={() => {
+                              setTrainingLightboxZoom(1);
+                              setTrainingLightbox({
+                                images: viewingTrainingSession.attendanceSheetImages,
+                                index: idx,
+                                title: `${viewingTrainingSession.trainingCode} — كشوف الحضور`,
+                              });
+                            }}
+                            className="w-full aspect-video rounded-xl object-cover border border-white/20 cursor-zoom-in"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {viewingTrainingSession.notes && (
+                  <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 text-xs text-slate-200">
+                    <div className="font-bold text-white mb-1">ملاحظات</div>
+                    {viewingTrainingSession.notes}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/15">
+                  <button
+                    type="button"
+                    onClick={() => openEditTrainingForm(viewingTrainingSession)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-bold cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    تعديل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTrainingSession(viewingTrainingSession)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 text-xs font-bold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    حذف
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Fullscreen Lightbox */}
+          {trainingLightbox && (
+            <div
+              className="fixed inset-0 z-[70] bg-black/95 backdrop-blur-md flex flex-col p-4"
+              onClick={() => setTrainingLightbox(null)}
+            >
+              <div
+                className="flex items-center justify-between text-white pb-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="text-sm font-bold">
+                  {trainingLightbox.title}{' '}
+                  <span className="text-xs font-mono text-slate-300">
+                    ({trainingLightbox.index + 1} / {trainingLightbox.images.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTrainingLightboxZoom((z) => Math.max(1, z - 0.25))}
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                    title="تصغير"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTrainingLightboxZoom((z) => Math.min(3, z + 0.25))}
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                    title="تكبير"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTrainingLightbox(null)}
+                    className="p-2 rounded-lg bg-red-600/80 hover:bg-red-700 cursor-pointer"
+                    title="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="flex-1 flex items-center justify-center relative overflow-auto"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {trainingLightbox.images.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrainingLightboxZoom(1);
+                      setTrainingLightbox((p) =>
+                        p
+                          ? { ...p, index: (p.index - 1 + p.images.length) % p.images.length }
+                          : null,
+                      );
+                    }}
+                    className="absolute right-2 p-2.5 rounded-full bg-white/15 hover:bg-white/30 text-white cursor-pointer z-10"
+                  >
+                    <ChevronRight className="w-6 h-6" />
+                  </button>
+                )}
+
+                <img
+                  src={trainingLightbox.images[trainingLightbox.index]}
+                  alt={trainingLightbox.title}
+                  style={{ transform: `scale(${trainingLightboxZoom})` }}
+                  className="max-h-[82vh] max-w-[92vw] object-contain rounded-xl transition-transform duration-150"
+                />
+
+                {trainingLightbox.images.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrainingLightboxZoom(1);
+                      setTrainingLightbox((p) =>
+                        p ? { ...p, index: (p.index + 1) % p.images.length } : null,
+                      );
+                    }}
+                    className="absolute left-2 p-2.5 rounded-full bg-white/15 hover:bg-white/30 text-white cursor-pointer z-10"
+                  >
+                    <ChevronLeft className="w-6 h-6" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // Worker-linked records: incident / ppe
     const kind = activeView as RecordKind;
     return (
       <div className="space-y-5">
@@ -1231,6 +4345,287 @@ export function AdminDashboard({
         onClose={() => setRecordModalState((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveRecord}
       />
+
+      {/* In-Place System User Profile Modal (Zero New Route / Page) */}
+      {viewingSystemUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => setViewingSystemUser(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl text-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-white/15 flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-amber-400/20 border border-amber-300/35 text-amber-200 font-extrabold text-lg flex items-center justify-center shrink-0">
+                  {(viewingSystemUser.displayName || viewingSystemUser.email || 'U').trim().charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-lg font-extrabold text-white truncate">
+                    {viewingSystemUser.displayName || 'مستخدم مسجل'}
+                  </h2>
+                  <p className="text-xs text-slate-300 truncate font-mono" dir="ltr">
+                    {viewingSystemUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingSystemUser(null)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                  <div className="text-[11px] text-slate-400 mb-1">الصلاحية / الدور</div>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-xs font-bold ${getSystemUserRoleBadgeCls(viewingSystemUser)}`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {getSystemUserRoleLabel(viewingSystemUser)}
+                  </span>
+                </div>
+                <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                  <div className="text-[11px] text-slate-400 mb-1">حالة الحساب</div>
+                  {viewingSystemUser.active ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      نشط
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-200 border border-rose-400/40">
+                      <Ban className="w-3.5 h-3.5" />
+                      موقوف
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                <div className="text-[11px] text-slate-400 mb-1">الشركة / الجهة</div>
+                <div className="text-xs font-semibold text-white">
+                  {viewingSystemUser.company || 'غير محدد'}
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                <div className="text-[11px] text-slate-400 mb-1">معرّف المستخدم (UID)</div>
+                <div className="text-xs font-mono text-slate-200 break-all" dir="ltr">
+                  {viewingSystemUser.uid}
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                <div className="text-[11px] text-slate-400 mb-1">مصدر الحساب</div>
+                <div className="text-xs font-semibold text-slate-200">
+                  {viewingSystemUser.source === 'local'
+                    ? 'حساب مستخدم مضاف محلياً'
+                    : viewingSystemUser.source === 'migrated_user'
+                      ? 'حساب مستخدم مُرحَّل من قاعدة المستخدمين'
+                      : 'حساب دخول مسجل في النظام'}
+                </div>
+              </div>
+
+              {viewingSystemUser.notes && (
+                <div className="bg-white/5 border border-white/10 rounded-xl p-3">
+                  <div className="text-[11px] text-slate-400 mb-1">ملاحظات</div>
+                  <div className="text-xs text-slate-200 leading-relaxed">
+                    {viewingSystemUser.notes}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5 bg-slate-950/35">
+              <button
+                type="button"
+                onClick={() => void handleToggleSystemUserActive(viewingSystemUser)}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl cursor-pointer transition-colors ${
+                  viewingSystemUser.active
+                    ? 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/35 border border-rose-400/35'
+                    : 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/35 border border-emerald-400/35'
+                }`}
+              >
+                {viewingSystemUser.active ? (
+                  <>
+                    <Ban className="w-3.5 h-3.5" />
+                    إيقاف الحساب
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    تفعيل الحساب
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewingSystemUser(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-200 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-Place Add System User Modal (Zero New Route / Page) */}
+      {addSystemUserOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => setAddSystemUserOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl text-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-white/15 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-white">إضافة مستخدم جديد للنظام</h2>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  {READ_ONLY_MODE
+                    ? 'وضع القراءة فقط مفعّل: يُحفظ المستخدم محلياً بدون تعديل قاعدة البيانات.'
+                    : 'يُسجل الحساب في قائمة المستخدمين بالنظام.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddSystemUserOpen(false)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              {newSysUserError && (
+                <div className="bg-rose-500/20 border border-rose-400/40 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-100">
+                  {newSysUserError}
+                </div>
+              )}
+
+              <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                <label className="block text-xs font-bold text-slate-200 mb-1.5">الاسم الكامل *</label>
+                <input
+                  type="text"
+                  value={newSysUserName}
+                  onChange={(e) => setNewSysUserName(e.target.value)}
+                  placeholder="مثال: م. أحمد محمود"
+                  className="w-full px-3 py-2 text-xs bg-slate-950/60 text-white placeholder:text-slate-400 border border-white/20 focus:border-amber-400/60 rounded-lg focus:outline-none"
+                />
+              </div>
+
+              <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                <label className="block text-xs font-bold text-slate-200 mb-1.5">البريد الإلكتروني *</label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={newSysUserEmail}
+                  onChange={(e) => setNewSysUserEmail(e.target.value)}
+                  placeholder="user@company.com"
+                  className="w-full px-3 py-2 text-xs bg-slate-950/60 text-white placeholder:text-slate-400 border border-white/20 focus:border-amber-400/60 rounded-lg focus:outline-none text-left"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                  <label className="block text-xs font-bold text-slate-200 mb-1.5">الصلاحية / الدور *</label>
+                  <select
+                    value={newSysUserRoleLabel}
+                    onChange={(e) => setNewSysUserRoleLabel(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-950/80 text-white border border-white/20 focus:border-amber-400/60 rounded-lg focus:outline-none"
+                  >
+                    {SYSTEM_ROLE_OPTIONS.map((opt) => (
+                      <option key={opt.label} value={opt.label} className="bg-slate-900 text-white">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                  <label className="block text-xs font-bold text-slate-200 mb-1.5">الحالة *</label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setNewSysUserActive(true)}
+                      className={`flex-1 py-2 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                        newSysUserActive
+                          ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+                          : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
+                      }`}
+                    >
+                      نشط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewSysUserActive(false)}
+                      className={`flex-1 py-2 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                        !newSysUserActive
+                          ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                          : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
+                      }`}
+                    >
+                      موقوف
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                <label className="block text-xs font-bold text-slate-200 mb-1.5">الشركة / القسم (اختياري)</label>
+                <input
+                  type="text"
+                  value={newSysUserCompany}
+                  onChange={(e) => setNewSysUserCompany(e.target.value)}
+                  placeholder="مثال: RMED HSE"
+                  className="w-full px-3 py-2 text-xs bg-slate-950/60 text-white placeholder:text-slate-400 border border-white/20 focus:border-amber-400/60 rounded-lg focus:outline-none"
+                />
+              </div>
+
+              <div className="bg-white/5 border border-white/15 rounded-xl p-3">
+                <label className="block text-xs font-bold text-slate-200 mb-1.5">ملاحظات (اختياري)</label>
+                <textarea
+                  rows={2}
+                  value={newSysUserNotes}
+                  onChange={(e) => setNewSysUserNotes(e.target.value)}
+                  placeholder="تفاصيل إضافية عن الحساب..."
+                  className="w-full px-3 py-2 text-xs bg-slate-950/60 text-white placeholder:text-slate-400 border border-white/20 focus:border-amber-400/60 rounded-lg focus:outline-none resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-white/15 flex items-center justify-end gap-2.5 bg-slate-950/35">
+              <button
+                type="button"
+                onClick={() => setAddSystemUserOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-200 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={savingSystemUser}
+                onClick={() => void handleAddSystemUserSubmit()}
+                className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {savingSystemUser ? 'جاري الحفظ...' : 'حفظ المستخدم'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

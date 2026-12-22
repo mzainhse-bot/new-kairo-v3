@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  CreditCard,
   GraduationCap,
   HardHat,
+  Maximize2,
   Plus,
   Printer,
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -24,7 +30,12 @@ import {
   loadWorkerPrivateDetails,
   subscribePublicCard,
 } from '../lib/hseService';
-import { buildQrUrl, formatTimestamp, type RecordFormInput } from '../lib/validation';
+import {
+  buildQrUrl,
+  formatTimestamp,
+  readLocalWorkerIdCardFront,
+  type RecordFormInput,
+} from '../lib/validation';
 import { WorkerPhoto } from './WorkerPhoto';
 import { RecordFormModal } from './RecordFormModal';
 import { BadgeCard } from './BadgeCard';
@@ -56,6 +67,17 @@ export function QrProfileView({
   const [searchInput, setSearchInput] = useState(code);
   const [recordModalKind, setRecordModalKind] = useState<RecordKind | null>(null);
   const [showBadgePreview, setShowBadgePreview] = useState(false);
+  const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
+  const [idCardZoom, setIdCardZoom] = useState(1);
+
+  useEffect(() => {
+    if (!idCardLightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIdCardLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [idCardLightboxOpen]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -104,7 +126,37 @@ export function QrProfileView({
     await loadData();
   };
 
-  const trainings = records.filter((r) => r.kind === 'training');
+  const localSyncedTrainings: HseRecord[] = (() => {
+    if (!card?.code || typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('rmed_worker_training_links_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const codeKey = card.code.trim().toLowerCase();
+      return parsed.filter(
+        (r): r is HseRecord =>
+          Boolean(r) &&
+          typeof r === 'object' &&
+          r.kind === 'training' &&
+          typeof r.workerCode === 'string' &&
+          r.workerCode.trim().toLowerCase() === codeKey,
+      );
+    } catch {
+      return [];
+    }
+  })();
+
+  const trainings = (() => {
+    const map = new Map<string, HseRecord>();
+    for (const r of records) {
+      if (r.kind === 'training') map.set(r.id, r);
+    }
+    for (const r of localSyncedTrainings) {
+      map.set(r.id, r);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  })();
   const incidents = records.filter((r) => r.kind === 'incident');
   const ppes = records.filter((r) => r.kind === 'ppe');
 
@@ -369,6 +421,49 @@ export function QrProfileView({
                 </div>
               )}
 
+              {/* Admin-only National ID Card (Front Image) — NEVER exposed on public QR */}
+              {isAdmin && card && (() => {
+                const idCardImg =
+                  privateWorker?.idCardFrontImage || readLocalWorkerIdCardFront(card.code);
+                if (!idCardImg) return null;
+                return (
+                  <div className="mt-4 bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-white space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-extrabold text-white">
+                        <CreditCard className="w-4 h-4 text-[#f97316]" />
+                        <span>صورة البطاقة الشخصية (الوجه الأمامي)</span>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                        <ShieldCheck className="w-3 h-3" />
+                        محمية في QR العام — للمشرفين فقط
+                      </span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                      <img
+                        src={idCardImg}
+                        alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                        onClick={() => {
+                          setIdCardZoom(1);
+                          setIdCardLightboxOpen(true);
+                        }}
+                        className="w-full sm:w-56 aspect-[1.58/1] rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIdCardZoom(1);
+                          setIdCardLightboxOpen(true);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer transition-colors shrink-0"
+                      >
+                        <Maximize2 className="w-4 h-4" />
+                        عرض بملء الشاشة
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="text-[11px] text-slate-500 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span>آخر تحديث: {formatTimestamp(card.updatedAt, true)}</span>
                 <span>{isAdmin ? 'وضع المشرف — صلاحيات الإضافة مفعلة' : 'صفحة عرض عامة محمية (بدون بيانات شخصية حساسة)'}</span>
@@ -399,27 +494,49 @@ export function QrProfileView({
                 <p className="text-sm text-slate-500 py-4 text-center">لا يوجد تدريبات مسجلة</p>
               ) : (
                 <ul className="divide-y divide-slate-100">
-                  {trainings.map((item) => (
-                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
-                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
-                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
-                        <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
-                        {item.subtitle && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{item.subtitle}</span>
-                          </>
-                        )}
-                        {item.location && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{item.location}</span>
-                          </>
-                        )}
-                      </div>
-                      {item.notes && <p className="text-xs text-slate-600 mt-1">{item.notes}</p>}
-                    </li>
-                  ))}
+                  {trainings.map((item) => {
+                    const subtitleText = item.subtitle || '';
+                    const isPassed = subtitleText.includes('اجتاز') && !subtitleText.includes('لم يجتز');
+                    const isFailed = subtitleText.includes('لم يجتز');
+                    const isPending = subtitleText.includes('قيد التقييم');
+                    const hasPassBadge = isPassed || isFailed || isPending;
+                    return (
+                      <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                          {hasPassBadge && (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-full border ${
+                                isPassed
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : isFailed
+                                    ? 'bg-red-50 text-red-700 border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {isPassed ? 'اجتاز' : isFailed ? 'لم يجتز' : 'قيد التقييم'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
+                          <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
+                          {item.subtitle && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{item.subtitle}</span>
+                            </>
+                          )}
+                          {item.location && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{item.location}</span>
+                            </>
+                          )}
+                        </div>
+                        {item.notes && <p className="text-xs text-slate-600 mt-1">{item.notes}</p>}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -547,6 +664,65 @@ export function QrProfileView({
           onSave={handleAddRecord}
         />
       )}
+
+      {/* Fullscreen Lightbox for Admin-Only National ID Card Image */}
+      {isAdmin && idCardLightboxOpen && card && (() => {
+        const idCardImg =
+          privateWorker?.idCardFrontImage || readLocalWorkerIdCardFront(card.code);
+        if (!idCardImg) return null;
+        return (
+          <div
+            className="fixed inset-0 z-[70] bg-black/95 backdrop-blur-md flex flex-col p-4"
+            onClick={() => setIdCardLightboxOpen(false)}
+          >
+            <div
+              className="flex items-center justify-between text-white pb-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="text-sm font-bold">
+                صورة البطاقة الشخصية (الوجه الأمامي) — {card.name} ({card.code})
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIdCardZoom((z) => Math.max(1, z - 0.25))}
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  title="تصغير"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIdCardZoom((z) => Math.min(3, z + 0.25))}
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  title="تكبير"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIdCardLightboxOpen(false)}
+                  className="p-2 rounded-lg bg-red-600/80 hover:bg-red-700 cursor-pointer"
+                  title="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div
+              className="flex-1 flex items-center justify-center overflow-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={idCardImg}
+                alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                style={{ transform: `scale(${idCardZoom})` }}
+                className="max-h-[82vh] max-w-[92vw] object-contain rounded-xl transition-transform duration-150"
+              />
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

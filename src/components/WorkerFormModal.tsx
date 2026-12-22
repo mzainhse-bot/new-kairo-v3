@@ -1,10 +1,60 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { AlertCircle, Camera, CheckCircle2, CreditCard, Info, ShieldCheck, Upload, X } from 'lucide-react';
 import { COMMON_HEALTH, COMMON_JOBS, COMMON_KIN, type Worker, type WorkerStatus } from '../types';
 import { parseEgyptianNationalId } from '../lib/egyptianId';
 import type { SaveWorkerResult } from '../lib/hseService';
-import { getTodayIso, normalizeWorkerCode, validateWorkerInput, type WorkerFormInput } from '../lib/validation';
+import {
+  getTodayIso,
+  normalizeWorkerCode,
+  readLocalWorkerIdCardFront,
+  validateWorkerInput,
+  writeLocalWorkerIdCardFront,
+  type WorkerFormInput,
+} from '../lib/validation';
 import { WorkerPhotoPicker } from './WorkerPhotoPicker';
+
+async function compressIdCardFrontImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('الملف المختار ليس صورة. اختر صورة بصيغة JPG أو PNG أو WebP.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('حجم الصورة كبير جداً (الحد الأقصى 15 ميجابايت قبل الضغط).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر قراءة صورة البطاقة الشخصية.'));
+      el.src = objectUrl;
+    });
+    const w0 = img.naturalWidth || img.width || 1;
+    const h0 = img.naturalHeight || img.height || 1;
+    const attempts: Array<{ maxDim: number; q: number }> = [
+      { maxDim: 720, q: 0.62 },
+      { maxDim: 620, q: 0.54 },
+      { maxDim: 520, q: 0.46 },
+    ];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور.');
+    for (const { maxDim, q } of attempts) {
+      const ratio = Math.min(1, maxDim / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * ratio));
+      const h = Math.max(1, Math.round(h0 * ratio));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', q);
+      if (dataUrl.length <= 210000) return dataUrl;
+    }
+    throw new Error('حجم صورة البطاقة لا يزال كبيراً بعد الضغط. جرّب التقاط صورة أوضح.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 interface WorkerFormModalProps {
   open: boolean;
@@ -33,12 +83,17 @@ const EMPTY_FORM: WorkerFormInput = {
   notes: '',
   isRehab: false,
   photoUrl: '',
+  idCardFrontImage: '',
 };
 
 export function WorkerFormModal({ open, editingWorker, onClose, onSave }: WorkerFormModalProps) {
   const [form, setForm] = useState<WorkerFormInput>(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [idCardProcessing, setIdCardProcessing] = useState(false);
+  const [idCardError, setIdCardError] = useState<string | null>(null);
+  const idCardCamInputRef = useRef<HTMLInputElement | null>(null);
+  const idCardFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEdit = Boolean(editingWorker);
   const originalCode = editingWorker?.code;
@@ -46,7 +101,9 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setIdCardError(null);
     if (editingWorker) {
+      const localIdCard = readLocalWorkerIdCardFront(editingWorker.code);
       setForm({
         code: editingWorker.code,
         name: editingWorker.name || '',
@@ -63,9 +120,10 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
         notes: editingWorker.notes || '',
         isRehab: Boolean(editingWorker.isRehab),
         photoUrl: editingWorker.photoUrl || '',
+        idCardFrontImage: editingWorker.idCardFrontImage || localIdCard || '',
       });
     } else {
-      setForm({ ...EMPTY_FORM, hireDate: getTodayIso() });
+      setForm({ ...EMPTY_FORM, hireDate: getTodayIso(), idCardFrontImage: '' });
     }
   }, [open, editingWorker]);
 
@@ -86,6 +144,22 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
+  const handleIdCardFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIdCardProcessing(true);
+    setIdCardError(null);
+    try {
+      const compressed = await compressIdCardFrontImage(file);
+      updateField('idCardFrontImage', compressed);
+    } catch (err) {
+      setIdCardError(err instanceof Error ? err.message : 'تعذّر معالجة صورة البطاقة.');
+    } finally {
+      setIdCardProcessing(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -94,13 +168,17 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
       setError(validationErr);
       return;
     }
+    const normalizedCode = normalizeWorkerCode(form.code);
+    // Save admin-only ID card front image locally (supports READ_ONLY_RECONNECTION_MODE)
+    writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
     setSaving(true);
     try {
       await onSave(
         {
           ...form,
-          code: normalizeWorkerCode(form.code),
+          code: normalizedCode,
           nationalId: form.nationalId.replace(/[\s-]/g, ''),
+          idCardFrontImage: form.idCardFrontImage || '',
         },
         isEdit,
         originalCode,
@@ -155,6 +233,110 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
             workerName={form.name}
             onChange={(val) => updateField('photoUrl', val)}
           />
+
+          {/* National ID Card Front Image (Admin-only · protected from Public QR) */}
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 space-y-3 text-white shadow-lg">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#f97316]/20 border border-[#f97316]/40 flex items-center justify-center shrink-0">
+                  <CreditCard className="w-5 h-5 text-[#f97316]" />
+                </div>
+                <div>
+                  <div className="text-xs font-extrabold text-white">
+                    صورة البطاقة الشخصية (الوجه الأمامي)
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    تُحفظ وتظهر تلقائياً ضمن بيانات ملف العامل
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                <ShieldCheck className="w-3 h-3" />
+                محمية في QR العام — للمشرفين فقط
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+              {form.idCardFrontImage ? (
+                <div className="relative w-44 aspect-[1.58/1] rounded-xl overflow-hidden border border-white/25 bg-slate-950 shrink-0 shadow-md">
+                  <img
+                    src={form.idCardFrontImage}
+                    alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateField('idCardFrontImage', '')}
+                    className="absolute top-1.5 left-1.5 p-1 rounded-full bg-red-600/90 hover:bg-red-700 text-white shadow cursor-pointer"
+                    title="حذف صورة البطاقة"
+                    aria-label="حذف صورة البطاقة"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="w-44 aspect-[1.58/1] rounded-xl border border-dashed border-white/25 bg-slate-950/45 flex flex-col items-center justify-center gap-1 text-slate-300 shrink-0">
+                  <CreditCard className="w-6 h-6 text-slate-400" />
+                  <span className="text-[10px] font-semibold">لا توجد صورة بعد</span>
+                </div>
+              )}
+
+              <div className="flex-1 space-y-2.5 w-full">
+                <input
+                  ref={idCardCamInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => void handleIdCardFileSelected(e)}
+                />
+                <input
+                  ref={idCardFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleIdCardFileSelected(e)}
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={idCardProcessing}
+                    onClick={() => idCardCamInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <Camera className="w-4 h-4" />
+                    {idCardProcessing ? 'جاري الضغط...' : 'التقاط بالكاميرا'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idCardProcessing}
+                    onClick={() => idCardFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-4 h-4" />
+                    رفع من التليفون
+                  </button>
+                  {form.idCardFrontImage && (
+                    <button
+                      type="button"
+                      onClick={() => updateField('idCardFrontImage', '')}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 cursor-pointer transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      إزالة
+                    </button>
+                  )}
+                </div>
+
+                {idCardError && (
+                  <div className="text-[11px] font-bold text-red-200 bg-red-500/20 border border-red-400/40 rounded-lg px-2.5 py-1.5">
+                    {idCardError}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
           {/* Core Identity & National ID */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

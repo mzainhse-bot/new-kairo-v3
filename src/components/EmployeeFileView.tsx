@@ -1,5 +1,19 @@
-import { useMemo, useState } from 'react';
-import { Database, Download, ExternalLink, FileText, Printer, QrCode, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CreditCard,
+  Database,
+  Download,
+  ExternalLink,
+  FileText,
+  Maximize2,
+  Printer,
+  QrCode,
+  Search,
+  ShieldCheck,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   PORTAL_MODULES,
   STATUS_LABELS,
@@ -7,6 +21,7 @@ import {
   type PortalEntry,
   type Worker,
 } from '../types';
+import { readLocalWorkerIdCardFront } from '../lib/validation';
 import { WorkerPhoto } from './WorkerPhoto';
 import { WorkerHistorical360Tab } from './WorkerHistorical360Tab';
 
@@ -43,6 +58,17 @@ export function EmployeeFileView({
   const [query, setQuery] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'v3' | 'legacy360'>('v3');
+  const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
+  const [idCardZoom, setIdCardZoom] = useState(1);
+
+  useEffect(() => {
+    if (!idCardLightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIdCardLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [idCardLightboxOpen]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -268,6 +294,49 @@ export function EmployeeFileView({
             </div>
           </section>
 
+          {/* Admin-only National ID Card (Front Image) */}
+          {canViewPii && (() => {
+            const idCardImg =
+              worker.idCardFrontImage || readLocalWorkerIdCardFront(worker.code);
+            if (!idCardImg) return null;
+            return (
+              <section className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white space-y-3 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                    <CreditCard className="w-4 h-4 text-[#f97316]" />
+                    <span>صورة البطاقة الشخصية (الوجه الأمامي)</span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                    <ShieldCheck className="w-3 h-3" />
+                    محمية في QR العام — للمشرفين فقط
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <img
+                    src={idCardImg}
+                    alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                    onClick={() => {
+                      setIdCardZoom(1);
+                      setIdCardLightboxOpen(true);
+                    }}
+                    className="w-full sm:w-64 aspect-[1.58/1] rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIdCardZoom(1);
+                      setIdCardLightboxOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer transition-colors shrink-0"
+                  >
+                    <Maximize2 className="w-4 h-4" />
+                    عرض بملء الشاشة
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Phase 9.3B Tab Switcher: V3 Local Timeline vs Legacy Worker 360 (Read-Only) */}
           <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
             <button
@@ -361,6 +430,65 @@ export function EmployeeFileView({
           )}
         </div>
       )}
+
+      {/* Fullscreen Lightbox for Admin-Only National ID Card Image */}
+      {canViewPii && idCardLightboxOpen && worker && (() => {
+        const idCardImg =
+          worker.idCardFrontImage || readLocalWorkerIdCardFront(worker.code);
+        if (!idCardImg) return null;
+        return (
+          <div
+            className="fixed inset-0 z-[70] bg-black/95 backdrop-blur-md flex flex-col p-4"
+            onClick={() => setIdCardLightboxOpen(false)}
+          >
+            <div
+              className="flex items-center justify-between text-white pb-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="text-sm font-bold">
+                صورة البطاقة الشخصية (الوجه الأمامي) — {worker.name} ({worker.code})
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIdCardZoom((z) => Math.max(1, z - 0.25))}
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  title="تصغير"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIdCardZoom((z) => Math.min(3, z + 0.25))}
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  title="تكبير"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIdCardLightboxOpen(false)}
+                  className="p-2 rounded-lg bg-red-600/80 hover:bg-red-700 cursor-pointer"
+                  title="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div
+              className="flex-1 flex items-center justify-center overflow-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={idCardImg}
+                alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                style={{ transform: `scale(${idCardZoom})` }}
+                className="max-h-[82vh] max-w-[92vw] object-contain rounded-xl transition-transform duration-150"
+              />
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

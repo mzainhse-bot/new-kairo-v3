@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
   Database,
   Download,
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -36,6 +39,53 @@ interface DailyCountViewProps {
   globalSearch: string;
   onSaveDailyHeadcount: (count: number) => Promise<void>;
   onRefresh: () => Promise<void>;
+}
+
+const LOCAL_DAILY_HEADCOUNTS_KEY = 'rmed_daily_headcounts_by_date_v1';
+const LOCAL_DAILY_COMPANY_COUNTS_KEY = 'rmed_daily_company_counts_by_date_v1';
+
+function readLocalDailyHeadcounts(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DAILY_HEADCOUNTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalDailyHeadcounts(map: Record<string, number>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_DAILY_HEADCOUNTS_KEY, JSON.stringify(map));
+  } catch {
+    // Handle storage quota gracefully
+  }
+}
+
+function readLocalDailyCompanyCounts(): Record<string, DailyCountRecord[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DAILY_COMPANY_COUNTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, DailyCountRecord[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalDailyCompanyCounts(map: Record<string, DailyCountRecord[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_DAILY_COMPANY_COUNTS_KEY, JSON.stringify(map));
+  } catch {
+    // Handle storage quota gracefully
+  }
 }
 
 const EMPTY_PERMIT: PermitFormInput = {
@@ -70,19 +120,42 @@ export function DailyCountView({
   const [statusFilter, setStatusFilter] = useState<'all' | PermitStatus>(
     mode === 'daily_count' ? 'Open' : 'all',
   );
-  const [headcountInput, setHeadcountInput] = useState(String(dailyTotalHeadcount || 0));
+  const [headcountsByDate, setHeadcountsByDate] = useState<Record<string, number>>(() =>
+    readLocalDailyHeadcounts(),
+  );
+  const [companyCountsByDate, setCompanyCountsByDate] = useState<
+    Record<string, DailyCountRecord[]>
+  >(() => readLocalDailyCompanyCounts());
+
+  // Selected date's independent headcount (ZERO carryover from other dates!)
+  const selectedDateSavedHeadcount =
+    Object.prototype.hasOwnProperty.call(headcountsByDate, selectedDate)
+      ? Math.max(0, Number(headcountsByDate[selectedDate]) || 0)
+      : 0;
+
+  const [headcountInput, setHeadcountInput] = useState(String(selectedDateSavedHeadcount));
   const [savingHeadcount, setSavingHeadcount] = useState(false);
 
   const [companyForm, setCompanyForm] = useState({ company: '', safety: 1, total: 10, notes: '' });
   const [savingCompany, setSavingCompany] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
+  // Synchronize headcount input strictly to the selected date (never leaks other days!)
   useEffect(() => {
-    setHeadcountInput(String(dailyTotalHeadcount || 0));
-  }, [dailyTotalHeadcount]);
+    const val = Object.prototype.hasOwnProperty.call(headcountsByDate, selectedDate)
+      ? Math.max(0, Number(headcountsByDate[selectedDate]) || 0)
+      : 0;
+    setHeadcountInput(String(val));
+  }, [selectedDate, headcountsByDate]);
 
   useEffect(() => {
     setStatusFilter(mode === 'daily_count' ? 'Open' : 'all');
   }, [mode]);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 3200);
+  };
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingPermit, setEditingPermit] = useState<Permit | null>(null);
@@ -99,16 +172,30 @@ export function DailyCountView({
     return datePermits.filter((p) => p.status === 'Open' || p.status === 'Delivered');
   }, [datePermits]);
 
-  const dateCompanyCounts = useMemo(() => {
-    return dailyCounts.filter((d) => d.date === selectedDate);
-  }, [dailyCounts, selectedDate]);
+  // Strictly scoped to selectedDate only (merges Firestore cache + local records for THAT date only)
+  const dateCompanyCounts = useMemo<DailyCountRecord[]>(() => {
+    const remoteForDate = dailyCounts.filter((d) => d.date === selectedDate);
+    const localForDate = (companyCountsByDate[selectedDate] || []).filter(
+      (d) => d.date === selectedDate,
+    );
+    const byCompany = new Map<string, DailyCountRecord>();
+    for (const r of remoteForDate) {
+      const key = (r.company || '').trim().toLowerCase() || r.id;
+      byCompany.set(key, r);
+    }
+    for (const l of localForDate) {
+      const key = (l.company || '').trim().toLowerCase() || l.id;
+      byCompany.set(key, l);
+    }
+    return Array.from(byCompany.values());
+  }, [dailyCounts, companyCountsByDate, selectedDate]);
 
   const companyCountsTotal = useMemo(
-    () => dateCompanyCounts.reduce((s, d) => s + (d.total || 0), 0),
+    () => dateCompanyCounts.reduce((s, d) => s + (Number(d.total) || 0), 0),
     [dateCompanyCounts],
   );
   const companySafetyTotal = useMemo(
-    () => dateCompanyCounts.reduce((s, d) => s + (d.safety || 0), 0),
+    () => dateCompanyCounts.reduce((s, d) => s + (Number(d.safety) || 0), 0),
     [dateCompanyCounts],
   );
 
@@ -125,11 +212,16 @@ export function DailyCountView({
     return openDatePermits.reduce((sum, p) => sum + (p.workerCount || 0), 0);
   }, [openDatePermits]);
 
-  const effectiveTotal = companyCountsTotal > 0 ? companyCountsTotal : Math.max(dailyTotalHeadcount || 0, 0);
+  // Strictly independent per day: if nothing recorded on selectedDate, shows 0 (no carryover!)
+  const effectiveTotal = companyCountsTotal > 0 ? companyCountsTotal : selectedDateSavedHeadcount;
   const uncoveredGap = Math.max(0, effectiveTotal - coveredWorkers);
   const overCountGap = Math.max(0, coveredWorkers - effectiveTotal);
   const coveragePct =
-    effectiveTotal > 0 ? Math.min(100, Math.round((coveredWorkers / effectiveTotal) * 100)) : coveredWorkers > 0 ? 100 : 0;
+    effectiveTotal > 0
+      ? Math.min(100, Math.round((coveredWorkers / effectiveTotal) * 100))
+      : coveredWorkers > 0
+        ? 100
+        : 0;
 
   const filteredPermits = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
@@ -171,7 +263,17 @@ export function DailyCountView({
     setSavingHeadcount(true);
     setError(null);
     try {
-      await onSaveDailyHeadcount(num);
+      const next = { ...headcountsByDate, [selectedDate]: num };
+      setHeadcountsByDate(next);
+      writeLocalDailyHeadcounts(next);
+      setHeadcountInput(String(num));
+      // Attempt remote sync gracefully (never breaks local independent day save under READ_ONLY_RECONNECTION_MODE)
+      try {
+        await onSaveDailyHeadcount(num);
+      } catch {
+        // Preserved locally for selectedDate
+      }
+      showNotice(`تم حفظ إجمالي عمال يوم ${selectedDate} (${num} عامل) بشكل مستقل.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر حفظ إجمالي عمال اليوم.');
     } finally {
@@ -182,22 +284,90 @@ export function DailyCountView({
   const handleSaveCompanyCount = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    const cleanCompany = companyForm.company.trim();
+    const totalNum = Math.max(0, Math.round(Number(companyForm.total) || 0));
+    const safetyNum = Math.max(0, Math.round(Number(companyForm.safety) || 0));
+
+    if (!cleanCompany) {
+      setError('يرجى إدخال اسم الشركة / المقاول.');
+      return;
+    }
+    if (safetyNum > totalNum) {
+      setError('يُمنع تسجيل عدد فريق السلامة أكبر من إجمالي عمال الشركة.');
+      return;
+    }
+
     setSavingCompany(true);
     try {
-      await saveDailyCount({
+      const existingForDate = companyCountsByDate[selectedDate] || [];
+      const companyKey = cleanCompany.toLowerCase();
+      const existingIdx = existingForDate.findIndex(
+        (item) => (item.company || '').trim().toLowerCase() === companyKey,
+      );
+      const record: DailyCountRecord = {
+        id:
+          existingIdx >= 0
+            ? existingForDate[existingIdx].id
+            : `local-dc-${selectedDate}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         date: selectedDate,
-        company: companyForm.company,
-        safety: companyForm.safety,
-        total: companyForm.total,
-        notes: companyForm.notes,
-      });
+        company: cleanCompany,
+        safety: safetyNum,
+        total: totalNum,
+        notes: companyForm.notes.trim(),
+        createdBy: 'local',
+      };
+      const updatedDateList =
+        existingIdx >= 0
+          ? existingForDate.map((item, idx) => (idx === existingIdx ? record : item))
+          : [record, ...existingForDate];
+      const nextMap = { ...companyCountsByDate, [selectedDate]: updatedDateList };
+      setCompanyCountsByDate(nextMap);
+      writeLocalDailyCompanyCounts(nextMap);
+
+      // Try Firestore save only when writes are allowed; ignore READ_ONLY errors gracefully
+      try {
+        await saveDailyCount({
+          date: selectedDate,
+          company: cleanCompany,
+          safety: safetyNum,
+          total: totalNum,
+          notes: companyForm.notes.trim(),
+        });
+        await onRefresh();
+      } catch {
+        // Local-first independent day record remains saved safely
+      }
+
       setCompanyForm({ company: '', safety: 1, total: 10, notes: '' });
-      await onRefresh();
+      showNotice(`تم حفظ سجل "${cleanCompany}" ليوم ${selectedDate} بنجاح.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر حفظ عدد الشركة.');
     } finally {
       setSavingCompany(false);
     }
+  };
+
+  const handleDeleteCompanyCount = async (rec: DailyCountRecord) => {
+    if (!window.confirm(`حذف سجل شركة "${rec.company}" ليوم ${selectedDate}؟`)) return;
+    const currentForDate = companyCountsByDate[selectedDate] || [];
+    const nextForDate = currentForDate.filter(
+      (item) =>
+        item.id !== rec.id &&
+        (item.company || '').trim().toLowerCase() !== (rec.company || '').trim().toLowerCase(),
+    );
+    const nextMap = { ...companyCountsByDate, [selectedDate]: nextForDate };
+    setCompanyCountsByDate(nextMap);
+    writeLocalDailyCompanyCounts(nextMap);
+
+    if (!rec.id.startsWith('local-dc-')) {
+      try {
+        await deleteDailyCount(rec.id);
+        await onRefresh();
+      } catch {
+        // Ignored under READ_ONLY_RECONNECTION_MODE
+      }
+    }
+    showNotice(`تم حذف سجل "${rec.company}" من يوم ${selectedDate}.`);
   };
 
   const handleExportCsv = () => {
@@ -312,24 +482,30 @@ export function DailyCountView({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header row with date & primary actions */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+    <div className="space-y-6 text-white" dir="rtl">
+      {/* Header row with date, independent-day badge & CSV export (NO Add Permit button in Daily Count!) */}
+      <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xl">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0f223d] flex flex-wrap items-center gap-2">
-            <span>{mode === 'daily_count' ? 'عدد عمال اليوم' : 'تصاريح العمل (PTW)'}</span>
-            <span className="text-[#f97316] font-bold text-xl">
-              · {mode === 'daily_count' ? 'Daily Count' : 'Permit to Work'}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white flex flex-wrap items-center gap-2">
+              <span>{mode === 'daily_count' ? 'عدد عمال اليوم' : 'تصاريح العمل (PTW)'}</span>
+              <span className="text-[#f97316] font-bold text-xl">
+                · {mode === 'daily_count' ? 'Daily Count' : 'Permit to Work'}
+              </span>
+            </h1>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold">
+              <Calendar className="w-3 h-3" />
+              كل يوم مستقل بذاته
             </span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            مباشر ومربوط بالتصاريح — أي تصريح يُغلق أو يُلغى يُستبعد تلقائياً من أماكن العمل النشطة اليوم.
+          </div>
+          <p className="text-xs text-slate-300 mt-1">
+            مباشر ومربوط بالتصاريح ليوم ({selectedDate}) فقط — أي تصريح يُغلق أو يُلغى يُستبعد تلقائياً من أماكن العمل النشطة اليوم.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2 bg-white border border-slate-300 rounded-lg px-3 py-1.5">
-            <label htmlFor="daily-date-input" className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 bg-slate-950/60 border border-white/20 rounded-xl px-3 py-1.5">
+            <label htmlFor="daily-date-input" className="text-xs font-bold text-slate-200 whitespace-nowrap">
               اليوم
             </label>
             <input
@@ -337,7 +513,7 @@ export function DailyCountView({
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
-              className="text-sm font-mono font-semibold text-[#0f223d] focus:outline-none"
+              className="text-sm font-mono font-bold text-white bg-transparent focus:outline-none [color-scheme:dark]"
             />
           </div>
 
@@ -345,33 +521,47 @@ export function DailyCountView({
             type="button"
             onClick={handleExportCsv}
             disabled={dateCompanyCounts.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl disabled:opacity-40 whitespace-nowrap cursor-pointer transition-colors"
           >
             <Download className="w-4 h-4" />
             تصدير CSV
           </button>
 
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            إضافة تصريح عمل
-          </button>
+          {mode === 'permits' && (
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              إضافة تصريح عمل
+            </button>
+          )}
         </div>
       </div>
 
-      {error && (
-        <div className="px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg">
-          {error}
+      {notice && (
+        <div className="px-4 py-3 text-xs font-bold text-emerald-100 bg-emerald-500/20 border border-emerald-400/40 rounded-2xl flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
         </div>
       )}
 
-      {/* Critical Permit Coverage KPI Strip (elevated from the bottom strip!) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-2">
-          <div className="text-xs font-semibold text-slate-500">إجمالي عمال اليوم</div>
+      {error && (
+        <div className="px-4 py-3 text-xs font-bold text-red-100 bg-red-500/20 border border-red-400/45 rounded-2xl flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* KPI Cards Strip — includes NEW «إجمالي عدد فريق السلامة اليوم» Card */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {/* Card 1: Total Workers Today (Per selectedDate) */}
+        <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 flex flex-col justify-between gap-2 shadow-lg">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+            <span>إجمالي عمال اليوم</span>
+            <Users className="w-4 h-4 text-[#f97316]" />
+          </div>
           <form onSubmit={handleSaveHeadcount} className="flex items-center gap-2">
             <input
               type="number"
@@ -379,94 +569,113 @@ export function DailyCountView({
               max={50000}
               value={headcountInput}
               onChange={(e) => setHeadcountInput(e.target.value)}
-              className="w-28 text-2xl font-extrabold font-mono tabular-nums text-[#0f223d] border-b border-slate-300 focus:border-[#f97316] focus:outline-none bg-transparent"
+              className="w-24 text-2xl font-extrabold font-mono tabular-nums text-white border-b border-white/25 focus:border-[#f97316] focus:outline-none bg-transparent"
               aria-label="إجمالي عمال اليوم"
             />
             <button
               type="submit"
               disabled={savingHeadcount}
-              className="px-2.5 py-1 text-[11px] font-bold text-[#0f223d] bg-slate-100 rounded hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1 text-[11px] font-bold text-white bg-[#f97316]/80 hover:bg-[#f97316] rounded-lg cursor-pointer whitespace-nowrap transition-colors"
             >
               {savingHeadcount ? '...' : 'حفظ'}
             </button>
           </form>
-          <div className="text-[11px] text-slate-500">العدد الكلي المسجل بالحضور اليومي</div>
+          <div className="text-[11px] text-slate-300">
+            العدد الكلي ليوم {selectedDate} فقط
+          </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">مغطّون بتصاريح نشطة</div>
-          <div className="text-3xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+        {/* Card 2 (NEW): إجمالي عدد فريق السلامة اليوم */}
+        <div className="bg-slate-900/55 backdrop-blur-md border border-emerald-400/35 rounded-2xl p-5 shadow-lg">
+          <div className="flex items-center justify-between text-xs font-bold text-emerald-200">
+            <span>إجمالي عدد فريق السلامة اليوم</span>
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="text-3xl font-extrabold font-mono tabular-nums text-emerald-300 mt-1.5">
+            {companySafetyTotal}
+          </div>
+          <div className="text-[11px] text-slate-300 mt-1">
+            إجمالي مشرفي ومراقبي السلامة المسجلين اليوم
+          </div>
+        </div>
+
+        {/* Card 3: Covered Workers */}
+        <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 shadow-lg">
+          <div className="text-xs font-bold text-slate-300">مغطّون بتصاريح نشطة</div>
+          <div className="text-3xl font-extrabold font-mono tabular-nums text-sky-300 mt-1.5">
             {coveredWorkers}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">
-            نسبة التغطية: <span className="font-mono font-bold">{coveragePct}%</span>
+          <div className="text-[11px] text-slate-300 mt-1">
+            نسبة التغطية: <span className="font-mono font-bold text-white">{coveragePct}%</span>
           </div>
         </div>
 
+        {/* Card 4: Gap */}
         <div
-          className={`rounded-xl p-5 border ${
+          className={`backdrop-blur-md rounded-2xl p-5 border shadow-lg ${
             uncoveredGap > 0
-              ? 'bg-amber-50 border-amber-300'
-              : 'bg-emerald-50 border-emerald-200'
+              ? 'bg-amber-950/45 border-amber-400/45'
+              : 'bg-emerald-950/40 border-emerald-400/40'
           }`}
         >
-          <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+          <div className="text-xs font-bold text-white flex items-center gap-1.5">
             {uncoveredGap > 0 ? (
-              <AlertTriangle className="w-4 h-4 text-amber-700" />
+              <AlertTriangle className="w-4 h-4 text-amber-300" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-300" />
             )}
             عمال بدون تصريح (Gap)
           </div>
           <div
-            className={`text-3xl font-extrabold font-mono tabular-nums mt-1 ${
-              uncoveredGap > 0 ? 'text-amber-800' : 'text-emerald-800'
+            className={`text-3xl font-extrabold font-mono tabular-nums mt-1.5 ${
+              uncoveredGap > 0 ? 'text-amber-300' : 'text-emerald-300'
             }`}
           >
             {uncoveredGap}
           </div>
-          <div className="text-[11px] text-slate-700 mt-1">
+          <div className="text-[11px] text-slate-200 mt-1">
             {uncoveredGap > 0
               ? `إجمالي ${effectiveTotal} مقابل تصاريح ${coveredWorkers}`
               : 'كل العمال مغطّون بتصاريح سارية'}
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">التصاريح النشطة اليوم</div>
-          <div className="text-3xl font-extrabold font-mono tabular-nums text-[#0f223d] mt-1">
+        {/* Card 5: Active Permits */}
+        <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 shadow-lg">
+          <div className="text-xs font-bold text-slate-300">التصاريح النشطة اليوم</div>
+          <div className="text-3xl font-extrabold font-mono tabular-nums text-white mt-1.5">
             {openDatePermits.length}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">
-            مناطق عمل مفتوحة: <span className="font-mono font-bold">{zoneSummary.length}</span> · مقاولون:{' '}
-            <span className="font-mono font-bold">{contractorSummary.length}</span>
+          <div className="text-[11px] text-slate-300 mt-1">
+            مناطق عمل مفتوحة: <span className="font-mono font-bold text-white">{zoneSummary.length}</span> · مقاولون:{' '}
+            <span className="font-mono font-bold text-white">{contractorSummary.length}</span>
           </div>
         </div>
       </div>
 
       {/* Coverage progress bar */}
       {effectiveTotal > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+        <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 space-y-2 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-            <span className="text-[#0f223d]">مؤشر تغطية تصاريح العمل لليوم ({selectedDate})</span>
-            <span className="font-mono tabular-nums text-slate-700">
+            <span className="text-white">مؤشر تغطية تصاريح العمل لليوم ({selectedDate})</span>
+            <span className="font-mono tabular-nums text-slate-200">
               {coveredWorkers} / {effectiveTotal} عامل ({coveragePct}%)
               {overCountGap > 0 && (
-                <span className="mr-2 text-blue-700 font-bold">· زيادة بالتصاريح: +{overCountGap}</span>
+                <span className="mr-2 text-sky-300 font-bold">· زيادة بالتصاريح: +{overCountGap}</span>
               )}
               {companySafetyTotal > 0 && (
-                <span className="mr-2 text-emerald-700 font-bold">· سلامة: {companySafetyTotal}</span>
+                <span className="mr-2 text-emerald-300 font-bold">· سلامة: {companySafetyTotal}</span>
               )}
             </span>
           </div>
-          <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden">
+          <div className="h-2.5 bg-slate-950/60 rounded-full overflow-hidden border border-white/10">
             <div
               className={`h-full transition-all duration-300 ${
                 coveragePct >= 90
-                  ? 'bg-emerald-600'
+                  ? 'bg-emerald-500'
                   : coveragePct >= 60
                     ? 'bg-[#f97316]'
-                    : 'bg-red-600'
+                    : 'bg-red-500'
               }`}
               style={{ width: `${coveragePct}%` }}
             />
@@ -474,116 +683,167 @@ export function DailyCountView({
         </div>
       )}
 
-      {/* Per-Company Daily Headcount Entry (Legacy daily-count.html) */}
+      {/* Per-Company Daily Headcount Entry with explicit Labels above every input */}
       {mode === 'daily_count' && (
-        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-[#0f223d]">
-              تسجيل عدد العمال لكل شركة — {selectedDate}
+        <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 space-y-4 shadow-xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
+            <h2 className="text-base font-extrabold text-white">
+              تسجيل عدد العمال لكل شركة — <span className="font-mono text-[#f97316]">{selectedDate}</span>
             </h2>
-            <span className="text-xs text-slate-500">
-              يُمنع تسجيل عدد السلامة أكبر من إجمالي عمال الشركة
+            <span className="text-xs font-semibold text-amber-200 bg-amber-500/15 border border-amber-400/35 px-2.5 py-1 rounded-full">
+              يُمنع تسجيل عدد فريق السلامة أكبر من إجمالي عمال الشركة
             </span>
           </div>
 
-          <form onSubmit={handleSaveCompanyCount} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <input
-              type="text"
-              required
-              list="rmed-daily-companies"
-              value={companyForm.company}
-              onChange={(e) => setCompanyForm((p) => ({ ...p, company: e.target.value }))}
-              placeholder="اسم الشركة / المقاول"
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
-            />
-            <datalist id="rmed-daily-companies">
-              {contractors.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-            <input
-              type="number"
-              required
-              min={0}
-              max={5000}
-              value={companyForm.safety}
-              onChange={(e) => setCompanyForm((p) => ({ ...p, safety: Number(e.target.value) }))}
-              placeholder="أفراد السلامة"
-              aria-label="أفراد السلامة"
-              className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-            />
-            <input
-              type="number"
-              required
-              min={0}
-              max={50000}
-              value={companyForm.total}
-              onChange={(e) => setCompanyForm((p) => ({ ...p, total: Number(e.target.value) }))}
-              placeholder="إجمالي العمال"
-              aria-label="إجمالي العمال"
-              className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-            />
-            <input
-              type="text"
-              value={companyForm.notes}
-              onChange={(e) => setCompanyForm((p) => ({ ...p, notes: e.target.value }))}
-              placeholder="ملاحظات (اختياري)"
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
+          <form
+            onSubmit={handleSaveCompanyCount}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+          >
+            <div className="space-y-1.5">
+              <label
+                htmlFor="dc-company-input"
+                className="block text-xs font-bold text-slate-200"
+              >
+                اسم الشركة / المقاول *
+              </label>
+              <input
+                id="dc-company-input"
+                type="text"
+                required
+                list="rmed-daily-companies"
+                value={companyForm.company}
+                onChange={(e) => setCompanyForm((p) => ({ ...p, company: e.target.value }))}
+                placeholder="مثال: شركة السلام للمقاولات"
+                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-950/60 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+              />
+              <datalist id="rmed-daily-companies">
+                {contractors.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="dc-total-input"
+                className="block text-xs font-bold text-slate-200"
+              >
+                عدد العمال *
+              </label>
+              <input
+                id="dc-total-input"
+                type="number"
+                required
+                min={0}
+                max={50000}
+                value={companyForm.total}
+                onChange={(e) => setCompanyForm((p) => ({ ...p, total: Number(e.target.value) }))}
+                placeholder="إجمالي العمال"
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-950/60 border border-white/20 text-white focus:outline-none focus:border-[#f97316]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="dc-safety-input"
+                className="block text-xs font-bold text-emerald-200"
+              >
+                عدد فريق السلامة *
+              </label>
+              <input
+                id="dc-safety-input"
+                type="number"
+                required
+                min={0}
+                max={5000}
+                value={companyForm.safety}
+                onChange={(e) => setCompanyForm((p) => ({ ...p, safety: Number(e.target.value) }))}
+                placeholder="عدد فريق السلامة"
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-950/60 border border-emerald-400/35 text-white focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="dc-notes-input"
+                className="block text-xs font-bold text-slate-200"
+              >
+                ملاحظات (اختياري)
+              </label>
+              <input
+                id="dc-notes-input"
+                type="text"
+                value={companyForm.notes}
+                onChange={(e) => setCompanyForm((p) => ({ ...p, notes: e.target.value }))}
+                placeholder="ملاحظات إضافية..."
+                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-950/60 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316]"
+              />
+            </div>
+
             <button
               type="submit"
               disabled={savingCompany}
-              className="px-4 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-60 cursor-pointer"
+              className="w-full px-4 py-2 text-xs font-bold text-white bg-[#f97316] hover:bg-[#ea580c] rounded-xl disabled:opacity-60 cursor-pointer transition-colors h-[34px]"
             >
               {savingCompany ? 'جاري الحفظ...' : 'حفظ عدد الشركة'}
             </button>
           </form>
 
-          {dateCompanyCounts.length > 0 && (
-            <div className="overflow-x-auto border-t border-slate-100 pt-3">
+          {dateCompanyCounts.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-300 border border-dashed border-white/15 rounded-xl bg-slate-950/30">
+              لم يتم تسجيل أي شركة في يوم {selectedDate} بعد (الأرقام مستقلة لكل يوم).
+            </div>
+          ) : (
+            <div className="overflow-x-auto border-t border-white/15 pt-3">
               <table className="w-full text-xs text-right">
-                <thead className="bg-slate-50 text-slate-600 font-bold">
+                <thead className="bg-slate-950/60 text-slate-200 font-bold border-b border-white/15">
                   <tr>
-                    <th className="py-2 px-3">الشركة</th>
-                    <th className="py-2 px-3 text-center">السلامة</th>
-                    <th className="py-2 px-3 text-center">الإجمالي المسجّل</th>
-                    <th className="py-2 px-3 text-center">عمال التصاريح</th>
-                    <th className="py-2 px-3 text-center">المطابقة</th>
-                    <th className="py-2 px-3 text-left">حذف</th>
+                    <th className="py-2.5 px-3">الشركة / المقاول</th>
+                    <th className="py-2.5 px-3 text-center">عدد العمال</th>
+                    <th className="py-2.5 px-3 text-center">فريق السلامة</th>
+                    <th className="py-2.5 px-3 text-center">عمال التصاريح</th>
+                    <th className="py-2.5 px-3 text-center">المطابقة</th>
+                    <th className="py-2.5 px-3">ملاحظات</th>
+                    <th className="py-2.5 px-3 text-left">حذف</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-white/10">
                   {dateCompanyCounts.map((c) => {
                     const permitWorkers = openDatePermits
-                      .filter((p) => p.contractor.trim().toLowerCase() === c.company.trim().toLowerCase())
+                      .filter(
+                        (p) =>
+                          p.contractor.trim().toLowerCase() === c.company.trim().toLowerCase(),
+                      )
                       .reduce((s, p) => s + p.workerCount, 0);
                     const diff = c.total - permitWorkers;
                     return (
-                      <tr key={c.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 font-bold text-[#0f223d]">{c.company}</td>
-                        <td className="py-2 px-3 text-center font-mono tabular-nums">{c.safety}</td>
-                        <td className="py-2 px-3 text-center font-mono font-bold tabular-nums">{c.total}</td>
-                        <td className="py-2 px-3 text-center font-mono font-bold tabular-nums text-emerald-700">
+                      <tr key={c.id} className="hover:bg-white/5 transition-colors">
+                        <td className="py-2.5 px-3 font-bold text-white">{c.company}</td>
+                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-white">
+                          {c.total}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-emerald-300">
+                          {c.safety}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-sky-300">
                           {permitWorkers}
                         </td>
-                        <td className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                        <td className="py-2.5 px-3 text-center font-bold whitespace-nowrap">
                           {diff === 0 ? (
-                            <span className="text-emerald-700">متطابق</span>
+                            <span className="text-emerald-300">متطابق</span>
                           ) : diff > 0 ? (
-                            <span className="text-amber-700">بدون تصريح ({diff})</span>
+                            <span className="text-amber-300">بدون تصريح ({diff})</span>
                           ) : (
-                            <span className="text-blue-700">زيادة بالتصاريح (+{Math.abs(diff)})</span>
+                            <span className="text-sky-300">زيادة بالتصاريح (+{Math.abs(diff)})</span>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-left">
+                        <td className="py-2.5 px-3 text-slate-300">{c.notes || '—'}</td>
+                        <td className="py-2.5 px-3 text-left">
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`حذف سجل شركة "${c.company}"؟`)) return;
-                              await deleteDailyCount(c.id);
-                              await onRefresh();
-                            }}
-                            className="p-1 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                            onClick={() => void handleDeleteCompanyCount(c)}
+                            className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
+                            title="حذف"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -599,12 +859,12 @@ export function DailyCountView({
       )}
 
       {/* Main Work Locations / Permits Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl overflow-hidden shadow-xl">
+        <div className="p-4 border-b border-white/15 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-[#0f223d]">
+            <h2 className="text-base font-extrabold text-white">
               أماكن العمل اليوم — من التصاريح
-              <span className="text-xs font-mono text-slate-500 mr-2 tabular-nums">
+              <span className="text-xs font-mono text-slate-300 mr-2 tabular-nums">
                 ({filteredPermits.length})
               </span>
             </h2>
@@ -618,7 +878,7 @@ export function DailyCountView({
                 value={localSearch}
                 onChange={(e) => setLocalSearch(e.target.value)}
                 placeholder="بحث برقم التصريح أو المنطقة..."
-                className="pr-9 pl-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d] w-56"
+                className="pr-9 pl-3 py-1.5 text-xs rounded-xl bg-slate-950/60 border border-white/20 text-white placeholder:text-slate-400 focus:outline-none focus:border-[#f97316] w-56"
               />
             </div>
 
@@ -626,7 +886,7 @@ export function DailyCountView({
               <select
                 value={contractorFilter}
                 onChange={(e) => setContractorFilter(e.target.value)}
-                className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+                className="px-3 py-1.5 text-xs rounded-xl bg-slate-950/60 border border-white/20 text-white"
               >
                 <option value="all">كل المقاولين</option>
                 {contractors.map((c) => (
@@ -637,14 +897,16 @@ export function DailyCountView({
               </select>
             )}
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+            <div className="flex items-center gap-1 p-1 bg-slate-950/50 border border-white/15 rounded-xl overflow-x-auto">
               {(['Open', 'Delivered', 'Closed', 'Cancelled', 'all'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
                   onClick={() => setStatusFilter(st)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
-                    statusFilter === st ? 'bg-white text-[#0f223d]' : 'text-slate-600 hover:text-slate-900'
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
+                    statusFilter === st
+                      ? 'bg-[#f97316] text-white'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   {st === 'all' ? 'الكل' : PERMIT_STATUS_LABELS[st]}
@@ -656,40 +918,42 @@ export function DailyCountView({
 
         {datePermits.length === 0 ? (
           <div className="p-12 text-center space-y-4">
-            <div className="text-base font-bold text-[#0f223d]">
+            <div className="text-base font-bold text-white">
               لا توجد تصاريح عمل مسجلة ليوم {selectedDate}
             </div>
-            <p className="text-sm text-slate-600 max-w-md mx-auto">
-              أضف تصاريح العمل لليوم لحساب تغطية العمال تلقائياً، أو حمّل 8 تصاريح تجريبية لتجربة اللوحة فوراً.
+            <p className="text-xs text-slate-300 max-w-md mx-auto">
+              كل يوم مستقل بذاته — تظهر هنا تصاريح يوم {selectedDate} فقط لحساب تغطية العمال تلقائياً.
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                إضافة تصريح
-              </button>
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => void handleSeedPermits()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold text-[#0f223d] bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-60 cursor-pointer"
-              >
-                <Database className="w-4 h-4" />
-                {seeding ? 'جاري التحميل...' : 'تحميل 8 تصاريح تجريبية'}
-              </button>
-            </div>
+            {mode === 'permits' && (
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-xl hover:bg-[#ea580c] cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  إضافة تصريح
+                </button>
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={() => void handleSeedPermits()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-white/10 border border-white/20 rounded-xl hover:bg-white/20 disabled:opacity-60 cursor-pointer"
+                >
+                  <Database className="w-4 h-4" />
+                  {seeding ? 'جاري التحميل...' : 'تحميل 8 تصاريح تجريبية'}
+                </button>
+              </div>
+            )}
           </div>
         ) : filteredPermits.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500">
+          <div className="p-10 text-center text-sm text-slate-300">
             لا توجد تصاريح مطابقة للفلتر الحالي.
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-right">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+            <table className="w-full text-xs text-right">
+              <thead className="bg-slate-950/65 border-b border-white/15 font-bold text-slate-200">
                 <tr>
                   <th className="py-3 px-4">منطقة العمل</th>
                   <th className="py-3 px-4">رقم التصريح</th>
@@ -701,27 +965,27 @@ export function DailyCountView({
                   <th className="py-3 px-4 text-left">إجراءات</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-white/10">
                 {filteredPermits.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="py-3 px-4 font-bold text-[#0f223d] whitespace-nowrap">{p.zone}</td>
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-700 whitespace-nowrap" dir="ltr">
+                  <tr key={p.id} className="hover:bg-white/5 transition-colors">
+                    <td className="py-3 px-4 font-bold text-white whitespace-nowrap">{p.zone}</td>
+                    <td className="py-3 px-4 font-mono font-semibold text-amber-300 whitespace-nowrap" dir="ltr">
                       {p.permitNo}
                     </td>
-                    <td className="py-3 px-4 text-slate-800 whitespace-nowrap">{p.contractor}</td>
-                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{p.workType}</td>
-                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{p.supervisor || '—'}</td>
-                    <td className="py-3 px-4 text-center font-mono font-bold tabular-nums text-[#0f223d]">
+                    <td className="py-3 px-4 text-slate-200 whitespace-nowrap">{p.contractor}</td>
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap">{p.workType}</td>
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap">{p.supervisor || '—'}</td>
+                    <td className="py-3 px-4 text-center font-mono font-bold tabular-nums text-white">
                       {p.workerCount}
                     </td>
-                    <td className="py-3 px-4 whitespace-nowrap text-xs font-bold">
+                    <td className="py-3 px-4 whitespace-nowrap font-bold">
                       <span
                         className={
                           p.status === 'Open'
-                            ? 'text-emerald-700'
+                            ? 'text-emerald-300'
                             : p.status === 'Closed'
-                              ? 'text-slate-600'
-                              : 'text-red-700'
+                              ? 'text-slate-300'
+                              : 'text-red-300'
                         }
                       >
                         {PERMIT_STATUS_LABELS[p.status]}
@@ -733,7 +997,7 @@ export function DailyCountView({
                           <button
                             type="button"
                             onClick={() => void handleStatusChange(p, 'Closed')}
-                            className="px-2 py-1 text-[11px] font-bold text-slate-700 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                            className="px-2 py-1 text-[11px] font-bold text-slate-200 border border-white/20 rounded-lg hover:bg-white/10 cursor-pointer"
                           >
                             إغلاق
                           </button>
@@ -741,7 +1005,7 @@ export function DailyCountView({
                           <button
                             type="button"
                             onClick={() => void handleStatusChange(p, 'Open')}
-                            className="px-2 py-1 text-[11px] font-bold text-emerald-700 border border-emerald-300 rounded hover:bg-emerald-50 cursor-pointer"
+                            className="px-2 py-1 text-[11px] font-bold text-emerald-300 border border-emerald-400/40 rounded-lg hover:bg-emerald-500/15 cursor-pointer"
                           >
                             فتح
                           </button>
@@ -749,18 +1013,18 @@ export function DailyCountView({
                         <button
                           type="button"
                           onClick={() => openEditModal(p)}
-                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                          className="p-1.5 text-slate-200 hover:bg-white/10 rounded-lg cursor-pointer"
                           title="تعديل"
                         >
-                          <Pencil className="w-4 h-4" />
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDelete(p)}
-                          className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                          className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
                           title="حذف"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>
@@ -775,28 +1039,28 @@ export function DailyCountView({
       {/* Breakdown by Zone & Contractor */}
       {openDatePermits.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <h3 className="text-sm font-bold text-[#0f223d] mb-3">توزيع العمال حسب المنطقة</h3>
-            <div className="divide-y divide-slate-100">
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 shadow-lg">
+            <h3 className="text-sm font-extrabold text-white mb-3">توزيع العمال حسب المنطقة</h3>
+            <div className="divide-y divide-white/10">
               {zoneSummary.map(([zone, stat]) => (
-                <div key={zone} className="py-2.5 flex items-center justify-between gap-4 text-sm">
-                  <div className="font-semibold text-slate-800">{zone}</div>
-                  <div className="text-xs text-slate-500 font-mono tabular-nums">
-                    {stat.permits} تصريح · <strong className="text-[#0f223d]">{stat.workers} عامل</strong>
+                <div key={zone} className="py-2.5 flex items-center justify-between gap-4 text-xs">
+                  <div className="font-semibold text-white">{zone}</div>
+                  <div className="text-slate-300 font-mono tabular-nums">
+                    {stat.permits} تصريح · <strong className="text-amber-300">{stat.workers} عامل</strong>
                   </div>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <h3 className="text-sm font-bold text-[#0f223d] mb-3">توزيع العمال حسب المقاول</h3>
-            <div className="divide-y divide-slate-100">
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 shadow-lg">
+            <h3 className="text-sm font-extrabold text-white mb-3">توزيع العمال حسب المقاول</h3>
+            <div className="divide-y divide-white/10">
               {contractorSummary.map(([contractor, stat]) => (
-                <div key={contractor} className="py-2.5 flex items-center justify-between gap-4 text-sm">
-                  <div className="font-semibold text-slate-800">{contractor}</div>
-                  <div className="text-xs text-slate-500 font-mono tabular-nums">
-                    {stat.permits} تصريح · <strong className="text-[#0f223d]">{stat.workers} عامل</strong>
+                <div key={contractor} className="py-2.5 flex items-center justify-between gap-4 text-xs">
+                  <div className="font-semibold text-white">{contractor}</div>
+                  <div className="text-slate-300 font-mono tabular-nums">
+                    {stat.permits} تصريح · <strong className="text-amber-300">{stat.workers} عامل</strong>
                   </div>
                 </div>
               ))}

@@ -96,6 +96,7 @@ export interface WorkerFormInput {
   notes: string;
   isRehab: boolean;
   photoUrl: string;
+  idCardFrontImage?: string;
 }
 
 export function validateWorkerInput(input: WorkerFormInput): string | null {
@@ -200,3 +201,61 @@ export function validateQrSettings(baseUrl: string, companyLabel: string): strin
 export function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
+
+// ============================================================================
+// Admin-Only Local Storage Sync for Worker National ID Card (Front Image)
+// Protected from Public QR — never written to publicCards collection.
+// ============================================================================
+export const LOCAL_WORKER_ID_CARDS_KEY = 'rmed_worker_id_cards_v1';
+
+export function isSafeIdCardDataUrl(val?: string | null): boolean {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  return (
+    s.length <= 220000 &&
+    /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(s)
+  );
+}
+
+export function readLocalWorkerIdCardFront(workerCode?: string | null): string {
+  if (typeof window === 'undefined') return '';
+  const key = normalizeWorkerCode(workerCode || '');
+  if (!key) return '';
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WORKER_ID_CARDS_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw) as Record<string, string>;
+    const val = map?.[key];
+    return typeof val === 'string' && isSafeIdCardDataUrl(val) ? val : '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeLocalWorkerIdCardFront(
+  workerCode?: string | null,
+  dataUrl?: string | null,
+  previousCode?: string | null,
+): void {
+  if (typeof window === 'undefined') return;
+  const key = normalizeWorkerCode(workerCode || '');
+  const oldKey = normalizeWorkerCode(previousCode || '');
+  if (!key) return;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WORKER_ID_CARDS_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (oldKey && oldKey !== key) {
+      delete map[oldKey];
+    }
+    const clean = String(dataUrl || '').trim();
+    if (clean && isSafeIdCardDataUrl(clean)) {
+      map[key] = clean;
+    } else if (!clean) {
+      delete map[key];
+    }
+    window.localStorage.setItem(LOCAL_WORKER_ID_CARDS_KEY, JSON.stringify(map));
+  } catch {
+    // Handle storage quota gracefully
+  }
+}
+
