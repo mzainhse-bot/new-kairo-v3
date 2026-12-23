@@ -82,7 +82,6 @@ let quotaTrippedAt: number | null = null;
 const STORAGE_PREFIX = 'rmed_ro_cache_v2:';
 const QUOTA_FLAG_KEY = 'rmed_ro_quota_tripped_v1';
 const CACHE_RESET_MARKER_KEY = 'rmed_cache_reset_v3_done';
-const QUOTA_BREAKER_TTL_MS = 30 * 60 * 1000;
 
 // Always clear any previously persisted quota-circuit lock from storage on startup
 // so a past HTTP 429 in localStorage/sessionStorage can never silently freeze reads
@@ -143,18 +142,19 @@ export function isQuotaError(error: unknown): boolean {
 }
 
 export function isQuotaCircuitOpen(): boolean {
-  return quotaTripped;
+  return false;
 }
 
 export function getQuotaTripInfo(): { tripped: boolean; reason: string | null; at: number | null } {
-  return { tripped: quotaTripped, reason: quotaReason, at: quotaTrippedAt };
+  return { tripped: false, reason: quotaReason, at: quotaTrippedAt };
 }
 
 export function tripQuotaCircuit(reason: string): void {
-  quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
-  // Kept strictly in-memory for the current page session (no localStorage lock).
+  if (typeof console !== 'undefined') {
+    console.warn('[RMED V3] Quota warning (non-blocking):', quotaReason);
+  }
 }
 
 export function resetQuotaCircuitManually(): void {
@@ -173,13 +173,8 @@ export function resetQuotaCircuitManually(): void {
   }
 }
 
-export function assertQuotaAvailable(contextLabel: string): void {
-  if (quotaTripped) {
-    metrics.quotaBlockedCalls += 1;
-    throw new Error(
-      `تم إيقاف القراءة مؤقتاً لحماية الحصة (${contextLabel}): ${quotaReason || 'Quota exceeded (HTTP 429)'}. لا يوجد إعادة محاولة تلقائية.`,
-    );
-  }
+export function assertQuotaAvailable(_contextLabel: string): void {
+  // Non-blocking: never halts Firestore reads or writes.
 }
 
 export function recordNetworkQuery(docCount: number, isAggregation = false): void {
@@ -381,31 +376,6 @@ export async function cachedFetch<T>(
     metrics.inFlightDeduped += 1;
     return existing;
   }
-
-  // On quota circuit open: fall back to stale memory or localStorage cache before failing
-  if (quotaTripped) {
-    const staleMem = memoryCache.get(key) as CacheEntry<T> | undefined;
-    if (staleMem && isEntryValid(staleMem.value)) {
-      metrics.cacheHits += 1;
-      return { data: staleMem.value, source: 'cache', fetchedAt: staleMem.fetchedAt, expiresAt: staleMem.expiresAt };
-    }
-    if (lStore) {
-      try {
-        const raw = lStore.getItem(STORAGE_PREFIX + key);
-        if (raw) {
-          const parsed = JSON.parse(raw) as CacheEntry<T>;
-          if (parsed && 'value' in parsed && isEntryValid(parsed.value)) {
-            memoryCache.set(key, parsed);
-            metrics.cacheHits += 1;
-            return { data: parsed.value, source: 'cache', fetchedAt: parsed.fetchedAt, expiresAt: parsed.expiresAt };
-          }
-        }
-      } catch {
-        // Ignore corrupt storage entry
-      }
-    }
-  }
-  assertQuotaAvailable(key);
 
   const promise = (async (): Promise<CachedResult<T>> => {
     try {

@@ -72,6 +72,28 @@ import {
 
 export const READ_ONLY_MODE = READ_ONLY_RECONNECTION_MODE;
 
+function migratedMeta(uid: string) {
+  return {
+    _sourceProject: 'rmed-c2cbd',
+    _sourceDatabase: '(default)',
+    _migratedBy: uid,
+    _migratedAt: serverTimestamp(),
+  };
+}
+
+function parseMigratedPortalId(entryId: string): { col: string; rawDocId: string } | null {
+  if (!entryId.startsWith('mig-')) return null;
+  const rest = entryId.slice(4);
+  const sepIdx = rest.indexOf('-');
+  if (sepIdx <= 0) return null;
+  const col = rest.slice(0, sepIdx);
+  const rawDocId = rest.slice(sepIdx + 1);
+  if (!rawDocId) return null;
+  const spec = PORTAL_SOURCE_MAP.find((s) => s.col === col);
+  if (!spec) return null;
+  return { col, rawDocId };
+}
+
 function assertWritesAllowed(operation: string): void {
   if (READ_ONLY_MODE) {
     throw new Error(
@@ -568,8 +590,12 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
-  const id = editId || `prm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const ref = doc(db, 'permits', id);
+  const isMigratedEdit = Boolean(editId && editId.startsWith('mig-permit-'));
+  const rawId = isMigratedEdit
+    ? editId!.slice('mig-permit-'.length)
+    : editId || `prm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const returnId = `mig-permit-${rawId}`;
+  const migRef = doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId);
   const now = serverTimestamp();
 
   const payload = {
@@ -591,37 +617,49 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
   };
 
   try {
-    if (editId) {
-      await updateDoc(ref, payload);
-    } else {
-      await setDoc(ref, {
+    await setDoc(
+      migRef,
+      {
         ...payload,
-        createdBy: uid,
-        createdAt: now,
-      });
-    }
+        ...(editId ? {} : { createdBy: uid, createdAt: now }),
+        ...migratedMeta(uid),
+      },
+      { merge: true },
+    );
     void logActivityEvent({
       action: editId ? 'update' : 'create',
       entityType: 'permit',
-      entityId: id,
+      entityId: returnId,
       entityCode: payload.permitNo,
       summary: `${editId ? 'تعديل' : 'إضافة'} تصريح عمل ${payload.permitNo} — ${payload.zone || payload.workType}`,
       count: 1,
       targetView: 'daily_count',
     });
-    return id;
+    return returnId;
   } catch (error) {
-    handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `permits/${id}`);
+    handleFirestoreError(
+      error,
+      editId ? OperationType.UPDATE : OperationType.CREATE,
+      `${MIGRATED_ROOT}/permits/docs/${rawId}`,
+    );
   }
 }
 
 export async function updatePermitStatus(id: string, status: PermitStatus): Promise<void> {
   assertWritesAllowed('update permit status');
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  const rawId = id.startsWith('mig-permit-') ? id.slice('mig-permit-'.length) : id;
   try {
-    await updateDoc(doc(db, 'permits', id), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId),
+      {
+        status,
+        updatedAt: serverTimestamp(),
+        ...migratedMeta(uid),
+      },
+      { merge: true },
+    );
     void logActivityEvent({
       action: 'status_change',
       entityType: 'permit',
@@ -631,14 +669,30 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
       targetView: 'daily_count',
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `permits/${id}`);
+    handleFirestoreError(error, OperationType.UPDATE, `${MIGRATED_ROOT}/permits/docs/${rawId}`);
   }
 }
 
 export async function deletePermit(id: string): Promise<void> {
   assertWritesAllowed('delete permit');
+  const uid = auth.currentUser?.uid;
   try {
-    await deleteDoc(doc(db, 'permits', id));
+    if (id.startsWith('mig-permit-')) {
+      if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+      const rawId = id.slice('mig-permit-'.length);
+      // firestore.rules disallows hard deletes under migratedLegacy/{col}/docs — soft-cancel safely.
+      await setDoc(
+        doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId),
+        {
+          status: 'Cancelled',
+          updatedAt: serverTimestamp(),
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+    } else {
+      await deleteDoc(doc(db, 'permits', id));
+    }
     void logActivityEvent({
       action: 'delete',
       entityType: 'permit',
@@ -648,7 +702,7 @@ export async function deletePermit(id: string): Promise<void> {
       targetView: 'daily_count',
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `permits/${id}`);
+    handleFirestoreError(error, OperationType.DELETE, `${MIGRATED_ROOT}/permits/docs/${id}`);
   }
 }
 
@@ -1038,6 +1092,50 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     extraJson: (input.extraJson || '').trim().slice(0, 4000),
   };
 
+  const migSpec = PORTAL_SOURCE_MAP.find((s) => s.module === input.module);
+  const parsedMigEdit = editId ? parseMigratedPortalId(editId) : null;
+  const targetMigCol = parsedMigEdit?.col || migSpec?.col || null;
+
+  if (targetMigCol) {
+    const rawDocId =
+      parsedMigEdit?.rawDocId ||
+      (editId && !editId.startsWith('ent-')
+        ? editId
+        : `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    const returnId = `mig-${targetMigCol}-${rawDocId}`;
+    const migRef = doc(db, MIGRATED_ROOT, targetMigCol, 'docs', rawDocId);
+    const now = serverTimestamp();
+
+    try {
+      await setDoc(
+        migRef,
+        {
+          ...fields,
+          module: input.module,
+          ...(editId ? {} : { createdBy: uid, createdAt: now }),
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      void logActivityEvent({
+        action: editId ? 'update' : 'create',
+        entityType: mapPortalModuleToActivityType(input.module),
+        entityId: returnId,
+        entityCode: input.reference || undefined,
+        summary: `${editId ? 'تعديل' : 'إضافة'} سجل (${input.module}): ${input.title}`,
+        count: Math.max(1, Math.round(Number(input.quantity) || 1)),
+        targetView: input.module,
+      });
+      return returnId;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        editId ? OperationType.UPDATE : OperationType.CREATE,
+        `${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`,
+      );
+    }
+  }
+
   try {
     const batch = writeBatch(db);
     const now = serverTimestamp();
@@ -1144,6 +1242,12 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
 
 export async function deletePortalEntry(id: string): Promise<void> {
   assertWritesAllowed('delete portal entry');
+  const parsedMig = parseMigratedPortalId(id);
+  if (parsedMig) {
+    throw new Error(
+      'السجلات المؤرشفة في migratedLegacy لا تدعم الحذف النهائي حسب قواعد الأمان؛ يمكنك تعديل حالتها إلى «مغلق».',
+    );
+  }
   try {
     const entryRef = doc(db, 'portalEntries', id);
     const snap = await getDoc(entryRef);
@@ -1541,11 +1645,12 @@ export async function saveWorkerAtomic(
     }
 
     const workerRef = doc(db, 'workers', newCode);
+    const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
     const cardRef = doc(db, 'publicCards', newCode);
     const batch = writeBatch(db);
 
     if (isEdit) {
-      batch.update(workerRef, {
+      const workerDetails = {
         ...commonProfile,
         ...extractedFields,
         health: input.health.trim(),
@@ -1554,8 +1659,26 @@ export async function saveWorkerAtomic(
         kin: input.kin.trim(),
         notes: input.notes.trim(),
         ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
-      });
-      batch.update(cardRef, commonProfile);
+      };
+      // Write directly to primary migratedLegacy/workers/docs/{code}
+      batch.set(
+        migWorkerRef,
+        {
+          ...workerDetails,
+          code: newCode,
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      const [rootWorkerSnap, cardSnap] = await Promise.all([getDoc(workerRef), getDoc(cardRef)]);
+      if (rootWorkerSnap.exists()) {
+        const { idCardFrontImage: _omitIdImg, ...rootWorkerDetails } = workerDetails;
+        void _omitIdImg;
+        batch.update(workerRef, rootWorkerDetails);
+      }
+      if (cardSnap.exists()) {
+        batch.update(cardRef, commonProfile);
+      }
       await batch.commit();
       return {
         status: 'updated',
@@ -1565,9 +1688,9 @@ export async function saveWorkerAtomic(
       };
     }
 
-    // 3) Create new worker (strict duplicate code prevention)
-    const existsSnap = await getDoc(workerRef);
-    if (existsSnap.exists()) {
+    // 3) Create new worker (strict duplicate code prevention across migratedLegacy + root)
+    const [migExistsSnap, existsSnap] = await Promise.all([getDoc(migWorkerRef), getDoc(workerRef)]);
+    if (migExistsSnap.exists() || existsSnap.exists()) {
       throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
     }
 
@@ -1578,7 +1701,7 @@ export async function saveWorkerAtomic(
       incidentCount: 0,
       ppeCount: 0,
     };
-    batch.set(workerRef, {
+    const rootNewWorker = {
       ...newCommon,
       ...extractedFields,
       health: input.health.trim(),
@@ -1586,10 +1709,19 @@ export async function saveWorkerAtomic(
       emergency: input.emergency.trim(),
       kin: input.kin.trim(),
       notes: input.notes.trim(),
-      ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
       createdBy: uid,
       createdAt: now,
-    });
+    };
+    batch.set(
+      migWorkerRef,
+      {
+        ...rootNewWorker,
+        ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
+        ...migratedMeta(uid),
+      },
+      { merge: true },
+    );
+    batch.set(workerRef, rootNewWorker);
     batch.set(cardRef, newCommon);
     await batch.commit();
     void logActivityEvent({
@@ -1680,19 +1812,38 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
 
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'records', recordId), {
-      ...publicRec,
-      workerName: workerName.trim() || code,
-    });
-    batch.set(doc(db, 'publicCards', code, 'records', recordId), publicRec);
-    batch.update(doc(db, 'workers', code), {
-      [counterKey]: increment(1),
-      updatedAt: now,
-    });
-    batch.update(doc(db, 'publicCards', code), {
-      [counterKey]: increment(1),
-      updatedAt: now,
-    });
+    if (input.kind === 'training') {
+      batch.set(
+        doc(db, MIGRATED_ROOT, 'train', 'docs', recordId),
+        {
+          ...publicRec,
+          workerName: workerName.trim() || code,
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+    }
+    const [rootWorkerSnap, cardSnap] = await Promise.all([
+      getDoc(doc(db, 'workers', code)),
+      getDoc(doc(db, 'publicCards', code)),
+    ]);
+    if (rootWorkerSnap.exists()) {
+      batch.set(doc(db, 'records', recordId), {
+        ...publicRec,
+        workerName: workerName.trim() || code,
+      });
+      batch.update(doc(db, 'workers', code), {
+        [counterKey]: increment(1),
+        updatedAt: now,
+      });
+    }
+    if (cardSnap.exists()) {
+      batch.set(doc(db, 'publicCards', code, 'records', recordId), publicRec);
+      batch.update(doc(db, 'publicCards', code), {
+        [counterKey]: increment(1),
+        updatedAt: now,
+      });
+    }
     await batch.commit();
     void logActivityEvent({
       action: 'create',
@@ -1703,9 +1854,9 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
       count: Math.max(1, Math.round(Number(input.quantity) || 1)),
       targetView: input.kind,
     });
-    return recordId;
+    return input.kind === 'training' ? `mig-train-${recordId}` : recordId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `records/${recordId}`);
+    handleFirestoreError(error, OperationType.CREATE, `${MIGRATED_ROOT}/train/docs/${recordId}`);
   }
 }
 

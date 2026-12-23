@@ -52,7 +52,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import {
   addRecordAtomic,
   deleteRecordAtomic,
@@ -105,7 +105,6 @@ import { InventoryView } from './InventoryView';
 import { ContractorEvalView } from './ContractorEvalView';
 import { EmployeeFileView } from './EmployeeFileView';
 import { OverviewReportsView } from './OverviewReportsView';
-import { LegacyConnectionBanner } from './LegacyConnectionBanner';
 import { LegacyExplorerView } from './LegacyExplorerView';
 import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { LegacyMigrationToolView } from './LegacyMigrationToolView';
@@ -4411,13 +4410,6 @@ export function AdminDashboard({
               </div>
             </div>
           )}
-          <LegacyConnectionBanner
-            isOwner={
-              Boolean(user.email) &&
-              user.emailVerified === true &&
-              user.email!.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
-            }
-          />
           {actionBanner && (
             <div
               className={`no-print px-4 py-3.5 text-sm rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
