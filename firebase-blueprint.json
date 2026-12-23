@@ -226,6 +226,34 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorName", "actorRole", "action", "entityType", "entityId", "summary", "count", "dateKey", "createdAt"]
+    },
+    "HseTeamDoc": {
+      "title": "HseTeamDoc",
+      "description": "Company or HSE team member document powering the flexible Org Chart and project company directory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "docType": { "type": "string", "enum": ["company", "member"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "workScope": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 250000 },
+        "isPrimaryRmed": { "type": "boolean" },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "roleTitle": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "photoUrl": { "type": "string", "maxLength": 250000 },
+        "reportsTo": { "type": "string", "maxLength": 128 },
+        "nationalId": { "type": "string", "maxLength": 32 },
+        "workerCode": { "type": "string", "maxLength": 64 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "linkedEmail": { "type": "string", "maxLength": 160 },
+        "autoSynced": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "docType", "name"]
     }
   },
   "firestore": {
@@ -276,6 +304,10 @@
     "/activityLogs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Immutable daily activity log entries queried strictly for today (Africa/Cairo) by ADMIN and SUPERVISOR."
+    },
+    "/migratedLegacy/hseTeams/docs/{docId}": {
+      "schema": { "$ref": "#/entities/HseTeamDoc" },
+      "description": "HSE Teams & Companies directory viewable by all users and managed strictly by ADMIN."
     }
   }
 }

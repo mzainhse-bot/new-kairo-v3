@@ -29,6 +29,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  Network,
   Package,
   Pencil,
   Plus,
@@ -52,9 +53,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
   addRecordAtomic,
+  checkIsAdmin,
   deleteRecordAtomic,
   deleteWorkerAtomic,
   loadAdminDashboard,
@@ -109,6 +111,7 @@ import { LegacyExplorerView } from './LegacyExplorerView';
 import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { UsersRolesView } from './UsersRolesView';
+import { HseTeamsView } from './HseTeamsView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
@@ -561,6 +564,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { id: 'supervisors', label: 'لوحة المشرفين ونشاط اليوم', icon: UserCheck },
+      { id: 'hse_teams', label: 'فرق السلامة والشركات (HSE Teams)', icon: Network },
       { id: 'reports', label: 'التقارير', icon: BarChart3 },
       { id: 'profile', label: 'الملف الشخصي', icon: UserIcon },
     ],
@@ -637,6 +641,20 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const [activeView, setActiveView] = useState<NavViewId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [isOwnerOrAdmin, setIsOwnerOrAdmin] = useState<boolean>(
+    () =>
+      Boolean(user.emailVerified) &&
+      user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+  );
+  useEffect(() => {
+    let active = true;
+    void checkIsAdmin(user.uid, user.email, user.emailVerified).then((ok) => {
+      if (active) setIsOwnerOrAdmin(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user.uid, user.email, user.emailVerified]);
   const [publishedSafeManHours, setPublishedSafeManHours] = useState<number | null>(null);
   const [showStatsPublisher, setShowStatsPublisher] = useState(false);
 
@@ -860,6 +878,7 @@ export function AdminDashboard({
   const isDarkGlassView =
     isExecutiveDashboard ||
     activeView === 'supervisors' ||
+    activeView === 'hse_teams' ||
     activeView === 'users_roles' ||
     activeView === 'training' ||
     activeView === 'workers';
@@ -2029,6 +2048,19 @@ export function AdminDashboard({
           portalEntries={portalEntries}
           globalSearch={globalSearch}
           onNavigate={navigate}
+        />
+      );
+    }
+
+    if (activeView === 'hse_teams') {
+      return (
+        <HseTeamsView
+          user={user}
+          isAdmin={isOwnerOrAdmin}
+          permits={permits}
+          records={mergedRecords}
+          portalEntries={portalEntries}
+          globalSearch={globalSearch}
         />
       );
     }
@@ -4312,6 +4344,15 @@ export function AdminDashboard({
               <div className="min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-white truncate">
                   لوحة المشرفين ونشاط اليوم • RMED V3
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEWKAIRO - حي الأعمال والتجزئة • G Developments
+                </div>
+              </div>
+            ) : activeView === 'hse_teams' ? (
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-white truncate">
+                  فرق السلامة والشركات بالمشروع • RMED V3
                 </div>
                 <div className="text-[11px] text-slate-300 truncate">
                   NEWKAIRO - حي الأعمال والتجزئة • G Developments

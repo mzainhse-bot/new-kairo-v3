@@ -47,6 +47,7 @@ import {
 } from './validation';
 import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
+import { syncWorkerToHseTeamIfSafety } from './hseTeamsService';
 import {
   fetchMigratedDocById,
   fetchMigratedDocsSafe,
@@ -1639,6 +1640,19 @@ export async function saveWorkerAtomic(
         { merge: true },
       );
 
+      void syncWorkerToHseTeamIfSafety(
+        {
+          code: newCode,
+          name: input.name.trim(),
+          job: input.job.trim(),
+          company: input.company.trim(),
+          phone: input.phone.trim(),
+          photoUrl: cleanPhoto,
+          nationalId: normalizedNid,
+        },
+        uid,
+      );
+
       return {
         status: 'renamed',
         code: newCode,
@@ -1669,6 +1683,18 @@ export async function saveWorkerAtomic(
           ...migratedMeta(uid),
         },
         { merge: true },
+      );
+      void syncWorkerToHseTeamIfSafety(
+        {
+          code: newCode,
+          name: input.name.trim(),
+          job: input.job.trim(),
+          company: input.company.trim(),
+          phone: input.phone.trim(),
+          photoUrl: cleanPhoto,
+          nationalId: normalizedNid,
+        },
+        uid,
       );
       return {
         status: 'updated',
@@ -1732,6 +1758,19 @@ export async function saveWorkerAtomic(
       count: 1,
       targetView: 'workers',
     });
+
+    void syncWorkerToHseTeamIfSafety(
+      {
+        code: newCode,
+        name: input.name.trim(),
+        job: input.job.trim(),
+        company: input.company.trim(),
+        phone: input.phone.trim(),
+        photoUrl: cleanPhoto,
+        nationalId: normalizedNid,
+      },
+      uid,
+    );
 
     return {
       status: 'created',

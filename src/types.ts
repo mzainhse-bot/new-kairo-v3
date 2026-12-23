@@ -36,6 +36,7 @@ export type PortalModuleId =
 export type NavViewId =
   | 'dashboard'
   | 'supervisors'
+  | 'hse_teams'
   | 'reports'
   | 'workers'
   | 'employee_file'

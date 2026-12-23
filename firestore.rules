@@ -722,6 +722,17 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() <= 160;
     }
 
+    // ---- HSE Teams & Companies Directory (RMED V3) ----
+    // Viewable by all users; create/update/delete strictly restricted to ADMIN.
+    // Never touches rmed-c2cbd.
+    match /migratedLegacy/hseTeams/docs/{docId} {
+      allow get: if isValidLegacyDocId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidLegacyDocId(docId) &&
+        hasNoForbiddenSecrets(incoming());
+      allow delete: if isAdmin() && isValidLegacyDocId(docId);
+    }
+
     match /migratedLegacy/{col}/docs/{docId} {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
         isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))
