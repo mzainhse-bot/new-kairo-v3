@@ -319,7 +319,7 @@ function buildTodayQuery(now: Date = new Date()) {
     collection(db, 'activityLogs'),
     where('createdAt', '>=', Timestamp.fromDate(startOfToday)),
     orderBy('createdAt', 'desc'),
-    limit(250),
+    limit(25),
   );
 }
 

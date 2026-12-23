@@ -3,7 +3,6 @@ import {
   deleteDoc,
   doc,
   documentId,
-  getCountFromServer,
   getDoc,
   getDocs,
   increment,
@@ -49,9 +48,17 @@ import {
 import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
 import {
+  fetchMigratedDocById,
+  fetchMigratedDocsSafe,
   loadMigratedDashboardBundle,
-  runV3CollectionAudit,
+  mapMigratedPermit,
+  mapMigratedPortalDoc,
+  mapMigratedTrainingToRecord,
+  mapMigratedWorker,
+  MIGRATED_ROOT,
+  PORTAL_SOURCE_MAP,
 } from './v3MigratedAdapter';
+export { MIGRATED_ROOT };
 import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
@@ -183,84 +190,105 @@ export interface PaginatedResult<T> {
 }
 
 /**
- * Deterministic cursor-paginated worker query (never loads entire collection).
+ * Primary worker loader reading directly from `migratedLegacy/workers/docs`
+ * (bounded to max 25 docs, 30-min localStorage cache — never scans empty Root).
  */
 export async function loadWorkersPage(
   pageSize: number = PAGE_SIZES.WORKERS,
-  cursor?: QueryDocumentSnapshot | null,
+  _cursor?: QueryDocumentSnapshot | null,
 ): Promise<PaginatedResult<Worker>> {
+  const safeLimit = Math.max(1, Math.min(25, pageSize));
   try {
-    const constraints = cursor
-      ? [orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'), startAfter(cursor), limit(pageSize + 1)]
-      : [orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'), limit(pageSize + 1)];
-    const snap = await getDocs(query(collection(db, 'workers'), ...constraints));
-    recordNetworkQuery(Math.max(1, snap.docs.length));
-    const hasMore = snap.docs.length > pageSize;
-    const sliced = snap.docs.slice(0, pageSize);
+    const res = await cachedFetch<Worker[]>(
+      `v3:migPage:workers:${safeLimit}:v1`,
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      async () => {
+        const docs = await fetchMigratedDocsSafe('workers', safeLimit);
+        return docs.map((d) => mapMigratedWorker(d.id, d.data));
+      },
+      { persistLocal: true },
+    );
     return {
-      items: sliced.map((d) => ({ ...(d.data() as Worker), code: d.id })),
-      hasMore,
-      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+      items: res.data.slice(0, safeLimit),
+      hasMore: res.data.length >= safeLimit,
+      cursor: null,
     };
   } catch (error) {
     if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-    handleFirestoreError(error, OperationType.LIST, 'workers');
+    handleFirestoreError(error, OperationType.LIST, `${MIGRATED_ROOT}/workers/docs`);
   }
 }
 
 /**
- * Targeted paginated worker records query (avoids full-collection scans).
+ * Targeted worker records loader reading directly from `migratedLegacy/train/docs`
+ * and `migratedLegacy/induction/docs` (bounded, 30-min localStorage cache).
  */
 export async function loadWorkerRecordsTargeted(
   workerCode: string,
   pageSize: number = PAGE_SIZES.RECORDS,
-  cursor?: QueryDocumentSnapshot | null,
+  _cursor?: QueryDocumentSnapshot | null,
 ): Promise<PaginatedResult<HseRecord>> {
   const code = normalizeWorkerCode(workerCode);
   if (!code) return { items: [], hasMore: false, cursor: null };
+  const safeLimit = Math.max(1, Math.min(25, pageSize));
   try {
-    const constraints = cursor
-      ? [where('workerCode', '==', code), orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize + 1)]
-      : [where('workerCode', '==', code), orderBy('createdAt', 'desc'), limit(pageSize + 1)];
-    const snap = await getDocs(query(collection(db, 'records'), ...constraints));
-    recordNetworkQuery(Math.max(1, snap.docs.length));
-    const hasMore = snap.docs.length > pageSize;
-    const sliced = snap.docs.slice(0, pageSize);
+    const res = await cachedFetch<HseRecord[]>(
+      `v3:migRecords:${code}:${safeLimit}:v1`,
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      async () => {
+        const [trainDocs, indDocs] = await Promise.all([
+          fetchMigratedDocsSafe('train', safeLimit),
+          fetchMigratedDocsSafe('induction', safeLimit),
+        ]);
+        const mapped = [
+          ...trainDocs.map((d) => mapMigratedTrainingToRecord('train', d.id, d.data)),
+          ...indDocs.map((d) => mapMigratedTrainingToRecord('induction', d.id, d.data)),
+        ];
+        return mapped.filter((r) => normalizeWorkerCode(r.workerCode) === code);
+      },
+      { persistLocal: true },
+    );
     return {
-      items: sliced.map((d) => ({ id: d.id, ...(d.data() as Omit<HseRecord, 'id'>) })),
-      hasMore,
-      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+      items: res.data.slice(0, safeLimit),
+      hasMore: false,
+      cursor: null,
     };
   } catch (error) {
     if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-    handleFirestoreError(error, OperationType.LIST, `records?workerCode=${code}`);
+    handleFirestoreError(error, OperationType.LIST, `${MIGRATED_ROOT}/train/docs`);
   }
 }
 
 /**
- * Targeted paginated module entries loader (loads only the requested module).
+ * Targeted module entries loader reading directly from the module's actual
+ * `migratedLegacy/{collectionName}/docs` path (bounded, 30-min localStorage cache).
  */
 export async function loadPortalModulePage(
   moduleId: PortalModuleId,
   pageSize: number = PAGE_SIZES.PORTAL_ENTRIES,
-  cursor?: QueryDocumentSnapshot | null,
+  _cursor?: QueryDocumentSnapshot | null,
 ): Promise<PaginatedResult<PortalEntry>> {
+  const spec = PORTAL_SOURCE_MAP.find((s) => s.module === moduleId);
+  if (!spec) return { items: [], hasMore: false, cursor: null };
+  const safeLimit = Math.max(1, Math.min(25, pageSize));
   try {
-    const constraints = cursor
-      ? [where('module', '==', moduleId), orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize + 1)]
-      : [where('module', '==', moduleId), orderBy('createdAt', 'desc'), limit(pageSize + 1)];
-    const snap = await getDocs(query(collection(db, 'portalEntries'), ...constraints));
-    recordNetworkQuery(Math.max(1, snap.docs.length));
-    const hasMore = snap.docs.length > pageSize;
-    const sliced = snap.docs.slice(0, pageSize);
+    const res = await cachedFetch<PortalEntry[]>(
+      `v3:migModule:${spec.col}:${safeLimit}:v1`,
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      async () => {
+        const docs = await fetchMigratedDocsSafe(spec.col, safeLimit);
+        return docs.map((d) => mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
+      },
+      { persistLocal: true },
+    );
     return {
-      items: sliced.map((d) => ({ id: d.id, ...(d.data() as Omit<PortalEntry, 'id'>) })),
-      hasMore,
-      cursor: sliced.length ? sliced[sliced.length - 1] : null,
+      items: res.data.slice(0, safeLimit),
+      hasMore: res.data.length >= safeLimit,
+      cursor: null,
     };
   } catch (error) {
     if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-    handleFirestoreError(error, OperationType.LIST, `portalEntries?module=${moduleId}`);
+    handleFirestoreError(error, OperationType.LIST, `${MIGRATED_ROOT}/${spec.col}/docs`);
   }
 }
 
@@ -461,23 +489,19 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
 export async function loadPermitsForDate(date: string, forceRefresh = false): Promise<Permit[]> {
   try {
     const res = await cachedFetch(
-      `permits:date:${date}`,
+      `permits:date:${date}:v2`,
       CACHE_TTL.PERMITS_BY_DATE_MS,
       async () => {
-        const snap = await getDocs(
-          query(collection(db, 'permits'), where('date', '==', date), limit(PAGE_SIZES.PERMITS)),
-        );
-        recordNetworkQuery(Math.max(1, snap.docs.length));
-        return snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Permit, 'id'>),
-        }));
+        const docs = await fetchMigratedDocsSafe('permits', 25);
+        return docs
+          .map((d) => mapMigratedPermit(d.id, d.data))
+          .filter((p) => !date || p.date === date);
       },
       { forceRefresh, persistLocal: true },
     );
     return res.data;
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'permits');
+    handleFirestoreError(error, OperationType.LIST, `${MIGRATED_ROOT}/permits/docs`);
   }
 }
 
@@ -1115,13 +1139,34 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
   records: HseRecord[];
 }> {
   const candidates = buildCodeCandidates(rawCode);
-  const cacheKey = `qr:${candidates[0] || rawCode.trim()}`;
+  const cacheKey = `qr:${candidates[0] || rawCode.trim()}:v2`;
   const res = await cachedFetch(
     cacheKey,
     CACHE_TTL.WORKER_PROFILE_MS,
     async () => {
       for (const code of candidates) {
         try {
+          // 1) Primary source: single-document lookup directly in migratedLegacy/workers/docs/{code}
+          const migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
+          if (migDoc) {
+            const w = mapMigratedWorker(migDoc.id, migDoc.data);
+            const card: PublicCard = {
+              code: w.code,
+              name: w.name,
+              nameEn: w.nameEn,
+              job: w.job,
+              company: w.company,
+              status: w.status,
+              isRehab: w.isRehab,
+              photoUrl: w.photoUrl,
+              trainingCount: w.trainingCount || 0,
+              incidentCount: w.incidentCount || 0,
+              ppeCount: w.ppeCount || 0,
+            };
+            return { card, records: [] as HseRecord[] };
+          }
+
+          // 2) Fallback: publicCards/{code} (1 doc get) if present
           const cardSnap = await getDoc(doc(db, 'publicCards', code));
           recordNetworkQuery(1);
           if (cardSnap.exists()) {
@@ -1140,7 +1185,7 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
           }
         } catch (error) {
           if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-          handleFirestoreError(error, OperationType.GET, `publicCards/${code}`);
+          handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
         }
       }
       return { card: null, records: [] };
@@ -1151,8 +1196,8 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
 }
 
 /**
- * Single-document QR / deep-link lookup for any portal entry (1 read max, 30-min localStorage cache).
- * Avoids loading entire collections when scanning a QR code for NCR, Observations, Accidents, Scaffolds, Lectures, etc.
+ * Single-document QR / deep-link lookup directly in `migratedLegacy/{col}/docs/{docId}`
+ * (or fallback `portalEntries/{id}`), 1 read max with 30-min localStorage cache.
  */
 export async function loadPortalEntryById(
   entryId: string,
@@ -1162,9 +1207,22 @@ export async function loadPortalEntryById(
   if (!cleanId) return null;
   try {
     const res = await cachedFetch<PortalEntry | null>(
-      `portalEntry:${cleanId}`,
+      `portalEntry:${cleanId}:v2`,
       CACHE_TTL.WORKER_PROFILE_MS,
       async () => {
+        if (cleanId.startsWith('mig-')) {
+          const rest = cleanId.slice(4);
+          const sepIdx = rest.indexOf('-');
+          if (sepIdx > 0) {
+            const col = rest.slice(0, sepIdx);
+            const rawDocId = rest.slice(sepIdx + 1);
+            const spec = PORTAL_SOURCE_MAP.find((s) => s.col === col);
+            if (spec) {
+              const migDoc = await fetchMigratedDocById(col, rawDocId, forceRefresh);
+              if (migDoc) return mapMigratedPortalDoc(spec.module, col, migDoc.id, migDoc.data);
+            }
+          }
+        }
         const snap = await getDoc(doc(db, 'portalEntries', cleanId));
         recordNetworkQuery(1);
         if (!snap.exists()) return null;
@@ -1184,9 +1242,11 @@ export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh 
   if (!code) return null;
   try {
     const res = await cachedFetch(
-      `workerPrivate:${code}`,
+      `workerPrivate:${code}:v2`,
       CACHE_TTL.WORKER_PROFILE_MS,
       async () => {
+        const migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
+        if (migDoc) return mapMigratedWorker(migDoc.id, migDoc.data);
         const snap = await getDoc(doc(db, 'workers', code));
         recordNetworkQuery(1);
         if (!snap.exists()) return null;
@@ -1197,7 +1257,7 @@ export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh 
     return res.data;
   } catch (error) {
     if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-    handleFirestoreError(error, OperationType.GET, `workers/${code}`);
+    handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
   }
 }
 

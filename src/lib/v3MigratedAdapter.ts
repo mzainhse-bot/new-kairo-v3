@@ -1,6 +1,8 @@
 import {
   collection,
+  doc,
   getCountFromServer,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -372,13 +374,14 @@ function logAuditToConsole(report: V3AuditReport): void {
   }
 }
 
-async function fetchMigratedDocsSafe(
+export async function fetchMigratedDocsSafe(
   colName: string,
-  maxDocs: number,
+  maxDocs = 25,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
   if (isQuotaCircuitOpen()) return [];
+  const safeLimit = Math.max(1, Math.min(25, maxDocs));
   try {
-    const q = query(collection(db, MIGRATED_ROOT, colName, 'docs'), limit(maxDocs));
+    const q = query(collection(db, MIGRATED_ROOT, colName, 'docs'), limit(safeLimit));
     const snap = await getDocs(q);
     recordNetworkQuery(Math.max(1, snap.size), false);
     return snap.docs.map((d) => ({
@@ -390,6 +393,39 @@ async function fetchMigratedDocsSafe(
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
     }
     return [];
+  }
+}
+
+/**
+ * Single-document reader directly against `migratedLegacy/{colName}/docs/{docId}`
+ * with 30-minute memory + localStorage caching (1 read max on cache miss).
+ */
+export async function fetchMigratedDocById(
+  colName: string,
+  docId: string,
+  forceRefresh = false,
+): Promise<{ id: string; data: Record<string, unknown> } | null> {
+  const cleanCol = colName.trim();
+  const cleanId = docId.trim();
+  if (!cleanCol || !cleanId || isQuotaCircuitOpen()) return null;
+  try {
+    const res = await cachedFetch<{ id: string; data: Record<string, unknown> } | null>(
+      `v3:migDoc:${cleanCol}:${cleanId}:v1`,
+      CACHE_TTL.WORKER_PROFILE_MS,
+      async () => {
+        const snap = await getDoc(doc(db, MIGRATED_ROOT, cleanCol, 'docs', cleanId));
+        recordNetworkQuery(1, false);
+        if (!snap.exists()) return null;
+        return { id: snap.id, data: snap.data() as Record<string, unknown> };
+      },
+      { forceRefresh, persistLocal: true },
+    );
+    return res.data;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    }
+    return null;
   }
 }
 
@@ -498,7 +534,7 @@ export function mapMigratedTrainingToRecord(
   };
 }
 
-function mapMigratedPortalDoc(
+export function mapMigratedPortalDoc(
   module: PortalModuleId,
   sourceCol: string,
   docId: string,
@@ -589,44 +625,44 @@ export interface MigratedDashboardBundle {
   portalEntries: PortalEntry[];
 }
 
-const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap: number }> = [
-  { col: 'ncr', module: 'ncr', cap: 300 },
-  { col: 'observations', module: 'observation', cap: 300 },
-  { col: 'nearMiss', module: 'near_miss', cap: 200 },
-  { col: 'violations', module: 'contractor_violation', cap: 250 },
-  { col: 'employeeViolations', module: 'employee_violation', cap: 250 },
-  { col: 'scaffolds', module: 'scaffolds', cap: 150 },
-  { col: 'powerTools', module: 'power_tools', cap: 150 },
-  { col: 'electricPanels', module: 'electric_panels', cap: 100 },
-  { col: 'fireExtinguishers', module: 'fire_extinguishers', cap: 100 },
-  { col: 'liftingEquipment', module: 'lifting_equipment', cap: 100 },
-  { col: 'heavyEquipment', module: 'heavy_equipment', cap: 100 },
-  { col: 'vehicles', module: 'vehicles', cap: 100 },
-  { col: 'storeTransactions', module: 'store_stock', cap: 150 },
-  { col: 'clinicTransactions', module: 'clinic', cap: 100 },
+export const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap: number }> = [
+  { col: 'ncr', module: 'ncr', cap: 15 },
+  { col: 'observations', module: 'observation', cap: 15 },
+  { col: 'nearMiss', module: 'near_miss', cap: 15 },
+  { col: 'violations', module: 'contractor_violation', cap: 15 },
+  { col: 'employeeViolations', module: 'employee_violation', cap: 15 },
+  { col: 'scaffolds', module: 'scaffolds', cap: 15 },
+  { col: 'powerTools', module: 'power_tools', cap: 15 },
+  { col: 'electricPanels', module: 'electric_panels', cap: 15 },
+  { col: 'fireExtinguishers', module: 'fire_extinguishers', cap: 15 },
+  { col: 'liftingEquipment', module: 'lifting_equipment', cap: 15 },
+  { col: 'heavyEquipment', module: 'heavy_equipment', cap: 15 },
+  { col: 'vehicles', module: 'vehicles', cap: 15 },
+  { col: 'storeTransactions', module: 'store_stock', cap: 15 },
+  { col: 'clinicTransactions', module: 'clinic', cap: 15 },
 ];
 
 /**
  * Fetches & maps real migrated legacy data from V3 `migratedLegacy/{col}/docs`
- * with bounded queries, ZERO automatic `getCountFromServer`, ZERO strict `orderBy`,
- * and 30-minute memory + localStorage caching to protect free-tier quota.
+ * with strict bounded queries (`limit(15)` / `limit(25)`), ZERO automatic `getCountFromServer`,
+ * ZERO strict `orderBy`, and 30-minute memory + localStorage caching to prevent 429 quota exhaustion.
  */
 export async function loadMigratedDashboardBundle(options?: {
   includeClinic?: boolean;
   forceRefresh?: boolean;
 }): Promise<MigratedDashboardBundle> {
   const includeClinic = options?.includeClinic !== false;
-  const cacheKey = includeClinic ? 'v3:migratedBundle:clinic:v1' : 'v3:migratedBundle:noclinic:v1';
+  const cacheKey = includeClinic ? 'v3:migratedBundle:clinic:v2' : 'v3:migratedBundle:noclinic:v2';
 
   const result = await cachedFetch<MigratedDashboardBundle>(
     cacheKey,
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
       const [rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
-        fetchMigratedDocsSafe('workers', 300),
-        fetchMigratedDocsSafe('permits', 250),
-        fetchMigratedDocsSafe('train', 250),
-        fetchMigratedDocsSafe('induction', 250),
+        fetchMigratedDocsSafe('workers', 25),
+        fetchMigratedDocsSafe('permits', 25),
+        fetchMigratedDocsSafe('train', 25),
+        fetchMigratedDocsSafe('induction', 25),
         ...PORTAL_SOURCE_MAP.map((spec) =>
           spec.col === 'clinicTransactions' && !includeClinic
             ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
@@ -665,17 +701,18 @@ export async function loadMigratedDashboardBundle(options?: {
 /**
  * Reads migrated password-free user metadata from `migratedLegacy/users/docs`
  * strictly as read-only pending `VISITOR` rows (ZERO auto-privilege escalation),
- * cached for 30 minutes in memory + localStorage.
+ * bounded to max 25 docs and cached for 30 minutes in memory + localStorage.
  */
 export async function loadMigratedUsersReadOnly(
-  maxDocs = 250,
+  maxDocs = 25,
   forceRefresh = false,
 ): Promise<UserRoleRecord[]> {
+  const safeLimit = Math.max(1, Math.min(25, maxDocs));
   const result = await cachedFetch<UserRoleRecord[]>(
-    `v3:migratedUsers:${maxDocs}:v1`,
+    `v3:migratedUsers:${safeLimit}:v2`,
     CACHE_TTL.USERS_ROLES_MS,
     async () => {
-      const docs = await fetchMigratedDocsSafe('users', maxDocs);
+      const docs = await fetchMigratedDocsSafe('users', safeLimit);
       return docs.map((d) => {
         const raw = d.data;
         const email = asStr(pick(raw, ['email']), 160);

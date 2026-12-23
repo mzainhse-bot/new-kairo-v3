@@ -192,13 +192,13 @@ export async function registerPendingVisitorIfMissing(user: User): Promise<void>
 }
 
 export async function listUserRolesForAdmin(
-  maxDocs = 200,
+  maxDocs = 25,
   forceRefresh = false,
 ): Promise<UserRoleRecord[]> {
   try {
-    const safeLimit = Math.max(1, Math.min(200, maxDocs));
+    const safeLimit = Math.max(1, Math.min(25, maxDocs));
     const result = await cachedFetch<UserRoleRecord[]>(
-      `users:rolesList:${safeLimit}:v1`,
+      `users:rolesList:${safeLimit}:v2`,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
         const q = query(collection(db, 'userRoles'), limit(safeLimit));

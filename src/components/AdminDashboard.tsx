@@ -58,7 +58,6 @@ import {
   deleteRecordAtomic,
   deleteWorkerAtomic,
   loadAdminDashboard,
-  loadDashboardSummaryCounts,
   READ_ONLY_MODE,
   saveQrSettings,
   saveWorkerAtomic,
@@ -746,13 +745,21 @@ export function AdminDashboard({
       setInventoryItems(data.inventoryItems);
       setQrSettings(data.qrSettings);
       onQrSettingsChanged(data.qrSettings);
-      try {
-        const counts = await loadDashboardSummaryCounts(forceRefresh);
-        setSummaryCounts(counts);
-      } catch {
-        // Honest fallback: never fabricate totals if aggregation fails or is blocked by quota
-        setSummaryCounts(null);
-      }
+      setSummaryCounts({
+        workers: data.workers.length,
+        records: data.records.length,
+        permits: data.permits.length,
+        portalEntries: data.portalEntries.length,
+        dailyCounts: data.dailyCounts.length,
+        inventoryItems: data.inventoryItems.length,
+        migratedTotal:
+          data.workers.length +
+          data.records.length +
+          data.permits.length +
+          data.portalEntries.length,
+        source: data.cacheSource,
+        fetchedAt: data.fetchedAt,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات البوابة.');
     } finally {

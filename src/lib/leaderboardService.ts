@@ -467,7 +467,7 @@ export async function loadLeaderboardData({
           const q = query(
             collection(db, 'activityLogs'),
             orderBy('createdAt', 'desc'),
-            limit(500),
+            limit(25),
           );
       const snap = await getDocs(q);
       recordNetworkQuery(Math.max(1, snap.size), false);
@@ -496,7 +496,7 @@ export async function loadLeaderboardData({
   if (isAdmin) {
     const safeRolesPromise = (async () => {
       try {
-        const snap = await getDocs(query(collection(db, 'userRoles'), limit(250)));
+        const snap = await getDocs(query(collection(db, 'userRoles'), limit(25)));
         recordNetworkQuery(Math.max(1, snap.size), false);
         return snap.docs.map((d) => {
           const data = d.data() as Partial<UserRoleRecord>;
@@ -530,7 +530,7 @@ export async function loadLeaderboardData({
 
     const safeProfilesPromise = (async () => {
       try {
-        const snap = await getDocs(query(collection(db, 'userProfiles'), limit(250)));
+        const snap = await getDocs(query(collection(db, 'userProfiles'), limit(25)));
         recordNetworkQuery(Math.max(1, snap.size), false);
         return snap.docs.map((d) => {
           const data = d.data() as Partial<UserProfileDoc>;

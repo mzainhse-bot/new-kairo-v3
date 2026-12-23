@@ -61,11 +61,17 @@ export function handleFirestoreError(
 }
 
 let connectionChecked = false;
+const CONN_CHECK_KEY = 'rmed_conn_check_at_v1';
 
 export async function testConnection(): Promise<void> {
   if (connectionChecked) return;
   connectionChecked = true;
   try {
+    if (typeof localStorage !== 'undefined') {
+      const last = Number(localStorage.getItem(CONN_CHECK_KEY) || '0');
+      if (last && Date.now() - last < 30 * 60 * 1000) return;
+      localStorage.setItem(CONN_CHECK_KEY, String(Date.now()));
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
