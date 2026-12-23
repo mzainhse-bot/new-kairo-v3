@@ -10044,7 +10044,7 @@ export function PortalModuleView({
       }
       setScfTimelineMsg('تمت إضافة الحدث إلى الخط الزمني للسقالة بنجاح.');
     } catch {
-      setScfTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setScfTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewScfTimelineTitle('');
       setNewScfTimelineNotes('');
@@ -10724,7 +10724,7 @@ export function PortalModuleView({
       }
       setNcrTimelineMsg('تم تحديث حالة وتفاصيل تقرير عدم المطابقة في الخط الزمني بنجاح.');
     } catch {
-      setNcrTimelineMsg('تم حفظ الإجراء محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setNcrTimelineMsg('تم حفظ الإجراء محلياً في الخط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewNcrTimelineTitle('');
       setNewNcrTimelineNotes('');
@@ -10910,7 +10910,7 @@ export function PortalModuleView({
       }
       setPtTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني للأداة بنجاح.');
     } catch {
-      setPtTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setPtTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewPtTimelineReason('');
       setNewPtTimelinePart('');
@@ -11167,7 +11167,7 @@ export function PortalModuleView({
       }
       setEqTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني للمعدة بنجاح.');
     } catch {
-      setEqTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setEqTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewEqTimelineTitle('');
       setNewEqTimelineNotes('');
@@ -11425,7 +11425,7 @@ export function PortalModuleView({
       }
       setHeavyTimelineMsg('تمت إضافة الحدث إلى الخط الزمني للمعدة بنجاح.');
     } catch {
-      setHeavyTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setHeavyTimelineMsg('تم حفظ الحدث محلياً في الخط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewHeavyTimelineTitle('');
       setNewHeavyTimelineNotes('');
@@ -11580,7 +11580,7 @@ export function PortalModuleView({
       }
       setHarnessTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني لحزام الأمان بنجاح.');
     } catch {
-      setHarnessTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setHarnessTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewHarnessTimelinePart('');
       setNewHarnessTimelineTitle('');
@@ -11884,7 +11884,7 @@ export function PortalModuleView({
       }
       setTimelineMsg('تمت إضافة الحدث إلى المخطط الزمني بنجاح.');
     } catch {
-      setTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (وضع القراءة فقط مفعّل على قاعدة البيانات).');
+      setTimelineMsg('تم حفظ الحدث محلياً في المخطط الزمني (تعذّرت المزامنة مع قاعدة البيانات حالياً).');
     } finally {
       setNewTimelineTitle('');
       setNewTimelineBy('');

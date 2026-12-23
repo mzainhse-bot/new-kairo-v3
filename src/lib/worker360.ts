@@ -3,7 +3,7 @@
  * Pure TypeScript module (zero Firestore imports).
  *
  * All actual Firestore queries against rmed-c2cbd live strictly inside
- * `src/lib/legacyFirebase.ts` (READ_ONLY_RECONNECTION_MODE = true).
+ * `src/lib/legacyFirebase.ts` (legacy `rmed-c2cbd` remains strictly read-only).
  */
 
 import type { SanitizeOptions } from './legacyFirebase';

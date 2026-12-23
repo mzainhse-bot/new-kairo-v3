@@ -378,7 +378,12 @@ export async function fetchMigratedDocsSafe(
   colName: string,
   maxDocs = 25,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  if (isQuotaCircuitOpen()) return [];
+  if (isQuotaCircuitOpen()) {
+    if (typeof console !== 'undefined') {
+      console.warn(`[RMED V3] Skipping ${MIGRATED_ROOT}/${colName}/docs: live session quota circuit is open.`);
+    }
+    return [];
+  }
   const safeLimit = Math.max(1, Math.min(25, maxDocs));
   try {
     const q = query(collection(db, MIGRATED_ROOT, colName, 'docs'), limit(safeLimit));

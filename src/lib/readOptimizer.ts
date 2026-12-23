@@ -84,59 +84,44 @@ const QUOTA_FLAG_KEY = 'rmed_ro_quota_tripped_v1';
 const CACHE_RESET_MARKER_KEY = 'rmed_cache_reset_v3_done';
 const QUOTA_BREAKER_TTL_MS = 30 * 60 * 1000;
 
-// One-time cleanup of stale empty/zero cache entries & old tripped quota flag
-// left over from earlier 429 bursts so pages immediately re-read migratedLegacy/{col}/docs.
+// Always clear any previously persisted quota-circuit lock from storage on startup
+// so a past HTTP 429 in localStorage/sessionStorage can never silently freeze reads
+// across page refreshes. Live 429 protection remains active in memory per session.
 try {
-  if (typeof localStorage !== 'undefined' && !localStorage.getItem(CACHE_RESET_MARKER_KEY)) {
-    const stalePrefixes = [
-      'dashboard:initialSnapshot:v3',
-      'dashboard:summaryCounts:v3',
-      'v3:migratedBundle:',
-      'v3:migPage:',
-      'v3:migModule:',
-      'v3:migRecords:',
-      'v3:migratedUsers:',
-      'permits:date:',
-      'qr:',
-      'portalEntry:',
-    ];
-    const purgeStore = (store: Storage | undefined) => {
-      if (!store) return;
-      store.removeItem(QUOTA_FLAG_KEY);
-      for (let i = store.length - 1; i >= 0; i--) {
-        const k = store.key(i);
-        if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
-        const inner = k.slice(STORAGE_PREFIX.length);
-        if (stalePrefixes.some((p) => inner.startsWith(p))) {
-          store.removeItem(k);
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem(QUOTA_FLAG_KEY);
+    if (!localStorage.getItem(CACHE_RESET_MARKER_KEY)) {
+      const stalePrefixes = [
+        'dashboard:initialSnapshot:v3',
+        'dashboard:summaryCounts:v3',
+        'v3:migratedBundle:',
+        'v3:migPage:',
+        'v3:migModule:',
+        'v3:migRecords:',
+        'v3:migratedUsers:',
+        'permits:date:',
+        'qr:',
+        'portalEntry:',
+      ];
+      const purgeStore = (store: Storage | undefined) => {
+        if (!store) return;
+        store.removeItem(QUOTA_FLAG_KEY);
+        for (let i = store.length - 1; i >= 0; i--) {
+          const k = store.key(i);
+          if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
+          const inner = k.slice(STORAGE_PREFIX.length);
+          if (stalePrefixes.some((p) => inner.startsWith(p))) {
+            store.removeItem(k);
+          }
         }
-      }
-    };
-    purgeStore(localStorage);
-    purgeStore(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
-    localStorage.setItem(CACHE_RESET_MARKER_KEY, String(Date.now()));
-  }
-} catch {
-  // Ignore storage restrictions
-}
-
-// Restore quota breaker flag (sessionStorage or localStorage, auto-expiring after 30 min)
-// so page refreshes do not immediately re-hammer a quota-exhausted database.
-try {
-  const raw =
-    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(QUOTA_FLAG_KEY) : null) ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem(QUOTA_FLAG_KEY) : null);
-  if (raw) {
-    const parsed = JSON.parse(raw) as { reason?: string; at?: number };
-    const at = typeof parsed.at === 'number' ? parsed.at : 0;
-    if (at && Date.now() - at < QUOTA_BREAKER_TTL_MS) {
-      quotaTripped = true;
-      quotaReason = parsed.reason || 'Quota exceeded (HTTP 429)';
-      quotaTrippedAt = at;
-    } else {
-      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(QUOTA_FLAG_KEY);
-      if (typeof localStorage !== 'undefined') localStorage.removeItem(QUOTA_FLAG_KEY);
+      };
+      purgeStore(localStorage);
+      purgeStore(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
+      localStorage.setItem(CACHE_RESET_MARKER_KEY, String(Date.now()));
     }
+  }
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem(QUOTA_FLAG_KEY);
   }
 } catch {
   // Ignore storage restrictions
@@ -169,17 +154,7 @@ export function tripQuotaCircuit(reason: string): void {
   quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
-  const payload = JSON.stringify({ reason: quotaReason, at: quotaTrippedAt });
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(QUOTA_FLAG_KEY, payload);
-    }
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(QUOTA_FLAG_KEY, payload);
-    }
-  } catch {
-    // Ignore storage error
-  }
+  // Kept strictly in-memory for the current page session (no localStorage lock).
 }
 
 export function resetQuotaCircuitManually(): void {
