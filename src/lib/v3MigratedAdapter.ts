@@ -391,6 +391,8 @@ export async function fetchMigratedDocsSafe(
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    } else if (typeof console !== 'undefined') {
+      console.warn(`[RMED V3] Failed reading ${MIGRATED_ROOT}/${colName}/docs:`, err);
     }
     return [];
   }
@@ -418,7 +420,11 @@ export async function fetchMigratedDocById(
         if (!snap.exists()) return null;
         return { id: snap.id, data: snap.data() as Record<string, unknown> };
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
     );
     return res.data;
   } catch (err) {
@@ -692,7 +698,21 @@ export async function loadMigratedDashboardBundle(options?: {
 
       return { workers, records, permits, portalEntries };
     },
-    { forceRefresh: options?.forceRefresh, persistLocal: true },
+    {
+      forceRefresh: options?.forceRefresh,
+      persistLocal: true,
+      isValidCache: (b) =>
+        b.workers.length > 0 ||
+        b.permits.length > 0 ||
+        b.records.length > 0 ||
+        b.portalEntries.length > 0,
+      shouldCache: (b) =>
+        !isQuotaCircuitOpen() &&
+        (b.workers.length > 0 ||
+          b.permits.length > 0 ||
+          b.records.length > 0 ||
+          b.portalEntries.length > 0),
+    },
   );
 
   return result.data;
@@ -735,7 +755,12 @@ export async function loadMigratedUsersReadOnly(
         };
       });
     },
-    { forceRefresh, persistLocal: true },
+    {
+      forceRefresh,
+      persistLocal: true,
+      isValidCache: (rows) => rows.length > 0,
+      shouldCache: (rows) => !isQuotaCircuitOpen() && rows.length > 0,
+    },
   );
 
   return result.data;

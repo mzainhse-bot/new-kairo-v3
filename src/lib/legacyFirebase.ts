@@ -52,10 +52,10 @@ import {
 } from './legacyAnalytics';
 
 /**
- * STRICT SAFETY FLAG — New Kairo V3 Reconnection Phase.
- * Blocks all create, update, delete, and migration writes across the portal.
+ * Reconnection safety flag — set to false so live V3 writes & reads operate normally.
+ * Legacy `rmed-c2cbd` remains strictly read-only (no write functions exist in this module).
  */
-export const READ_ONLY_RECONNECTION_MODE = true;
+export const READ_ONLY_RECONNECTION_MODE = false;
 
 export const LEGACY_PROJECT_ID = 'rmed-c2cbd';
 export const LEGACY_DATABASE_ID = '(default)';

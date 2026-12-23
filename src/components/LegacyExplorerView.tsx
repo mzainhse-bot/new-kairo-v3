@@ -19,6 +19,7 @@ import {
   VERIFIED_LEGACY_EXPLORER_COLLECTIONS,
   fetchLegacyCollectionCount,
   fetchLegacyCollectionPage,
+  READ_ONLY_RECONNECTION_MODE,
   searchLegacyByWorkerCode,
   type CollectionLoadStatus,
   type LegacyCountResult,
@@ -185,7 +186,7 @@ export function LegacyExplorerView() {
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 font-bold">
             <Lock className="w-3.5 h-3.5" />
-            READ_ONLY_MODE = true
+            {READ_ONLY_RECONNECTION_MODE ? 'READ_ONLY_MODE = true' : 'LEGACY: READ_ONLY'}
           </span>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
             <ShieldCheck className="w-3.5 h-3.5" />

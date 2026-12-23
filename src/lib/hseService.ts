@@ -63,6 +63,7 @@ import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
   cachedFetch,
+  isQuotaCircuitOpen,
   isQuotaError,
   PAGE_SIZES,
   recordNetworkQuery,
@@ -174,7 +175,14 @@ export async function loadDashboardSummaryCounts(
           migrated.portalEntries.length,
       };
     },
-    { forceRefresh, persistLocal: true },
+    {
+      forceRefresh,
+      persistLocal: true,
+      isValidCache: (c) => c.workers > 0 || c.records > 0 || c.permits > 0 || c.portalEntries > 0,
+      shouldCache: (c) =>
+        !isQuotaCircuitOpen() &&
+        (c.workers > 0 || c.records > 0 || c.permits > 0 || c.portalEntries > 0),
+    },
   );
   return {
     ...result.data,
@@ -206,7 +214,11 @@ export async function loadWorkersPage(
         const docs = await fetchMigratedDocsSafe('workers', safeLimit);
         return docs.map((d) => mapMigratedWorker(d.id, d.data));
       },
-      { persistLocal: true },
+      {
+        persistLocal: true,
+        isValidCache: (arr) => arr.length > 0,
+        shouldCache: (arr) => !isQuotaCircuitOpen() && arr.length > 0,
+      },
     );
     return {
       items: res.data.slice(0, safeLimit),
@@ -246,7 +258,10 @@ export async function loadWorkerRecordsTargeted(
         ];
         return mapped.filter((r) => normalizeWorkerCode(r.workerCode) === code);
       },
-      { persistLocal: true },
+      {
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
     );
     return {
       items: res.data.slice(0, safeLimit),
@@ -279,7 +294,11 @@ export async function loadPortalModulePage(
         const docs = await fetchMigratedDocsSafe(spec.col, safeLimit);
         return docs.map((d) => mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
       },
-      { persistLocal: true },
+      {
+        persistLocal: true,
+        isValidCache: (arr) => arr.length > 0,
+        shouldCache: (arr) => !isQuotaCircuitOpen() && arr.length > 0,
+      },
     );
     return {
       items: res.data.slice(0, safeLimit),
@@ -476,7 +495,25 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
 
       return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
     },
-    { forceRefresh: options?.forceRefresh, persistLocal: true },
+    {
+      forceRefresh: options?.forceRefresh,
+      persistLocal: true,
+      isValidCache: (s) =>
+        s.workers.length > 0 ||
+        s.records.length > 0 ||
+        s.permits.length > 0 ||
+        s.portalEntries.length > 0 ||
+        s.dailyCounts.length > 0 ||
+        s.inventoryItems.length > 0,
+      shouldCache: (s) =>
+        !isQuotaCircuitOpen() &&
+        (s.workers.length > 0 ||
+          s.records.length > 0 ||
+          s.permits.length > 0 ||
+          s.portalEntries.length > 0 ||
+          s.dailyCounts.length > 0 ||
+          s.inventoryItems.length > 0),
+    },
   );
 
   return {
@@ -497,7 +534,11 @@ export async function loadPermitsForDate(date: string, forceRefresh = false): Pr
           .map((d) => mapMigratedPermit(d.id, d.data))
           .filter((p) => !date || p.date === date);
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
     );
     return res.data;
   } catch (error) {
@@ -1190,7 +1231,11 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
       }
       return { card: null, records: [] };
     },
-    { forceRefresh, persistLocal: true },
+    {
+      forceRefresh,
+      persistLocal: true,
+      shouldCache: () => !isQuotaCircuitOpen(),
+    },
   );
   return res.data;
 }
@@ -1228,7 +1273,11 @@ export async function loadPortalEntryById(
         if (!snap.exists()) return null;
         return { id: snap.id, ...(snap.data() as Omit<PortalEntry, 'id'>) };
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
     );
     return res.data;
   } catch (error) {

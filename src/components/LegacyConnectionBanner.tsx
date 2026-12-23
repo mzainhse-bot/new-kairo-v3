@@ -14,9 +14,11 @@ import {
   LEGACY_DATABASE_ID,
   LEGACY_PROJECT_ID,
   probeLegacyCollection,
+  READ_ONLY_RECONNECTION_MODE,
   type CollectionLoadResult,
   type CollectionLoadStatus,
 } from '../lib/legacyFirebase';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
   getReadMetrics,
   resetQuotaCircuitManually,
@@ -78,7 +80,7 @@ function renderAuditCellBadge(
   );
 }
 
-export function LegacyConnectionBanner() {
+export function LegacyConnectionBanner({ isOwner }: { isOwner?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [v3Expanded, setV3Expanded] = useState(false);
   const [v3Loading, setV3Loading] = useState(false);
@@ -91,6 +93,13 @@ export function LegacyConnectionBanner() {
   const currentDatabaseId = firebaseConfig.firestoreDatabaseId;
   const isMismatch = currentProjectId !== LEGACY_PROJECT_ID;
   const metrics = getReadMetrics();
+  const resolvedIsOwner =
+    isOwner ??
+    Boolean(
+      auth.currentUser?.email &&
+        auth.currentUser.emailVerified &&
+        auth.currentUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+    );
 
   // Strictly manual trigger ONLY — never auto-runs getCountFromServer on login/mount.
   const runV3Audit = useCallback(async (forceRefresh = true) => {
@@ -134,14 +143,24 @@ export function LegacyConnectionBanner() {
   ).length;
   const upgradeUrl = `https://console.firebase.google.com/project/${currentProjectId}/firestore/databases/${currentDatabaseId}/data?openUpgradeDialog=true`;
 
+  if (!resolvedIsOwner && !metrics.quotaTripped) {
+    return null;
+  }
+
   return (
     <div className="no-print bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-2xl overflow-hidden shadow-lg text-amber-100">
       <div className="px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-start gap-2.5 text-amber-100">
           <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-relaxed">
-            <span className="font-bold text-amber-200">وضع القراءة فقط + حماية الحصة (30m Cache):</span>{' '}
-            تم تعطيل الفحص التلقائي والمسار الجذري الفارغ لتوفير قراءات Firestore.
+            <span className="font-bold text-amber-200">
+              {READ_ONLY_RECONNECTION_MODE
+                ? 'وضع القراءة فقط + حماية الحصة (30m Cache):'
+                : 'لوحة تشخيص المالك + حماية الحصة (30m Cache):'}
+            </span>{' '}
+            {READ_ONLY_RECONNECTION_MODE
+              ? 'تم تعطيل الفحص التلقائي والمسار الجذري الفارغ لتوفير قراءات Firestore.'
+              : 'تُقرأ البيانات من migratedLegacy/{col}/docs مباشرة (حد أقصى 15–25 سجل، بدون onSnapshot تلقائي).'}
             {metrics.quotaTripped && (
               <span className="block mt-1 font-semibold text-rose-200">
                 <AlertTriangle className="w-3.5 h-3.5 inline-block ml-1 -mt-0.5 text-rose-300" />

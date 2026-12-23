@@ -81,7 +81,44 @@ let quotaTrippedAt: number | null = null;
 
 const STORAGE_PREFIX = 'rmed_ro_cache_v2:';
 const QUOTA_FLAG_KEY = 'rmed_ro_quota_tripped_v1';
+const CACHE_RESET_MARKER_KEY = 'rmed_cache_reset_v3_done';
 const QUOTA_BREAKER_TTL_MS = 30 * 60 * 1000;
+
+// One-time cleanup of stale empty/zero cache entries & old tripped quota flag
+// left over from earlier 429 bursts so pages immediately re-read migratedLegacy/{col}/docs.
+try {
+  if (typeof localStorage !== 'undefined' && !localStorage.getItem(CACHE_RESET_MARKER_KEY)) {
+    const stalePrefixes = [
+      'dashboard:initialSnapshot:v3',
+      'dashboard:summaryCounts:v3',
+      'v3:migratedBundle:',
+      'v3:migPage:',
+      'v3:migModule:',
+      'v3:migRecords:',
+      'v3:migratedUsers:',
+      'permits:date:',
+      'qr:',
+      'portalEntry:',
+    ];
+    const purgeStore = (store: Storage | undefined) => {
+      if (!store) return;
+      store.removeItem(QUOTA_FLAG_KEY);
+      for (let i = store.length - 1; i >= 0; i--) {
+        const k = store.key(i);
+        if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
+        const inner = k.slice(STORAGE_PREFIX.length);
+        if (stalePrefixes.some((p) => inner.startsWith(p))) {
+          store.removeItem(k);
+        }
+      }
+    };
+    purgeStore(localStorage);
+    purgeStore(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
+    localStorage.setItem(CACHE_RESET_MARKER_KEY, String(Date.now()));
+  }
+} catch {
+  // Ignore storage restrictions
+}
 
 // Restore quota breaker flag (sessionStorage or localStorage, auto-expiring after 30 min)
 // so page refreshes do not immediately re-hammer a quota-exhausted database.
@@ -301,32 +338,64 @@ export async function cachedFetch<T>(
   key: string,
   ttlMs: number,
   fetcher: () => Promise<T>,
-  options?: { forceRefresh?: boolean; persistSession?: boolean; persistLocal?: boolean },
+  options?: {
+    forceRefresh?: boolean;
+    persistSession?: boolean;
+    persistLocal?: boolean;
+    isValidCache?: (value: T) => boolean;
+    shouldCache?: (value: T) => boolean;
+  },
 ): Promise<CachedResult<T>> {
   const now = Date.now();
   const sStore = typeof sessionStorage !== 'undefined' ? sessionStorage : undefined;
   const lStore = typeof localStorage !== 'undefined' ? localStorage : undefined;
 
+  const isEntryValid = (value: T): boolean => {
+    if (!options?.isValidCache) return true;
+    try {
+      return options.isValidCache(value);
+    } catch {
+      return false;
+    }
+  };
+
   if (!options?.forceRefresh) {
     const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
     if (mem && now < mem.expiresAt) {
-      metrics.cacheHits += 1;
-      return { data: mem.value, source: 'cache', fetchedAt: mem.fetchedAt, expiresAt: mem.expiresAt };
+      if (isEntryValid(mem.value)) {
+        metrics.cacheHits += 1;
+        return { data: mem.value, source: 'cache', fetchedAt: mem.fetchedAt, expiresAt: mem.expiresAt };
+      }
+      memoryCache.delete(key);
     }
     if (options?.persistLocal) {
       const storedLocal = readFromStorage<T>(lStore, key);
       if (storedLocal) {
-        memoryCache.set(key, storedLocal);
-        metrics.cacheHits += 1;
-        return { data: storedLocal.value, source: 'cache', fetchedAt: storedLocal.fetchedAt, expiresAt: storedLocal.expiresAt };
+        if (isEntryValid(storedLocal.value)) {
+          memoryCache.set(key, storedLocal);
+          metrics.cacheHits += 1;
+          return { data: storedLocal.value, source: 'cache', fetchedAt: storedLocal.fetchedAt, expiresAt: storedLocal.expiresAt };
+        }
+        try {
+          lStore?.removeItem(STORAGE_PREFIX + key);
+        } catch {
+          // Ignore storage restrictions
+        }
       }
     }
     if (options?.persistSession) {
       const storedSession = readFromStorage<T>(sStore, key);
       if (storedSession) {
-        memoryCache.set(key, storedSession);
-        metrics.cacheHits += 1;
-        return { data: storedSession.value, source: 'cache', fetchedAt: storedSession.fetchedAt, expiresAt: storedSession.expiresAt };
+        if (isEntryValid(storedSession.value)) {
+          memoryCache.set(key, storedSession);
+          metrics.cacheHits += 1;
+          return { data: storedSession.value, source: 'cache', fetchedAt: storedSession.fetchedAt, expiresAt: storedSession.expiresAt };
+        }
+        try {
+          sStore?.removeItem(STORAGE_PREFIX + key);
+        } catch {
+          // Ignore storage restrictions
+        }
       }
     }
   }
@@ -341,7 +410,7 @@ export async function cachedFetch<T>(
   // On quota circuit open: fall back to stale memory or localStorage cache before failing
   if (quotaTripped) {
     const staleMem = memoryCache.get(key) as CacheEntry<T> | undefined;
-    if (staleMem) {
+    if (staleMem && isEntryValid(staleMem.value)) {
       metrics.cacheHits += 1;
       return { data: staleMem.value, source: 'cache', fetchedAt: staleMem.fetchedAt, expiresAt: staleMem.expiresAt };
     }
@@ -350,7 +419,7 @@ export async function cachedFetch<T>(
         const raw = lStore.getItem(STORAGE_PREFIX + key);
         if (raw) {
           const parsed = JSON.parse(raw) as CacheEntry<T>;
-          if (parsed && 'value' in parsed) {
+          if (parsed && 'value' in parsed && isEntryValid(parsed.value)) {
             memoryCache.set(key, parsed);
             metrics.cacheHits += 1;
             return { data: parsed.value, source: 'cache', fetchedAt: parsed.fetchedAt, expiresAt: parsed.expiresAt };
@@ -366,18 +435,19 @@ export async function cachedFetch<T>(
   const promise = (async (): Promise<CachedResult<T>> => {
     try {
       const data = await fetcher();
-      const entry: CacheEntry<T> = {
-        value: data,
-        fetchedAt: Date.now(),
-        expiresAt: Date.now() + ttlMs,
-      };
-      memoryCache.set(key, entry);
-      if (options?.persistLocal) {
-        writeToStorage(lStore, key, entry);
-      } else if (options?.persistSession) {
-        writeToStorage(sStore, key, entry);
+      const fetchedAt = Date.now();
+      const expiresAt = fetchedAt + ttlMs;
+      const allowCache = options?.shouldCache ? options.shouldCache(data) : true;
+      if (allowCache) {
+        const entry: CacheEntry<T> = { value: data, fetchedAt, expiresAt };
+        memoryCache.set(key, entry);
+        if (options?.persistLocal) {
+          writeToStorage(lStore, key, entry);
+        } else if (options?.persistSession) {
+          writeToStorage(sStore, key, entry);
+        }
       }
-      return { data, source: 'network', fetchedAt: entry.fetchedAt, expiresAt: entry.expiresAt };
+      return { data, source: 'network', fetchedAt, expiresAt };
     } catch (error) {
       if (isQuotaError(error)) {
         tripQuotaCircuit(error instanceof Error ? error.message : String(error));
