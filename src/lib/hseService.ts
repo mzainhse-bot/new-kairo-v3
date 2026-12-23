@@ -66,6 +66,7 @@ import {
   isQuotaCircuitOpen,
   isQuotaError,
   PAGE_SIZES,
+  peekCache,
   recordNetworkQuery,
   tripQuotaCircuit,
 } from './readOptimizer';
@@ -92,6 +93,22 @@ function parseMigratedPortalId(entryId: string): { col: string; rawDocId: string
   const spec = PORTAL_SOURCE_MAP.find((s) => s.col === col);
   if (!spec) return null;
   return { col, rawDocId };
+}
+
+function getCachedWorkersList(): Worker[] {
+  const seen = new Map<string, Worker>();
+  const addList = (list?: Worker[] | null) => {
+    if (!Array.isArray(list)) return;
+    for (const w of list) {
+      if (w && w.code && !seen.has(w.code)) seen.set(w.code, w);
+    }
+  };
+  addList(peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3')?.workers);
+  addList(peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2')?.workers);
+  addList(peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers);
+  addList(peekCache<Worker[]>('v3:migPage:workers:15:v1'));
+  addList(peekCache<Worker[]>('v3:migPage:workers:25:v1'));
+  return Array.from(seen.values());
 }
 
 function assertWritesAllowed(operation: string): void {
@@ -1483,59 +1500,91 @@ export async function saveWorkerAtomic(
   };
 
   try {
-    // 1) Duplicate National ID check (triggers automatic Re-induction notification + log!)
-    const dupQuery = await getDocs(
-      query(collection(db, 'workers'), where('nationalId', '==', normalizedNid), limit(2)),
-    );
-    const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== (oldCode || newCode));
+    // 1) Duplicate National ID check: 30-min local cache FIRST, non-blocking migratedLegacy fallback.
+    //    Never blocks worker save or throws Quota exceeded if the remote lookup fails.
+    const selfCode = oldCode || newCode;
+    const cachedWorkers = getCachedWorkersList();
+    let existingWorker: Worker | null =
+      cachedWorkers.find(
+        (w) =>
+          (w.nationalId || '').trim() === normalizedNid &&
+          (!isEdit || normalizeWorkerCode(w.code) !== selfCode),
+      ) || null;
+    let existingCode = existingWorker ? normalizeWorkerCode(existingWorker.code) : '';
 
-    if (conflictingDoc) {
-      const existingWorker = conflictingDoc.data() as Worker;
-      const existingCode = conflictingDoc.id;
+    if (!existingWorker) {
+      try {
+        const dupQuery = await getDocs(
+          query(
+            collection(db, MIGRATED_ROOT, 'workers', 'docs'),
+            where('nationalId', '==', normalizedNid),
+            limit(2),
+          ),
+        );
+        recordNetworkQuery(Math.max(1, dupQuery.size));
+        const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== selfCode);
+        if (conflictingDoc) {
+          existingWorker = conflictingDoc.data() as Worker;
+          existingCode = conflictingDoc.id;
+        }
+      } catch (dupErr) {
+        if (isQuotaError(dupErr)) {
+          tripQuotaCircuit(dupErr instanceof Error ? dupErr.message : String(dupErr));
+        }
+        if (typeof console !== 'undefined') {
+          console.warn(
+            `[RMED V3] Skipping remote National ID duplicate check on ${MIGRATED_ROOT}/workers/docs (non-blocking):`,
+            dupErr,
+          );
+        }
+      }
+    }
+
+    if (existingWorker && existingCode) {
       const reinductId = `reind-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const today = getTodayIso();
-
-      const batch = writeBatch(db);
-      const rehabRec = {
-        workerCode: existingCode,
-        kind: 'training' as RecordKind,
-        title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
-        subtitle: 'إعادة توعية تلقائية',
-        location: 'مكتب السلامة / البوابة',
-        quantity: 1,
-        date: today,
-        notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
-        createdBy: uid,
-        createdAt: now,
-      };
-      batch.set(doc(db, 'records', reinductId), {
-        ...rehabRec,
-        workerName: existingWorker.name || existingCode,
-      });
-      batch.set(doc(db, 'publicCards', existingCode, 'records', reinductId), rehabRec);
-
       const mergedNotes = existingWorker.notes?.includes('إعادة توعية')
         ? existingWorker.notes
         : `${existingWorker.notes ? `${existingWorker.notes} | ` : ''}تم تفعيل إعادة التوعية تلقائياً بتاريخ ${today}`;
 
-      batch.update(doc(db, 'workers', existingCode), {
-        isRehab: true,
-        notes: mergedNotes.slice(0, 1000),
-        trainingCount: increment(1),
-        updatedAt: now,
-      });
-      batch.update(doc(db, 'publicCards', existingCode), {
-        isRehab: true,
-        trainingCount: increment(1),
-        updatedAt: now,
-      });
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, MIGRATED_ROOT, 'induction', 'docs', reinductId),
+        {
+          workerCode: existingCode,
+          workerName: existingWorker.name || existingCode,
+          kind: 'training' as RecordKind,
+          title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
+          subtitle: 'إعادة توعية تلقائية',
+          location: 'مكتب السلامة / البوابة',
+          quantity: 1,
+          date: today,
+          notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
+          createdBy: uid,
+          createdAt: now,
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      batch.set(
+        doc(db, MIGRATED_ROOT, 'workers', 'docs', existingCode),
+        {
+          code: existingCode,
+          isRehab: true,
+          notes: mergedNotes.slice(0, 1000),
+          trainingCount: Math.max(0, Number(existingWorker.trainingCount) || 0) + 1,
+          updatedAt: now,
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
       await batch.commit();
 
       return {
         status: 'duplicate_rehab',
         code: existingCode,
-        workerName: existingWorker.name,
-        message: `الرقم القومي (${normalizedNid}) مسجل مسبقاً للعامل "${existingWorker.name}" بكود (${existingCode}). تم منع التكرار وتسجيل جلسة إعادة توعية وتفعيل شارة إعادة التأهيل تلقائياً.`,
+        workerName: existingWorker.name || existingCode,
+        message: `الرقم القومي (${normalizedNid}) مسجل مسبقاً للعامل "${existingWorker.name || existingCode}" بكود (${existingCode}). تم منع التكرار وتسجيل جلسة إعادة توعية وتفعيل شارة إعادة التأهيل تلقائياً.`,
       };
     }
 
@@ -1551,103 +1600,54 @@ export async function saveWorkerAtomic(
       updatedAt: now,
     };
 
-    // 2) Edit WITH Code Rename (atomic migration preserving all history & QR link!)
+    // 2) Edit WITH Code Rename directly under migratedLegacy/workers/docs/{newCode}
     if (isEdit && oldCode && oldCode !== newCode) {
-      const targetExists = await getDoc(doc(db, 'workers', newCode));
-      if (targetExists.exists()) {
+      const targetMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
+      const oldMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', oldCode);
+      const cachedOld = cachedWorkers.find((w) => normalizeWorkerCode(w.code) === oldCode);
+      const [targetExists, oldWorkerSnap] = await Promise.all([
+        getDoc(targetMigRef).catch(() => null),
+        getDoc(oldMigRef).catch(() => null),
+      ]);
+      if (targetExists?.exists()) {
         throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
       }
-      const oldWorkerSnap = await getDoc(doc(db, 'workers', oldCode));
-      if (!oldWorkerSnap.exists()) {
+      const oldData = (oldWorkerSnap?.exists() ? (oldWorkerSnap.data() as Worker) : cachedOld) || null;
+      if (!oldData) {
         throw new Error(`لم يتم العثور على العامل الأصلي (${oldCode}).`);
       }
-      const oldData = oldWorkerSnap.data() as Worker;
-      const oldPublicRecs = await getDocs(
-        query(collection(db, 'publicCards', oldCode, 'records'), limit(100)),
-      );
-      const oldAdminRecs = await getDocs(
-        query(collection(db, 'records'), where('workerCode', '==', oldCode), limit(100)),
-      );
 
-      const batch = writeBatch(db);
-      const counters = {
-        trainingCount: oldData.trainingCount || 0,
-        incidentCount: oldData.incidentCount || 0,
-        ppeCount: oldData.ppeCount || 0,
-      };
-      batch.set(doc(db, 'workers', newCode), {
-        ...commonProfile,
-        ...extractedFields,
-        ...counters,
-        code: newCode,
-        health: input.health.trim(),
-        phone: input.phone.trim(),
-        emergency: input.emergency.trim(),
-        kin: input.kin.trim(),
-        notes: input.notes.trim(),
-        ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
-        createdBy: uid,
-        createdAt: now,
-      });
-      batch.set(doc(db, 'publicCards', newCode), {
-        ...commonProfile,
-        ...counters,
-        code: newCode,
-      });
-
-      // Migrate QR-linked subcollection records
-      oldPublicRecs.docs.forEach((d) => {
-        const rd = d.data();
-        batch.set(doc(db, 'publicCards', newCode, 'records', d.id), {
-          ...rd,
-          workerCode: newCode,
+      await setDoc(
+        targetMigRef,
+        {
+          ...commonProfile,
+          ...extractedFields,
+          trainingCount: oldData.trainingCount || 0,
+          incidentCount: oldData.incidentCount || 0,
+          ppeCount: oldData.ppeCount || 0,
+          code: newCode,
+          health: input.health.trim(),
+          phone: input.phone.trim(),
+          emergency: input.emergency.trim(),
+          kin: input.kin.trim(),
+          notes: input.notes.trim(),
+          ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
           createdBy: uid,
           createdAt: now,
-        });
-        batch.delete(d.ref);
-      });
-
-      // Migrate master admin log records (new doc IDs because workerCode & createdAt are immutable on update)
-      oldAdminRecs.docs.forEach((d, idx) => {
-        const rd = d.data();
-        const newRecId = `rec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
-        batch.set(doc(db, 'records', newRecId), {
-          ...rd,
-          workerCode: newCode,
-          workerName: input.name.trim(),
-          createdBy: uid,
-          createdAt: now,
-        });
-        batch.delete(d.ref);
-      });
-
-      // Keep linked portal entries pointing to the new worker code
-      const oldPortalEntries = await getDocs(
-        query(collection(db, 'portalEntries'), where('workerCode', '==', oldCode), limit(100)),
+          ...migratedMeta(uid),
+        },
+        { merge: true },
       );
-      oldPortalEntries.docs.forEach((d) => {
-        batch.update(d.ref, {
-          workerCode: newCode,
-          workerName: input.name.trim(),
-        });
-      });
-
-      batch.delete(doc(db, 'publicCards', oldCode));
-      batch.delete(doc(db, 'workers', oldCode));
-      await batch.commit();
 
       return {
         status: 'renamed',
         code: newCode,
         workerName: input.name.trim(),
-        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode} ونقل جميع سجلاته وربطه بكود QR الجديد.`,
+        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode} في migratedLegacy/workers/docs.`,
       };
     }
 
-    const workerRef = doc(db, 'workers', newCode);
     const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
-    const cardRef = doc(db, 'publicCards', newCode);
-    const batch = writeBatch(db);
 
     if (isEdit) {
       const workerDetails = {
@@ -1661,7 +1661,7 @@ export async function saveWorkerAtomic(
         ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
       };
       // Write directly to primary migratedLegacy/workers/docs/{code}
-      batch.set(
+      await setDoc(
         migWorkerRef,
         {
           ...workerDetails,
@@ -1670,16 +1670,6 @@ export async function saveWorkerAtomic(
         },
         { merge: true },
       );
-      const [rootWorkerSnap, cardSnap] = await Promise.all([getDoc(workerRef), getDoc(cardRef)]);
-      if (rootWorkerSnap.exists()) {
-        const { idCardFrontImage: _omitIdImg, ...rootWorkerDetails } = workerDetails;
-        void _omitIdImg;
-        batch.update(workerRef, rootWorkerDetails);
-      }
-      if (cardSnap.exists()) {
-        batch.update(cardRef, commonProfile);
-      }
-      await batch.commit();
       return {
         status: 'updated',
         code: newCode,
@@ -1688,42 +1678,51 @@ export async function saveWorkerAtomic(
       };
     }
 
-    // 3) Create new worker (strict duplicate code prevention across migratedLegacy + root)
-    const [migExistsSnap, existsSnap] = await Promise.all([getDoc(migWorkerRef), getDoc(workerRef)]);
-    if (migExistsSnap.exists() || existsSnap.exists()) {
+    // 3) Create new worker directly in migratedLegacy/workers/docs/{newCode}
+    //    (duplicate code check uses 30-min cache first, non-blocking remote read fallback)
+    const cachedDupCode = cachedWorkers.some((w) => normalizeWorkerCode(w.code) === newCode);
+    if (cachedDupCode) {
       throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
     }
+    try {
+      const migExistsSnap = await getDoc(migWorkerRef);
+      recordNetworkQuery(1);
+      if (migExistsSnap.exists()) {
+        throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+      }
+    } catch (codeCheckErr) {
+      if (codeCheckErr instanceof Error && codeCheckErr.message.includes('مستخدم بالفعل')) {
+        throw codeCheckErr;
+      }
+      if (isQuotaError(codeCheckErr)) {
+        tripQuotaCircuit(codeCheckErr instanceof Error ? codeCheckErr.message : String(codeCheckErr));
+      }
+      if (typeof console !== 'undefined') {
+        console.warn(
+          `[RMED V3] Skipping remote duplicate code check on ${MIGRATED_ROOT}/workers/docs/${newCode} (non-blocking):`,
+          codeCheckErr,
+        );
+      }
+    }
 
-    const newCommon = {
+    const newWorkerDoc = {
       ...commonProfile,
       code: newCode,
       trainingCount: 0,
       incidentCount: 0,
       ppeCount: 0,
-    };
-    const rootNewWorker = {
-      ...newCommon,
       ...extractedFields,
       health: input.health.trim(),
       phone: input.phone.trim(),
       emergency: input.emergency.trim(),
       kin: input.kin.trim(),
       notes: input.notes.trim(),
+      ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
       createdBy: uid,
       createdAt: now,
+      ...migratedMeta(uid),
     };
-    batch.set(
-      migWorkerRef,
-      {
-        ...rootNewWorker,
-        ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
-        ...migratedMeta(uid),
-      },
-      { merge: true },
-    );
-    batch.set(workerRef, rootNewWorker);
-    batch.set(cardRef, newCommon);
-    await batch.commit();
+    await setDoc(migWorkerRef, newWorkerDoc, { merge: true });
     void logActivityEvent({
       action: 'create',
       entityType: 'worker',
@@ -1750,7 +1749,11 @@ export async function saveWorkerAtomic(
     ) {
       throw error;
     }
-    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, `workers/${newCode}`);
+    handleFirestoreError(
+      error,
+      isEdit ? OperationType.UPDATE : OperationType.CREATE,
+      `${MIGRATED_ROOT}/workers/docs/${newCode}`,
+    );
   }
 }
 
