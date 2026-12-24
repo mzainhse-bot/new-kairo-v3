@@ -31,7 +31,7 @@ export function BadgeCard({
   qrBaseUrl,
   companyLabel = 'HSE MANAGEMENT SYSTEM',
 }: BadgeCardProps) {
-  const qrUrl = buildQrUrl(qrBaseUrl, worker.code);
+  const qrUrl = buildQrUrl(qrBaseUrl, worker.docId || worker.code);
   const displayName = worker.nameEn?.trim() || worker.name;
   const phone = getPrivateField(worker, 'phone');
   const nationalId = getPrivateField(worker, 'nationalId');

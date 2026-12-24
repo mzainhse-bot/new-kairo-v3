@@ -285,6 +285,27 @@ export function updateCacheEntry<T>(
 }
 
 /**
+ * Directly writes a value into memory + optional localStorage cache with TTL.
+ */
+export function setCacheEntry<T>(
+  key: string,
+  value: T,
+  ttlMs: number = THIRTY_MIN_MS,
+  persistLocal = true,
+): void {
+  const now = Date.now();
+  const entry: CacheEntry<T> = {
+    value,
+    fetchedAt: now,
+    expiresAt: now + ttlMs,
+  };
+  memoryCache.set(key, entry);
+  if (persistLocal && typeof localStorage !== 'undefined') {
+    writeToStorage(localStorage, key, entry);
+  }
+}
+
+/**
  * Reads a cached value from memory or localStorage without hitting the network.
  */
 export function peekCache<T>(key: string): T | null {

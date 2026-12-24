@@ -20,17 +20,25 @@ export function normalizeWorkerCode(raw: string): string {
  * (like "rm9751", "9751", or "RM-9751") resolve in 1-2 targeted reads max.
  */
 export function buildCodeCandidates(raw: string): string[] {
-  const cleaned = normalizeWorkerCode(raw);
-  if (!cleaned) return [];
-  const candidates = new Set<string>([cleaned]);
-  const digitsOnly = cleaned.replace(/^RM[-_]*/i, '');
-  if (digitsOnly && digitsOnly !== cleaned) {
-    candidates.add(`RM-${digitsOnly}`);
-    candidates.add(digitsOnly);
-  } else if (/^\d{2,}$/.test(cleaned)) {
-    candidates.add(`RM-${cleaned}`);
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  const candidates = new Set<string>();
+  // Preserve exact raw Firestore docId first (case-sensitive!)
+  if (trimmed.length >= 1 && trimmed.length <= 128 && /^[a-zA-Z0-9_:\-\.]+$/.test(trimmed)) {
+    candidates.add(trimmed);
   }
-  return Array.from(candidates).filter((c) => CODE_PATTERN.test(c));
+  const cleaned = normalizeWorkerCode(trimmed);
+  if (cleaned) {
+    candidates.add(cleaned);
+    const digitsOnly = cleaned.replace(/^RM[-_]*/i, '');
+    if (digitsOnly && digitsOnly !== cleaned) {
+      candidates.add(`RM-${digitsOnly}`);
+      candidates.add(digitsOnly);
+    } else if (/^\d{2,}$/.test(cleaned)) {
+      candidates.add(`RM-${cleaned}`);
+    }
+  }
+  return Array.from(candidates);
 }
 
 export const MAX_PHOTO_DATA_URL_LENGTH = 65000;

@@ -9,7 +9,7 @@ interface BadgePrintStudioProps {
   qrSettings: QrSettings;
   focusedWorkerCode?: string | null;
   onSaveSettings: (baseUrl: string, companyLabel: string) => Promise<void>;
-  onOpenProfile: (code: string) => void;
+  onOpenProfile: (code: string, worker?: Worker) => void;
 }
 
 export function BadgePrintStudio({
@@ -127,7 +127,7 @@ export function BadgePrintStudio({
               className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
             />
             <p className="text-[11px] text-slate-500 mt-1" dir="ltr">
-              مثال الرابط الناتج: {buildQrUrl(baseUrl, workers[0]?.code || 'RM-9751')}
+              مثال الرابط الناتج: {buildQrUrl(baseUrl, workers[0]?.docId || workers[0]?.code || 'RM-9751')}
             </p>
           </div>
 
@@ -257,11 +257,11 @@ export function BadgePrintStudio({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleCopy(worker.code)}
+                      onClick={() => handleCopy(worker.docId || worker.code)}
                       className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0f2a4d] cursor-pointer"
                       title="نسخ رابط QR"
                     >
-                      {copiedCode === worker.code ? (
+                      {copiedCode === (worker.docId || worker.code) ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-emerald-700" />
                           <span className="text-emerald-700">تم النسخ</span>
@@ -275,7 +275,7 @@ export function BadgePrintStudio({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onOpenProfile(worker.code)}
+                      onClick={() => onOpenProfile(worker.docId || worker.code, worker)}
                       className="inline-flex items-center gap-1 text-[#0f2a4d] font-semibold hover:underline cursor-pointer"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />

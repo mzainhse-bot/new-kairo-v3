@@ -29,7 +29,7 @@ interface EmployeeFileViewProps {
   workers: Worker[];
   records: HseRecord[];
   portalEntries: PortalEntry[];
-  onOpenProfile: (code: string) => void;
+  onOpenProfile: (code: string, worker?: Worker) => void;
   onPrintBadge: (code: string) => void;
   /** Authorized roles only (e.g., verified Admin / Medical). Defaults to false. */
   canViewMedical?: boolean;
@@ -277,7 +277,7 @@ export function EmployeeFileView({
             <div className="no-print flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onOpenProfile(worker.code)}
+                onClick={() => onOpenProfile(worker.docId || worker.code, worker)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#0f223d] text-white rounded-lg cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

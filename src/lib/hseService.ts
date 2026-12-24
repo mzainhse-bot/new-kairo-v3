@@ -51,6 +51,7 @@ import { syncWorkerToHseTeamIfSafety } from './hseTeamsService';
 import {
   fetchMigratedDocById,
   fetchMigratedDocsSafe,
+  findCachedWorkerByAnyId,
   loadMigratedDashboardBundle,
   mapMigratedPermit,
   mapMigratedPortalDoc,
@@ -59,7 +60,7 @@ import {
   MIGRATED_ROOT,
   PORTAL_SOURCE_MAP,
 } from './v3MigratedAdapter';
-export { MIGRATED_ROOT };
+export { findCachedWorkerByAnyId, MIGRATED_ROOT };
 import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
@@ -69,6 +70,7 @@ import {
   PAGE_SIZES,
   peekCache,
   recordNetworkQuery,
+  setCacheEntry,
   tripQuotaCircuit,
 } from './readOptimizer';
 
@@ -1293,47 +1295,87 @@ export async function deletePortalEntry(id: string): Promise<void> {
   }
 }
 
+export function workerToPublicCard(w: Worker): PublicCard {
+  return {
+    docId: w.docId || w.code,
+    code: w.code,
+    name: w.name,
+    nameEn: w.nameEn,
+    job: w.job,
+    company: w.company,
+    hireDate: w.hireDate,
+    status: w.status,
+    isRehab: w.isRehab,
+    photoUrl: w.photoUrl,
+    trainingCount: w.trainingCount || 0,
+    incidentCount: w.incidentCount || 0,
+    ppeCount: w.ppeCount || 0,
+    updatedAt: w.updatedAt,
+  };
+}
+
 /**
- * Ultra-low-quota public QR lookup with TTL cache (60s) & targeted subcollection read.
- * Fetches 1 document at /publicCards/{code} and lists ONLY bounded records scoped under it.
+ * Low-read public QR lookup with 3-step resolution:
+ *   Step 1 (0 Reads): initialWorker / 30-min local cache matching id/docId/workerId/code/qrCode/employeeId/nationalId.
+ *   Step 2 (1 Read): direct `getDoc` on `migratedLegacy/workers/docs/{id}`.
+ *   Step 3 (Fallback `limit(1)`): `where(field, '==', id)` on `workerId`, `code`, `qrCode`.
+ * Never caches `null` misses and never reads empty root `workers/{id}`.
  */
-export async function loadPublicQrProfile(rawCode: string, forceRefresh = false): Promise<{
+export async function loadPublicQrProfile(
+  rawCode: string,
+  forceRefresh = false,
+  initialWorker?: Worker | null,
+): Promise<{
   card: PublicCard | null;
   records: HseRecord[];
+  worker?: Worker | null;
 }> {
   const candidates = buildCodeCandidates(rawCode);
-  const cacheKey = `qr:${candidates[0] || rawCode.trim()}:v2`;
-  const res = await cachedFetch(
+  const trimmedRaw = rawCode.trim();
+  const primaryKey = trimmedRaw || candidates[0] || '';
+  if (!primaryKey) return { card: null, records: [], worker: null };
+
+  // Step 1 (0 Reads): instant match from in-memory passed worker or 30-min local cache
+  if (!forceRefresh) {
+    const cachedWorker = initialWorker || findCachedWorkerByAnyId(trimmedRaw) || (() => {
+      for (const c of candidates) {
+        const hit = findCachedWorkerByAnyId(c);
+        if (hit) return hit;
+      }
+      return null;
+    })();
+    if (cachedWorker) {
+      const card = workerToPublicCard(cachedWorker);
+      return { card, records: [], worker: cachedWorker };
+    }
+  }
+
+  const cacheKey = `qr:${primaryKey}:v2`;
+  const res = await cachedFetch<{ card: PublicCard | null; records: HseRecord[]; worker?: Worker | null }>(
     cacheKey,
     CACHE_TTL.WORKER_PROFILE_MS,
     async () => {
-      for (const code of candidates) {
+      const lookupIds = Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
+      for (const code of lookupIds) {
         try {
-          // 1) Primary source: single-document lookup directly in migratedLegacy/workers/docs/{code}
+          // Steps 2 & 3: direct getDoc on migratedLegacy/workers/docs/{code} + bounded limit(1) fallback
           const migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
           if (migDoc) {
             const w = mapMigratedWorker(migDoc.id, migDoc.data);
-            const card: PublicCard = {
-              code: w.code,
-              name: w.name,
-              nameEn: w.nameEn,
-              job: w.job,
-              company: w.company,
-              status: w.status,
-              isRehab: w.isRehab,
-              photoUrl: w.photoUrl,
-              trainingCount: w.trainingCount || 0,
-              incidentCount: w.incidentCount || 0,
-              ppeCount: w.ppeCount || 0,
-            };
-            return { card, records: [] as HseRecord[] };
+            const card = workerToPublicCard(w);
+            const realKey = w.docId || w.code;
+            setCacheEntry(`workerPrivate:${realKey}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
+            if (w.code && w.code !== realKey) {
+              setCacheEntry(`workerPrivate:${w.code}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
+            }
+            return { card, records: [] as HseRecord[], worker: w };
           }
 
-          // 2) Fallback: publicCards/{code} (1 doc get) if present
+          // Secondary fallback strictly for legacy publicCards/{code} (never root workers/{code})
           const cardSnap = await getDoc(doc(db, 'publicCards', code));
           recordNetworkQuery(1);
           if (cardSnap.exists()) {
-            const card = { ...(cardSnap.data() as PublicCard), code: cardSnap.id };
+            const card = { ...(cardSnap.data() as PublicCard), docId: cardSnap.id, code: cardSnap.id };
             const recSnap = await getDocs(
               query(collection(db, 'publicCards', code, 'records'), limit(PAGE_SIZES.RECORDS)),
             );
@@ -1344,19 +1386,20 @@ export async function loadPublicQrProfile(rawCode: string, forceRefresh = false)
                 ...(d.data() as Omit<HseRecord, 'id'>),
               }))
               .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-            return { card, records };
+            return { card, records, worker: null };
           }
         } catch (error) {
           if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
           handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
         }
       }
-      return { card: null, records: [] };
+      return { card: null, records: [], worker: null };
     },
     {
       forceRefresh,
       persistLocal: true,
-      shouldCache: () => !isQuotaCircuitOpen(),
+      isValidCache: (v) => Boolean(v?.card),
+      shouldCache: (v) => Boolean(v?.card) && !isQuotaCircuitOpen(),
     },
   );
   return res.data;
@@ -1408,27 +1451,53 @@ export async function loadPortalEntryById(
   }
 }
 
-export async function loadWorkerPrivateDetails(workerCode: string, forceRefresh = false): Promise<Worker | null> {
-  const code = normalizeWorkerCode(workerCode);
-  if (!code) return null;
+export async function loadWorkerPrivateDetails(
+  workerCode: string,
+  forceRefresh = false,
+  initialWorker?: Worker | null,
+): Promise<Worker | null> {
+  const trimmedRaw = workerCode.trim();
+  const candidates = buildCodeCandidates(trimmedRaw);
+  const lookupIds = Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
+  if (lookupIds.length === 0) return null;
+
+  // Step 1 (0 Reads): instant return from in-memory worker or 30-min local cache
+  if (!forceRefresh) {
+    if (initialWorker) return initialWorker;
+    for (const id of lookupIds) {
+      const cached = findCachedWorkerByAnyId(id);
+      if (cached) return cached;
+    }
+  }
+
   try {
-    const res = await cachedFetch(
-      `workerPrivate:${code}:v2`,
+    const res = await cachedFetch<Worker | null>(
+      `workerPrivate:${trimmedRaw}:v2`,
       CACHE_TTL.WORKER_PROFILE_MS,
       async () => {
-        const migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
-        if (migDoc) return mapMigratedWorker(migDoc.id, migDoc.data);
-        const snap = await getDoc(doc(db, 'workers', code));
-        recordNetworkQuery(1);
-        if (!snap.exists()) return null;
-        return { ...(snap.data() as Worker), code: snap.id };
+        // Strictly read migratedLegacy/workers/docs (NO reads on empty root workers/{id})
+        for (const id of lookupIds) {
+          const migDoc = await fetchMigratedDocById('workers', id, forceRefresh);
+          if (migDoc) {
+            const w = mapMigratedWorker(migDoc.id, migDoc.data);
+            const realKey = w.docId || w.code;
+            setCacheEntry(`workerPrivate:${realKey}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
+            return w;
+          }
+        }
+        return null;
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        isValidCache: (w) => Boolean(w),
+        shouldCache: (w) => Boolean(w) && !isQuotaCircuitOpen(),
+      },
     );
     return res.data;
   } catch (error) {
     if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
-    handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
+    handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${trimmedRaw}`);
   }
 }
 

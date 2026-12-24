@@ -26,8 +26,10 @@ import {
 } from '../types';
 import {
   addRecordAtomic,
+  findCachedWorkerByAnyId,
   loadPublicQrProfile,
   loadWorkerPrivateDetails,
+  workerToPublicCard,
 } from '../lib/hseService';
 import {
   buildQrUrl,
@@ -46,6 +48,7 @@ interface QrProfileViewProps {
   isAdmin: boolean;
   qrBaseUrl: string;
   companyLabel?: string;
+  initialWorker?: Worker | null;
   onSearchCode: (newCode: string) => void;
   onBackHome: () => void;
 }
@@ -55,6 +58,7 @@ export function QrProfileView({
   isAdmin,
   qrBaseUrl,
   companyLabel = 'RMED HSE MANAGEMENT',
+  initialWorker = null,
   onSearchCode,
   onBackHome,
 }: QrProfileViewProps) {
@@ -78,16 +82,31 @@ export function QrProfileView({
     return () => window.removeEventListener('keydown', onKey);
   }, [idCardLightboxOpen]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (forceRefresh = false) => {
     setError(null);
+
+    // Step 1 (0 Reads): instant display from passed in-memory worker or 30-min local cache
+    if (!forceRefresh) {
+      const seed = initialWorker || findCachedWorkerByAnyId(code);
+      if (seed) {
+        setCard(workerToPublicCard(seed));
+        setPrivateWorker(isAdmin ? seed : null);
+        setRecords([]);
+        setLoading(false);
+        return;
+      }
+    }
+
+    setLoading(true);
     setPrivateWorker(null);
     try {
-      const result = await loadPublicQrProfile(code);
+      const result = await loadPublicQrProfile(code, forceRefresh, forceRefresh ? null : initialWorker);
       setCard(result.card);
       setRecords(result.records);
-      if (result.card && isAdmin) {
-        const priv = await loadWorkerPrivateDetails(result.card.code);
+      if (result.worker && isAdmin) {
+        setPrivateWorker(result.worker);
+      } else if (result.card && isAdmin) {
+        const priv = await loadWorkerPrivateDetails(result.card.docId || result.card.code, forceRefresh);
         setPrivateWorker(priv);
       }
     } catch (err) {
@@ -95,11 +114,11 @@ export function QrProfileView({
     } finally {
       setLoading(false);
     }
-  }, [code, isAdmin]);
+  }, [code, isAdmin, initialWorker]);
 
   useEffect(() => {
     setSearchInput(code);
-    void loadData();
+    void loadData(false);
   }, [code, loadData]);
 
   // Zero live onSnapshot listeners: QR profile uses 30-min cached single-document getDoc reads.
@@ -113,7 +132,7 @@ export function QrProfileView({
 
   const handleAddRecord = async (input: RecordFormInput, workerName: string) => {
     await addRecordAtomic(input, workerName);
-    await loadData();
+    await loadData(true);
   };
 
   const localSyncedTrainings: HseRecord[] = (() => {
@@ -150,7 +169,7 @@ export function QrProfileView({
   const incidents = records.filter((r) => r.kind === 'incident');
   const ppes = records.filter((r) => r.kind === 'ppe');
 
-  const qrUrl = card ? buildQrUrl(qrBaseUrl, card.code) : '';
+  const qrUrl = card ? buildQrUrl(qrBaseUrl, card.docId || card.code) : '';
 
   return (
     <div className="rmed-glass-theme relative isolate min-h-screen text-white print:bg-white print:text-slate-900">
@@ -172,7 +191,7 @@ export function QrProfileView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void loadData()}
+                onClick={() => void loadData(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />

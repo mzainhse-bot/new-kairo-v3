@@ -18,7 +18,7 @@ import {
   type PublicPortalStats,
 } from './lib/publicStatsService';
 import type { AppUserRole } from './lib/authErrors';
-import type { QrSettings } from './types';
+import type { QrSettings, Worker } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QrProfileView } from './components/QrProfileView';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -114,6 +114,7 @@ function AppContent() {
   const [lang, setLang] = useState<PortalLang>('ar');
 
   const [activeCode, setActiveCode] = useState<string>(() => readInitialCode());
+  const [activeWorker, setActiveWorker] = useState<Worker | null>(null);
   const [isPublicObs, setIsPublicObs] = useState<boolean>(() => readIsPublicObsMode());
   const [lookupInput, setLookupInput] = useState('');
   const [publicStats, setPublicStats] = useState<PublicPortalStats | null>(null);
@@ -168,18 +169,20 @@ function AppContent() {
   useEffect(() => {
     const handlePopState = () => {
       setActiveCode(readInitialCode());
+      setActiveWorker(null);
       setIsPublicObs(readIsPublicObsMode());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const navigateToCode = (code: string) => {
+  const navigateToCode = (code: string, worker?: Worker) => {
     const trimmed = code.trim();
     if (!trimmed) return;
     const url = new URL(window.location.href);
     url.searchParams.set('code', trimmed);
     window.history.pushState({}, '', url.toString());
+    setActiveWorker(worker || null);
     setActiveCode(trimmed);
   };
 
@@ -188,6 +191,7 @@ function AppContent() {
     url.searchParams.delete('code');
     url.searchParams.delete('id');
     window.history.pushState({}, '', url.toString());
+    setActiveWorker(null);
     setActiveCode('');
   };
 
@@ -216,7 +220,8 @@ function AppContent() {
         isAdmin={isAdmin}
         qrBaseUrl={qrSettings.baseUrl || window.location.origin}
         companyLabel={qrSettings.companyLabel}
-        onSearchCode={navigateToCode}
+        initialWorker={activeWorker}
+        onSearchCode={(nextCode) => navigateToCode(nextCode)}
         onBackHome={navigateHome}
       />
     );

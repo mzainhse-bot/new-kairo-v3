@@ -630,7 +630,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
 
 interface AdminDashboardProps {
   user: User;
-  onOpenProfile: (code: string) => void;
+  onOpenProfile: (code: string, worker?: Worker) => void;
   onQrSettingsChanged: (settings: QrSettings) => void;
 }
 

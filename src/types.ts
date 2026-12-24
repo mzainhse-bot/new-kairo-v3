@@ -55,6 +55,10 @@ export type NavViewId =
   | PortalModuleId;
 
 export interface Worker {
+  docId?: string;
+  workerId?: string;
+  employeeId?: string;
+  qrCode?: string;
   code: string;
   name: string;
   nameEn?: string;
@@ -84,6 +88,7 @@ export interface Worker {
 }
 
 export interface PublicCard {
+  docId?: string;
   code: string;
   name: string;
   nameEn?: string;

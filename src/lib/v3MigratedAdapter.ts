@@ -7,6 +7,7 @@ import {
   limit,
   query,
   Timestamp,
+  where,
 } from 'firebase/firestore';
 import type {
   HseRecord,
@@ -30,7 +31,9 @@ import {
   isQuotaError,
   normalizeLegacyRecord,
   normalizeLegacyStatus,
+  peekCache,
   recordNetworkQuery,
+  setCacheEntry,
   tripQuotaCircuit,
 } from './readOptimizer';
 import type { UserRoleRecord } from './userRolesService';
@@ -403,35 +406,221 @@ export async function fetchMigratedDocsSafe(
   }
 }
 
+function normalizeMatchKey(val: unknown): string {
+  return String(val ?? '').trim().toLowerCase();
+}
+
+function workerMatchesLookup(w: Worker | null | undefined, needleLower: string): boolean {
+  if (!w || !needleLower) return false;
+  const fields = [
+    w.docId,
+    w.workerId,
+    w.code,
+    w.qrCode,
+    w.employeeId,
+    w.nationalId,
+  ];
+  return fields.some((f) => normalizeMatchKey(f) === needleLower);
+}
+
+function rawDocMatchesLookup(
+  docId: string,
+  data: Record<string, unknown> | null | undefined,
+  needleLower: string,
+): boolean {
+  if (!needleLower) return false;
+  if (normalizeMatchKey(docId) === needleLower) return true;
+  if (!data) return false;
+  const keys = [
+    'id',
+    '_legacyDocId',
+    'workerId',
+    'code',
+    'workerCode',
+    'empCode',
+    'employeeCode',
+    'qrCode',
+    'employeeId',
+    'empId',
+    'nationalId',
+    'nid',
+    'idNumber',
+    'NationalID',
+    'national_number',
+  ];
+  return keys.some((k) => normalizeMatchKey(data[k]) === needleLower);
+}
+
 /**
- * Single-document reader directly against `migratedLegacy/{colName}/docs/{docId}`
- * with 30-minute memory + localStorage caching (1 read max on cache miss).
+ * Step 1 (0 Reads): Search all 30-min local cache buckets for a Worker matching
+ * any of: docId, workerId, code, qrCode, employeeId, or nationalId.
+ */
+export function findCachedWorkerByAnyId(rawId: string): Worker | null {
+  const needle = normalizeMatchKey(rawId);
+  if (!needle) return null;
+
+  const listBuckets = [
+    peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3')?.workers,
+    peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2')?.workers,
+    peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers,
+    peekCache<Worker[]>('v3:migPage:workers:15:v1'),
+    peekCache<Worker[]>('v3:migPage:workers:25:v1'),
+  ];
+  for (const list of listBuckets) {
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((w) => workerMatchesLookup(w, needle));
+    if (hit) return hit;
+  }
+
+  // Scan single-doc worker cache entries in localStorage (0 Firestore reads)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+        if (
+          !inner.startsWith('v3:migDoc:workers:') &&
+          !inner.startsWith('workerPrivate:')
+        ) {
+          continue;
+        }
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as { value?: unknown; expiresAt?: number };
+        if (!parsed || (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt)) {
+          continue;
+        }
+        if (inner.startsWith('v3:migDoc:workers:')) {
+          const val = parsed.value as { id?: string; data?: Record<string, unknown> } | null;
+          if (val?.id && val?.data && rawDocMatchesLookup(val.id, val.data, needle)) {
+            return mapMigratedWorker(val.id, val.data);
+          }
+        } else if (inner.startsWith('workerPrivate:')) {
+          const val = parsed.value as Worker | null;
+          if (workerMatchesLookup(val, needle)) return val;
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted/corrupt localStorage
+  }
+
+  return null;
+}
+
+/**
+ * Step 1 (0 Reads) helper returning raw migrated doc from 30-min cache when available.
+ */
+function findCachedMigratedDoc(
+  cleanCol: string,
+  cleanId: string,
+): { id: string; data: Record<string, unknown> } | null {
+  const direct = peekCache<{ id: string; data: Record<string, unknown> }>(
+    `v3:migDoc:${cleanCol}:${cleanId}:v1`,
+  );
+  if (direct?.id && direct?.data) return direct;
+
+  if (cleanCol !== 'workers') return null;
+
+  const needle = normalizeMatchKey(cleanId);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:v3:migDoc:workers:';
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as {
+          value?: { id?: string; data?: Record<string, unknown> } | null;
+          expiresAt?: number;
+        };
+        if (!parsed || (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt)) {
+          continue;
+        }
+        const val = parsed.value;
+        if (val?.id && val?.data && rawDocMatchesLookup(val.id, val.data, needle)) {
+          return { id: val.id, data: val.data };
+        }
+      }
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return null;
+}
+
+/**
+ * 3-step low-read single-document reader against `migratedLegacy/{colName}/docs/{docId}`:
+ *   Step 1 (0 Reads): Check 30-min local cache matching docId/id/workerId/code/qrCode/employeeId/nationalId.
+ *   Step 2 (1 Read): Direct `getDoc` at `migratedLegacy/{colName}/docs/{docId}`.
+ *   Step 3 (Fallback, `limit(1)` only): Query `where(field, '==', value)` with `limit(1)` across
+ *     `['workerId', 'code', 'qrCode']` (for workers) or caller-supplied `fallbackFields`.
+ *   Caches found documents immediately for 30 min under both lookup key & real `doc.id`. Never caches `null`.
  */
 export async function fetchMigratedDocById(
   colName: string,
   docId: string,
   forceRefresh = false,
+  fallbackFields?: string[],
 ): Promise<{ id: string; data: Record<string, unknown> } | null> {
   const cleanCol = colName.trim();
   const cleanId = docId.trim();
   if (!cleanCol || !cleanId || isQuotaCircuitOpen()) return null;
+
+  // Step 1: 0-read cache lookup (unless explicit refresh requested)
+  if (!forceRefresh) {
+    const cachedHit = findCachedMigratedDoc(cleanCol, cleanId);
+    if (cachedHit) return cachedHit;
+  }
+
+  const cacheResult = (hit: { id: string; data: Record<string, unknown> }) => {
+    setCacheEntry(`v3:migDoc:${cleanCol}:${hit.id}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+    if (hit.id !== cleanId) {
+      setCacheEntry(`v3:migDoc:${cleanCol}:${cleanId}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+    }
+  };
+
   try {
-    const res = await cachedFetch<{ id: string; data: Record<string, unknown> } | null>(
-      `v3:migDoc:${cleanCol}:${cleanId}:v1`,
-      CACHE_TTL.WORKER_PROFILE_MS,
-      async () => {
-        const snap = await getDoc(doc(db, MIGRATED_ROOT, cleanCol, 'docs', cleanId));
-        recordNetworkQuery(1, false);
-        if (!snap.exists()) return null;
-        return { id: snap.id, data: snap.data() as Record<string, unknown> };
-      },
-      {
-        forceRefresh,
-        persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
-      },
-    );
-    return res.data;
+    // Step 2: Direct getDoc (1 read)
+    const directSnap = await getDoc(doc(db, MIGRATED_ROOT, cleanCol, 'docs', cleanId));
+    recordNetworkQuery(1, false);
+    if (directSnap.exists()) {
+      const hit = { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
+      cacheResult(hit);
+      return hit;
+    }
+
+    // Step 3: Bounded limit(1) fallback across identity fields
+    const fields =
+      fallbackFields && fallbackFields.length > 0
+        ? fallbackFields
+        : cleanCol === 'workers'
+          ? ['workerId', 'code', 'qrCode']
+          : [];
+
+    if (fields.length > 0) {
+      const valueVariants = Array.from(
+        new Set([cleanId, cleanId.toUpperCase()].filter(Boolean)),
+      );
+      const colRef = collection(db, MIGRATED_ROOT, cleanCol, 'docs');
+      for (const field of fields) {
+        for (const val of valueVariants) {
+          const snap = await getDocs(query(colRef, where(field, '==', val), limit(1)));
+          recordNetworkQuery(Math.max(1, snap.size), false);
+          if (!snap.empty) {
+            const d = snap.docs[0];
+            const hit = { id: d.id, data: d.data() as Record<string, unknown> };
+            cacheResult(hit);
+            return hit;
+          }
+        }
+      }
+    }
+
+    return null;
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
@@ -445,9 +634,16 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     pick(raw, ['code', 'empCode', 'employeeCode', 'workerCode', 'employeeId', '_legacyDocId']),
     40,
   ) || docId;
+  const workerId = asStr(pick(raw, ['workerId', 'empId']), 64) || undefined;
+  const employeeId = asStr(pick(raw, ['employeeId']), 64) || undefined;
+  const qrCode = asStr(pick(raw, ['qrCode', 'qr']), 120) || undefined;
   const name = asStr(pick(raw, ['name', 'fullName', 'employeeName', 'workerName', 'Name']), 120) || code;
   const notes = asStr(pick(raw, ['notes', 'note', 'remarks', 'Notes']), 1000);
   return {
+    docId,
+    workerId,
+    employeeId,
+    qrCode,
     code,
     name,
     nameEn: asStr(pick(raw, ['nameEn', 'fullNameEn', 'englishName']), 120) || undefined,

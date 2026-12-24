@@ -21,7 +21,7 @@ interface InductionViewProps {
   onAddWorker: () => void;
   onEditWorker: (worker: Worker) => void;
   onDeleteWorker: (worker: Worker) => void;
-  onOpenProfile: (code: string) => void;
+  onOpenProfile: (code: string, worker?: Worker) => void;
   onPrintBadge: (code: string) => void;
 }
 
@@ -341,7 +341,7 @@ export function InductionView({
                       <div className="flex items-center justify-end gap-1 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => onOpenProfile(worker.code)}
+                          onClick={() => onOpenProfile(worker.docId || worker.code, worker)}
                           className="p-2 text-[#0f223d] hover:bg-slate-100 rounded-lg cursor-pointer"
                           title="فتح ملف الـ QR"
                         >
