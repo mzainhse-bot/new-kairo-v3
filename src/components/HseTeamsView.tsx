@@ -409,7 +409,11 @@ export function HseTeamsView({
     }
   }, []);
 
+  const didInitTeamsRef = useRef(false);
+
   useEffect(() => {
+    if (didInitTeamsRef.current) return;
+    didInitTeamsRef.current = true;
     void fetchTeams(false);
   }, [fetchTeams]);
 

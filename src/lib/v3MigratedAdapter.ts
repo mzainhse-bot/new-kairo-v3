@@ -32,6 +32,8 @@ import {
   normalizeLegacyRecord,
   normalizeLegacyStatus,
   peekCache,
+  QUOTA_EXCEEDED_MESSAGE_AR,
+  QuotaExceededError,
   recordNetworkQuery,
   setCacheEntry,
   tripQuotaCircuit,
@@ -304,6 +306,7 @@ export async function runV3CollectionAudit(options?: {
     try {
       const snap = await getCountFromServer(collection(db, ...segments));
       const count = snap.data().count;
+      recordNetworkQuery(1, true, label, 'getCountFromServer');
       return {
         path: label,
         count,
@@ -343,7 +346,6 @@ export async function runV3CollectionAudit(options?: {
         await checkPath([MIGRATED_ROOT, col, 'docs'], `${MIGRATED_ROOT}/${col}/docs`),
       );
     }
-    recordNetworkQuery(rootCounts.length + migratedCounts.length, true);
 
     const report: V3AuditReport = {
       checkedAt: new Date().toISOString(),
@@ -386,29 +388,55 @@ function logAuditToConsole(report: V3AuditReport): void {
 export async function fetchMigratedDocsSafe(
   colName: string,
   maxDocs = 25,
+  forceRefresh = false,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  const cleanCol = colName.trim();
+  const safeLimit = Math.max(1, Math.min(25, maxDocs));
+  const colCacheKey = `v3:migCol:${cleanCol}:${safeLimit}:v1`;
+
+  // Unified 60-min localStorage cache per migratedLegacy collection (0 Reads on refresh/reopen)
+  if (!forceRefresh) {
+    const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey);
+    if (Array.isArray(cached)) {
+      return cached;
+    }
+  }
+
   if (isQuotaCircuitOpen()) {
     if (typeof console !== 'undefined') {
-      console.warn(`[RMED V3] Skipping ${MIGRATED_ROOT}/${colName}/docs: live session quota circuit is open.`);
+      console.warn(`[RMED V3] Skipping ${MIGRATED_ROOT}/${cleanCol}/docs: session quota guard active.`);
     }
-    return [];
+    return peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [];
   }
-  const safeLimit = Math.max(1, Math.min(25, maxDocs));
+
   try {
-    const q = query(collection(db, MIGRATED_ROOT, colName, 'docs'), limit(safeLimit));
-    const snap = await getDocs(q);
-    recordNetworkQuery(Math.max(1, snap.size), false);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      data: d.data() as Record<string, unknown>,
-    }));
+    const res = await cachedFetch<Array<{ id: string; data: Record<string, unknown> }>>(
+      colCacheKey,
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      async () => {
+        const q = query(collection(db, MIGRATED_ROOT, cleanCol, 'docs'), limit(safeLimit));
+        const snap = await getDocs(q);
+        recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${cleanCol}/docs`, 'getDocs');
+        return snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as Record<string, unknown>,
+        }));
+      },
+      {
+        forceRefresh,
+        persistLocal: true,
+        // Cache even legitimate empty collections for 60 min so we don't re-query them on every load
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
+    );
+    return res.data;
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
     } else if (typeof console !== 'undefined') {
-      console.warn(`[RMED V3] Failed reading ${MIGRATED_ROOT}/${colName}/docs:`, err);
+      console.warn(`[RMED V3] Failed reading ${MIGRATED_ROOT}/${cleanCol}/docs:`, err);
     }
-    return [];
+    return peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [];
   }
 }
 
@@ -419,6 +447,7 @@ function normalizeMatchKey(val: unknown): string {
 function workerMatchesLookup(w: Worker | null | undefined, needleLower: string): boolean {
   if (!w || !needleLower) return false;
   const fields = [
+    (w as Worker & { id?: string }).id,
     w.docId,
     w.legacyId,
     w.workerId,
@@ -440,6 +469,7 @@ function rawDocMatchesLookup(
   if (!data) return false;
   const keys = [
     'id',
+    'docId',
     '_legacyDocId',
     'legacyId',
     'workerId',
@@ -462,8 +492,8 @@ function rawDocMatchesLookup(
 }
 
 /**
- * Step 1 (0 Reads): Search all 30-min local cache buckets for a Worker matching
- * any legacy/new QR URL or identifier: docId, legacyId, workerId, code, qrCode, employeeId, or nationalId.
+ * Step 1 (0 Reads): Search all 60-min local cache buckets for a Worker matching
+ * any legacy/new QR URL or identifier: id, docId, workerId, code, qrCode, employeeId, nationalId, or legacyId.
  */
 export function findCachedWorkerByAnyId(rawId: string): Worker | null {
   const token = extractQrLookupToken(rawId);
@@ -483,7 +513,7 @@ export function findCachedWorkerByAnyId(rawId: string): Worker | null {
     if (hit) return hit;
   }
 
-  // Scan single-doc worker cache entries in localStorage (0 Firestore reads)
+  // Scan ALL single-doc, unified col-cache, and QR worker cache entries in localStorage (0 Firestore reads)
   try {
     if (typeof localStorage !== 'undefined') {
       const prefix = 'rmed_ro_cache_v2:';
@@ -493,7 +523,9 @@ export function findCachedWorkerByAnyId(rawId: string): Worker | null {
         const inner = k.slice(prefix.length);
         if (
           !inner.startsWith('v3:migDoc:workers:') &&
-          !inner.startsWith('workerPrivate:')
+          !inner.startsWith('v3:migCol:workers:') &&
+          !inner.startsWith('workerPrivate:') &&
+          !inner.startsWith('qr:')
         ) {
           continue;
         }
@@ -508,9 +540,18 @@ export function findCachedWorkerByAnyId(rawId: string): Worker | null {
           if (val?.id && val?.data && rawDocMatchesLookup(val.id, val.data, needle)) {
             return mapMigratedWorker(val.id, val.data);
           }
+        } else if (inner.startsWith('v3:migCol:workers:')) {
+          const arr = parsed.value as Array<{ id?: string; data?: Record<string, unknown> }> | null;
+          if (Array.isArray(arr)) {
+            const hit = arr.find((d) => d?.id && d?.data && rawDocMatchesLookup(d.id, d.data, needle));
+            if (hit?.id && hit?.data) return mapMigratedWorker(hit.id, hit.data);
+          }
         } else if (inner.startsWith('workerPrivate:')) {
           const val = parsed.value as Worker | null;
           if (workerMatchesLookup(val, needle)) return val;
+        } else if (inner.startsWith('qr:')) {
+          const val = parsed.value as { worker?: Worker | null } | null;
+          if (workerMatchesLookup(val?.worker, needle)) return val!.worker!;
         }
       }
     }
@@ -565,11 +606,12 @@ function findCachedMigratedDoc(
 
 /**
  * 3-step low-read single-document reader against `migratedLegacy/{colName}/docs/{docId}`:
- *   Step 1 (0 Reads): Check 30-min local cache matching docId/id/workerId/code/qrCode/employeeId/nationalId.
+ *   Step 1 (0 Reads): Check 60-min local cache matching id/docId/workerId/code/qrCode/employeeId/nationalId/legacyId.
  *   Step 2 (1 Read): Direct `getDoc` at `migratedLegacy/{colName}/docs/{docId}`.
  *   Step 3 (Fallback, `limit(1)` only): Query `where(field, '==', value)` with `limit(1)` across
- *     `['workerId', 'code', 'qrCode']` (for workers) or caller-supplied `fallbackFields`.
- *   Caches found documents immediately for 30 min under both lookup key & real `doc.id`. Never caches `null`.
+ *     `['workerId', 'qrCode', 'code', 'nationalId']` (for workers) or caller-supplied `fallbackFields`.
+ *   Caches found documents immediately for 60 min under both lookup key & real `doc.id`.
+ *   Throws QuotaExceededError on HTTP 429 / resource-exhausted so UI NEVER shows "العامل غير موجود" on quota errors!
  */
 export async function fetchMigratedDocById(
   colName: string,
@@ -580,12 +622,16 @@ export async function fetchMigratedDocById(
   const cleanCol = colName.trim();
   const extracted = cleanCol === 'workers' ? extractQrLookupToken(docId) : docId.trim();
   const cleanId = (extracted || docId).trim();
-  if (!cleanCol || !cleanId || isQuotaCircuitOpen()) return null;
+  if (!cleanCol || !cleanId) return null;
 
   // Step 1: 0-read cache lookup (unless explicit refresh requested)
   if (!forceRefresh) {
     const cachedHit = findCachedMigratedDoc(cleanCol, cleanId);
     if (cachedHit) return cachedHit;
+  }
+
+  if (isQuotaCircuitOpen()) {
+    throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
   }
 
   const cacheResult = (hit: { id: string; data: Record<string, unknown> }) => {
@@ -598,36 +644,34 @@ export async function fetchMigratedDocById(
   try {
     // Step 2: Direct getDoc (1 read)
     const directSnap = await getDoc(doc(db, MIGRATED_ROOT, cleanCol, 'docs', cleanId));
-    recordNetworkQuery(1, false);
+    recordNetworkQuery(1, false, `${MIGRATED_ROOT}/${cleanCol}/docs/${cleanId}`, 'getDoc');
     if (directSnap.exists()) {
       const hit = { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
       cacheResult(hit);
       return hit;
     }
 
-    // Step 3: Bounded limit(1) fallback across ALL legacy & new identity fields
+    // Step 3: Bounded limit(1) fallback across workerId / qrCode / code / nationalId
     const fields =
       fallbackFields && fallbackFields.length > 0
         ? fallbackFields
         : cleanCol === 'workers'
-          ? ['workerId', 'code', 'qrCode', 'nationalId', 'legacyId']
+          ? ['workerId', 'qrCode', 'code', 'nationalId']
           : [];
 
     if (fields.length > 0) {
-      const valueVariants = Array.from(
-        new Set([cleanId, cleanId.toUpperCase()].filter(Boolean)),
-      );
       const colRef = collection(db, MIGRATED_ROOT, cleanCol, 'docs');
       for (const field of fields) {
-        for (const val of valueVariants) {
-          const snap = await getDocs(query(colRef, where(field, '==', val), limit(1)));
-          recordNetworkQuery(Math.max(1, snap.size), false);
-          if (!snap.empty) {
-            const d = snap.docs[0];
-            const hit = { id: d.id, data: d.data() as Record<string, unknown> };
-            cacheResult(hit);
-            return hit;
-          }
+        if (isQuotaCircuitOpen()) {
+          throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+        }
+        const snap = await getDocs(query(colRef, where(field, '==', cleanId), limit(1)));
+        recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${cleanCol}/docs`, `where(${field}, limit 1)`);
+        if (!snap.empty) {
+          const d = snap.docs[0];
+          const hit = { id: d.id, data: d.data() as Record<string, unknown> };
+          cacheResult(hit);
+          return hit;
         }
       }
     }
@@ -636,8 +680,9 @@ export async function fetchMigratedDocById(
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+      throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
     }
-    return null;
+    throw err;
   }
 }
 
@@ -891,14 +936,14 @@ export async function loadMigratedDashboardBundle(options?: {
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
       const [rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
-        fetchMigratedDocsSafe('workers', 25),
-        fetchMigratedDocsSafe('permits', 25),
-        fetchMigratedDocsSafe('train', 25),
-        fetchMigratedDocsSafe('induction', 25),
+        fetchMigratedDocsSafe('workers', 25, options?.forceRefresh),
+        fetchMigratedDocsSafe('permits', 25, options?.forceRefresh),
+        fetchMigratedDocsSafe('train', 25, options?.forceRefresh),
+        fetchMigratedDocsSafe('induction', 25, options?.forceRefresh),
         ...PORTAL_SOURCE_MAP.map((spec) =>
           spec.col === 'clinicTransactions' && !includeClinic
             ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
-            : fetchMigratedDocsSafe(spec.col, spec.cap),
+            : fetchMigratedDocsSafe(spec.col, spec.cap, options?.forceRefresh),
         ),
       ]);
 
@@ -958,7 +1003,7 @@ export async function loadMigratedUsersReadOnly(
     `v3:migratedUsers:${safeLimit}:v2`,
     CACHE_TTL.USERS_ROLES_MS,
     async () => {
-      const docs = await fetchMigratedDocsSafe('users', safeLimit);
+      const docs = await fetchMigratedDocsSafe('users', safeLimit, forceRefresh);
       return docs.map((d) => {
         const raw = d.data;
         const email = asStr(pick(raw, ['email']), 160);
@@ -1326,64 +1371,48 @@ export async function loadWorker360FromMigrated(
     collected.set(item.id, item);
   }
 
-  // Targeted bounded queries against migratedLegacy/{col}/docs (limit 15 per query, 0 onSnapshot)
+  // Targeted bounded queries against migratedLegacy/{col}/docs ONLY when cache is cold
+  // (Strictly capped: max 1 query per core collection + 60-min per-query cache to prevent quota exhaustion)
   if (!isQuotaCircuitOpen()) {
-    const idTokens = Array.from(
-      new Set(
-        [worker.code, worker.workerId, worker.employeeId, worker.qrCode, worker.nationalId, worker.legacyId, worker.docId]
-          .map((v) => String(v || '').trim())
-          .filter(Boolean),
-      ),
-    );
-    const coreSources = WORKER_360_MIGRATED_SOURCES.filter((s) => {
-      if (s.isMedical && !includeClinic) return false;
-      // Scan core worker-linked collections by default; asset collections only if worker has explicit ID
-      return s.allowNameFallback || idTokens.length > 0;
-    }).slice(0, forceRefresh ? 18 : 11);
+    const probeVal = (worker.code || worker.workerId || worker.nationalId || '').trim();
+    const probeFieldHint = worker.code
+      ? 'code'
+      : worker.workerId
+        ? 'workerId'
+        : worker.nationalId
+          ? 'nationalId'
+          : '';
+    if (probeVal) {
+      const coreSources = WORKER_360_MIGRATED_SOURCES.filter((s) => {
+        if (s.isMedical && !includeClinic) return false;
+        return s.allowNameFallback;
+      }).slice(0, forceRefresh ? 10 : 6);
 
-    await Promise.all(
-      coreSources.map(async (src) => {
+      for (const src of coreSources) {
+        if (isQuotaCircuitOpen()) break;
         sourcesScanned.push(src.col);
-        const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
-        const colCacheKey = `v3:mig360Col:${src.col}:25:v1`;
+        const targetField =
+          probeFieldHint && src.queryFields.includes(probeFieldHint)
+            ? probeFieldHint
+            : src.queryFields[0];
+        if (!targetField) continue;
+
+        const queryCacheKey = `v3:mig360Q:${src.col}:${targetField}:${probeVal.toLowerCase()}:v1`;
         try {
-          // Prefer 30-min cached sample of the collection first (0 reads after first worker!)
           let docs = !forceRefresh
-            ? peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey)
+            ? peekCache<Array<{ id: string; data: Record<string, unknown> }>>(queryCacheKey)
             : null;
           if (!docs) {
-            // Bounded targeted equality queries first when worker has code/workerId/nationalId
-            const hitMap = new Map<string, Record<string, unknown>>();
-            const probeVal = (worker.code || worker.workerId || '').trim();
-            if (probeVal) {
-              for (const field of src.queryFields.slice(0, 2)) {
-                try {
-                  const snap = await getDocs(query(colRef, where(field, '==', probeVal), limit(15)));
-                  recordNetworkQuery(Math.max(1, snap.size), false);
-                  snap.docs.forEach((d) => hitMap.set(d.id, d.data() as Record<string, unknown>));
-                } catch (qErr) {
-                  if (isQuotaError(qErr)) {
-                    tripQuotaCircuit(qErr instanceof Error ? qErr.message : String(qErr));
-                    return;
-                  }
-                }
-              }
-            }
-            if (worker.nationalId?.trim() && src.queryFields.includes('nationalId')) {
-              try {
-                const nidSnap = await getDocs(
-                  query(colRef, where('nationalId', '==', worker.nationalId.trim()), limit(15)),
-                );
-                recordNetworkQuery(Math.max(1, nidSnap.size), false);
-                nidSnap.docs.forEach((d) => hitMap.set(d.id, d.data() as Record<string, unknown>));
-              } catch (qErr) {
-                if (isQuotaError(qErr)) {
-                  tripQuotaCircuit(qErr instanceof Error ? qErr.message : String(qErr));
-                  return;
-                }
-              }
-            }
-            docs = Array.from(hitMap.entries()).map(([id, data]) => ({ id, data }));
+            const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
+            const snap = await getDocs(query(colRef, where(targetField, '==', probeVal), limit(15)));
+            recordNetworkQuery(
+              Math.max(1, snap.size),
+              false,
+              `${MIGRATED_ROOT}/${src.col}/docs`,
+              `worker360:${targetField}`,
+            );
+            docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+            setCacheEntry(queryCacheKey, docs, CACHE_TTL.WORKER_PROFILE_MS, true);
           }
 
           for (const d of docs) {
@@ -1400,10 +1429,11 @@ export async function loadWorker360FromMigrated(
         } catch (err) {
           if (isQuotaError(err)) {
             tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+            break;
           }
         }
-      }),
-    );
+      }
+    }
   }
 
   const items = Array.from(collected.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));

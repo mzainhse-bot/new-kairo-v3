@@ -348,7 +348,7 @@ export async function loadHseTeams(forceRefresh = false): Promise<{
     async () => {
       const colRef = collection(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs');
       const snap = await getDocs(query(colRef, limit(250)));
-      recordNetworkQuery(Math.max(1, snap.size));
+      recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs`, 'getDocs');
 
       const companies: HseCompany[] = [];
       const members: HseTeamMember[] = [];

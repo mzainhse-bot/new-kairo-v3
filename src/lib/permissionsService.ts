@@ -387,7 +387,7 @@ export async function loadPermissionsMatrix(forceRefresh = false): Promise<Permi
         const snap = await getDoc(
           doc(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs', PERMISSIONS_MATRIX_DOC_ID),
         );
-        recordNetworkQuery(1, false);
+        recordNetworkQuery(1, false, `${MIGRATED_ROOT}/${USER_ROLES_MIGRATED_COL}/docs/${PERMISSIONS_MATRIX_DOC_ID}`, 'getDoc');
         if (!snap.exists()) return DEFAULT_PERMISSIONS_MATRIX;
         const data = snap.data() as { matrix?: unknown };
         return sanitizePermissionsMatrix(data?.matrix ?? data);
@@ -482,7 +482,7 @@ export async function loadManagedUsersWithRoles(forceRefresh = false): Promise<{
         getDocs(query(collection(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs'), limit(100))).catch(() => null),
       ]);
       if (overrideSnap) {
-        recordNetworkQuery(Math.max(1, overrideSnap.size), false);
+        recordNetworkQuery(Math.max(1, overrideSnap.size), false, `${MIGRATED_ROOT}/${USER_ROLES_MIGRATED_COL}/docs`, 'getDocs');
       }
 
       const overridesByKey = new Map<string, Record<string, unknown>>();

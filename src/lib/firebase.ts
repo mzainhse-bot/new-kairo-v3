@@ -69,9 +69,10 @@ export async function testConnection(): Promise<void> {
   try {
     if (typeof localStorage !== 'undefined') {
       const last = Number(localStorage.getItem(CONN_CHECK_KEY) || '0');
-      if (last && Date.now() - last < 30 * 60 * 1000) return;
+      if (last && Date.now() - last < 60 * 60 * 1000) return;
       localStorage.setItem(CONN_CHECK_KEY, String(Date.now()));
     }
+    console.log('[READ COUNT] Collection: test/connection | Docs: 1 | Op: getDocFromServer');
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {

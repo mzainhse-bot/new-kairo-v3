@@ -8,6 +8,11 @@ import {
   type Worker,
 } from '../types';
 import type { DashboardSummaryCounts } from './hseService';
+import {
+  calcRecordSafeHours,
+  computeSafeManHoursWithBaseline,
+  type ProjectBaselineValues,
+} from './baselineService';
 
 export interface MonthlyDelta {
   currentMonthCount: number;
@@ -120,7 +125,10 @@ export interface ExecutiveDashboardData {
   };
   safeHours: {
     total: number;
-    source: 'published' | 'dailyCounts' | 'none';
+    source: 'baseline' | 'published' | 'dailyCounts' | 'none';
+    baselineHours: number;
+    addedSinceBaseline: number;
+    baselineDate: string;
     weeklyAdded: number;
     sparkline: number[];
     sparklineLabels: string[];
@@ -171,12 +179,6 @@ function computeMonthlyDelta(dates: string[], today: string): MonthlyDelta {
   return { currentMonthCount, prevMonthCount, percent };
 }
 
-function calcDailySafeHours(record: DailyCountRecord): number {
-  const dayOfWeek = new Date(`${record.date}T00:00:00`).getDay();
-  const mult = dayOfWeek === 5 ? 5 : 12;
-  return (record.total || 0) * mult;
-}
-
 function classifyPermitSector(workType: string): PermitSectorSlice['id'] {
   const lower = (workType || '').toLowerCase();
   if (lower.includes('hot') || lower.includes('ساخن') || lower.includes('لحام')) return 'hot';
@@ -215,6 +217,7 @@ export interface ComputeExecutiveDashboardInput {
   dailyTotalHeadcount: number;
   summaryCounts: DashboardSummaryCounts | null;
   publishedSafeManHours?: number | null;
+  baselineValues?: ProjectBaselineValues | null;
   today: string;
 }
 
@@ -230,6 +233,7 @@ export function computeExecutiveDashboardData(
     dailyTotalHeadcount,
     summaryCounts,
     publishedSafeManHours,
+    baselineValues,
     today,
   } = input;
 
@@ -374,24 +378,29 @@ export function computeExecutiveDashboardData(
   const currentShiftCount =
     todayDailyTotal > 0 ? todayDailyTotal : dailyTotalHeadcount > 0 ? dailyTotalHeadcount : coveredByPermits;
 
-  // ---- 6. Safe Man Hours + Sparkline + 7-day Delta ----
+  // ---- 6. Safe Man Hours (with Baseline Values) + Sparkline + 7-day Delta ----
+  const seenDaily = new Set<string>();
   const dailyHoursByDate = new Map<string, number>();
   for (const c of dailyCounts) {
     if (!c.date) continue;
-    dailyHoursByDate.set(c.date, (dailyHoursByDate.get(c.date) || 0) + calcDailySafeHours(c));
+    const dedupKey = c.id || `${c.date}|${(c.company || '').trim().toLowerCase()}`;
+    if (seenDaily.has(dedupKey)) continue;
+    seenDaily.add(dedupKey);
+    dailyHoursByDate.set(c.date, (dailyHoursByDate.get(c.date) || 0) + calcRecordSafeHours(c));
   }
   const sortedDates = Array.from(dailyHoursByDate.keys()).sort();
-  const computedTotalSafeHours = sortedDates.reduce((s, d) => s + (dailyHoursByDate.get(d) || 0), 0);
-  const hasPublished = typeof publishedSafeManHours === 'number' && publishedSafeManHours > 0;
-  const safeHoursTotal = hasPublished ? publishedSafeManHours : computedTotalSafeHours;
-  const safeHoursSource: 'published' | 'dailyCounts' | 'none' = hasPublished
-    ? 'published'
-    : computedTotalSafeHours > 0
-      ? 'dailyCounts'
-      : 'none';
+  const safeHoursCalc = computeSafeManHoursWithBaseline(
+    dailyCounts,
+    baselineValues,
+    publishedSafeManHours,
+  );
+  const safeHoursTotal = safeHoursCalc.total;
+  const safeHoursSource = safeHoursCalc.source;
+  const baselineCutoff = safeHoursCalc.baselineDate;
 
   const todayMs = new Date(`${today}T00:00:00`).getTime();
   const weeklyAdded = sortedDates.reduce((s, d) => {
+    if (baselineCutoff && d <= baselineCutoff) return s;
     const dtMs = new Date(`${d}T00:00:00`).getTime();
     if (Number.isNaN(dtMs)) return s;
     const diffDays = (todayMs - dtMs) / 86_400_000;
@@ -641,6 +650,9 @@ export function computeExecutiveDashboardData(
     safeHours: {
       total: safeHoursTotal,
       source: safeHoursSource,
+      baselineHours: safeHoursCalc.baselineHours,
+      addedSinceBaseline: safeHoursCalc.addedSinceBaseline,
+      baselineDate: safeHoursCalc.baselineDate,
       weeklyAdded,
       sparkline,
       sparklineLabels,

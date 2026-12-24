@@ -13,6 +13,10 @@ import {
 } from '../types';
 import { getTodayIso } from '../lib/validation';
 import type { DashboardSummaryCounts } from '../lib/hseService';
+import {
+  computeSafeManHoursWithBaseline,
+  type ProjectBaselineValues,
+} from '../lib/baselineService';
 import { TodayActivityView } from './TodayActivityView';
 
 interface OverviewReportsViewProps {
@@ -25,6 +29,7 @@ interface OverviewReportsViewProps {
   dailyCounts?: DailyCountRecord[];
   dailyTotalHeadcount: number;
   summaryCounts?: DashboardSummaryCounts | null;
+  baselineValues?: ProjectBaselineValues | null;
   onNavigate: (view: NavViewId) => void;
 }
 
@@ -53,6 +58,7 @@ export function OverviewReportsView({
   dailyCounts = [],
   dailyTotalHeadcount,
   summaryCounts = null,
+  baselineValues = null,
   onNavigate,
 }: OverviewReportsViewProps) {
   const today = getTodayIso();
@@ -70,12 +76,15 @@ export function OverviewReportsView({
     const covered = todayOpenPermits.reduce((sum, p) => sum + (p.workerCount || 0), 0);
     const gap = Math.max(0, (dailyTotalHeadcount || 0) - covered);
 
-    // Safe Man-Hours using legacy formula (Ramadan ×6h, else Sat–Thu ×12h & Fri ×5h)
-    const safeHours = pCounts.reduce((sum, c) => {
-      const dayOfWeek = new Date(`${c.date}T00:00:00`).getDay(); // 5 = Friday
-      const mult = ramadanMode ? 6 : dayOfWeek === 5 ? 5 : 12;
-      return sum + (c.total || 0) * mult;
-    }, 0);
+    // Safe Man-Hours using Baseline Values formula:
+    //   Total = Initial Safe Man-Hours + Sum(daily records strictly after baselineDate)
+    const safeHoursCalc = computeSafeManHoursWithBaseline(
+      pCounts,
+      baselineValues,
+      null,
+      ramadanMode,
+    );
+    const safeHours = safeHoursCalc.total;
 
     const inductionHours = Math.round(workers.length * 0.25 * 100) / 100;
     const weeklyHours = Math.round(
@@ -115,6 +124,10 @@ export function OverviewReportsView({
       covered,
       gap,
       safeHours,
+      safeHoursSource: safeHoursCalc.source,
+      safeHoursBaseline: safeHoursCalc.baselineHours,
+      safeHoursAdded: safeHoursCalc.addedSinceBaseline,
+      safeHoursBaselineDate: safeHoursCalc.baselineDate,
       inductionHours,
       weeklyHours,
       trainingHours,
@@ -131,7 +144,7 @@ export function OverviewReportsView({
       ppes: pRecords.filter((r) => r.kind === 'ppe').length,
       supervisors: Array.from(bySupervisor.entries()).sort((a, b) => b[1].workers - a[1].workers),
     };
-  }, [workers, records, permits, portalEntries, dailyCounts, dailyTotalHeadcount, period, ramadanMode, today]);
+  }, [workers, records, permits, portalEntries, dailyCounts, dailyTotalHeadcount, period, ramadanMode, baselineValues, today]);
 
   const handleExportCsv = () => {
     const header = 'Code,Name,Job,Company,Status,Trainings,Incidents,PPE';
@@ -303,10 +316,14 @@ export function OverviewReportsView({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-semibold text-slate-500">ساعات العمل الآمنة (Safe Hours)</div>
           <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
-            {stats.safeHours.toLocaleString()}
+            {stats.safeHours.toLocaleString('en-US')}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            {ramadanMode ? 'معدل رمضان: 6 س/يوم' : 'السبت-الخميس 12س · الجمعة 5س'}
+            {stats.safeHoursSource === 'baseline'
+              ? `افتتاحي ${stats.safeHoursBaseline.toLocaleString('en-US')} + ${stats.safeHoursAdded.toLocaleString('en-US')} ساعة${stats.safeHoursBaselineDate ? ` (بعد ${stats.safeHoursBaselineDate})` : ''}`
+              : ramadanMode
+                ? 'معدل رمضان: 6 س/يوم'
+                : 'السبت-الخميس 12س · الجمعة 5س'}
           </div>
         </div>
 

@@ -6,18 +6,29 @@
  * - Lightweight read telemetry counters for controlled before/after testing
  */
 
-const THIRTY_MIN_MS = 30 * 60 * 1000;
+const SIXTY_MIN_MS = 60 * 60 * 1000;
 
 export const CACHE_TTL = {
-  DASHBOARD_SUMMARY_MS: THIRTY_MIN_MS, // 30 min for aggregated counts
-  COLLECTION_PAGE_MS: THIRTY_MIN_MS, // 30 min for dashboard/collection snapshots
-  WORKER_PROFILE_MS: THIRTY_MIN_MS, // 30 min for individual QR/worker profile
-  SETTINGS_MS: THIRTY_MIN_MS, // 30 min for static QR settings
-  PERMITS_BY_DATE_MS: THIRTY_MIN_MS, // 30 min for date-scoped permits
-  USERS_ROLES_MS: THIRTY_MIN_MS, // 30 min for Users & Roles list
-  LEADERBOARD_MS: THIRTY_MIN_MS, // 30 min for Users Leaderboard
-  ACTIVITY_TODAY_MS: THIRTY_MIN_MS, // 30 min for Supervisors Today Activity Log
+  DASHBOARD_SUMMARY_MS: SIXTY_MIN_MS, // 60 min for aggregated counts
+  COLLECTION_PAGE_MS: SIXTY_MIN_MS, // 60 min for dashboard/collection snapshots
+  WORKER_PROFILE_MS: SIXTY_MIN_MS, // 60 min for individual QR/worker profile
+  SETTINGS_MS: SIXTY_MIN_MS, // 60 min for static QR/public/baseline settings
+  PERMITS_BY_DATE_MS: SIXTY_MIN_MS, // 60 min for date-scoped permits
+  USERS_ROLES_MS: SIXTY_MIN_MS, // 60 min for Users & Roles list
+  LEADERBOARD_MS: SIXTY_MIN_MS, // 60 min for Users Leaderboard
+  ACTIVITY_TODAY_MS: SIXTY_MIN_MS, // 60 min for Supervisors Today Activity Log
 } as const;
+
+export const QUOTA_EXCEEDED_MESSAGE_AR =
+  'تم استهلاك حصة القراءة اليومية لـ Firebase — حاول بعد تجدد الحصة';
+
+export class QuotaExceededError extends Error {
+  readonly isQuotaExceeded = true;
+  constructor(message?: string) {
+    super(message || QUOTA_EXCEEDED_MESSAGE_AR);
+    this.name = 'QuotaExceededError';
+  }
+}
 
 export const DEFAULT_TABLE_PAGE_SIZE = 15;
 
@@ -141,19 +152,26 @@ export function isQuotaError(error: unknown): boolean {
   );
 }
 
+export function isSessionQuotaExceeded(): boolean {
+  return quotaTripped;
+}
+
 export function isQuotaCircuitOpen(): boolean {
-  return false;
+  // Never persisted in localStorage; only stops hammering Firestore during the SAME live session
+  // AFTER an actual HTTP 429 / resource-exhausted error was returned by Firebase.
+  return quotaTripped;
 }
 
 export function getQuotaTripInfo(): { tripped: boolean; reason: string | null; at: number | null } {
-  return { tripped: false, reason: quotaReason, at: quotaTrippedAt };
+  return { tripped: quotaTripped, reason: quotaReason, at: quotaTrippedAt };
 }
 
 export function tripQuotaCircuit(reason: string): void {
+  quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
   if (typeof console !== 'undefined') {
-    console.warn('[RMED V3] Quota warning (non-blocking):', quotaReason);
+    console.warn('[RMED V3] Session quota guard activated (in-memory only, not saved to localStorage):', quotaReason);
   }
 }
 
@@ -173,14 +191,32 @@ export function resetQuotaCircuitManually(): void {
   }
 }
 
-export function assertQuotaAvailable(_contextLabel: string): void {
-  // Non-blocking: never halts Firestore reads or writes.
+export function assertQuotaAvailable(contextLabel: string): void {
+  if (quotaTripped) {
+    metrics.quotaBlockedCalls += 1;
+    throw new QuotaExceededError(`${QUOTA_EXCEEDED_MESSAGE_AR} (${contextLabel})`);
+  }
 }
 
-export function recordNetworkQuery(docCount: number, isAggregation = false): void {
+export function logReadCount(collectionLabel: string, docCount: number, op?: string): void {
+  if (typeof console !== 'undefined' && typeof console.log === 'function') {
+    const suffix = op ? ` | Op: ${op}` : '';
+    console.log(`[READ COUNT] Collection: ${collectionLabel} | Docs: ${Math.max(0, docCount)}${suffix}`);
+  }
+}
+
+export function recordNetworkQuery(
+  docCount: number,
+  isAggregation = false,
+  collectionLabel?: string,
+  op?: string,
+): void {
   metrics.networkQueries += 1;
   metrics.documentsRead += Math.max(0, docCount);
   if (isAggregation) metrics.aggregationQueries += 1;
+  if (collectionLabel) {
+    logReadCount(collectionLabel, docCount, op || (isAggregation ? 'getCountFromServer' : 'read'));
+  }
 }
 
 export function getReadMetrics(): ReadMetricsSnapshot {
@@ -261,7 +297,7 @@ export function invalidateCache(keyPrefix?: string): void {
 export function updateCacheEntry<T>(
   key: string,
   updater: (current: T) => T,
-  ttlMs: number = THIRTY_MIN_MS,
+  ttlMs: number = SIXTY_MIN_MS,
   persistLocal = true,
 ): boolean {
   const lStore = typeof localStorage !== 'undefined' ? localStorage : undefined;
@@ -290,7 +326,7 @@ export function updateCacheEntry<T>(
 export function setCacheEntry<T>(
   key: string,
   value: T,
-  ttlMs: number = THIRTY_MIN_MS,
+  ttlMs: number = SIXTY_MIN_MS,
   persistLocal = true,
 ): void {
   const now = Date.now();

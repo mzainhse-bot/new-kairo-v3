@@ -75,6 +75,8 @@ import {
   isQuotaError,
   PAGE_SIZES,
   peekCache,
+  QUOTA_EXCEEDED_MESSAGE_AR,
+  QuotaExceededError,
   recordNetworkQuery,
   setCacheEntry,
   tripQuotaCircuit,
@@ -552,7 +554,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
           CACHE_TTL.SETTINGS_MS,
           async () => {
             const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
-            recordNetworkQuery(1);
+            recordNetworkQuery(1, false, 'settings/qr', 'getDoc');
             if (!settingsSnap.exists()) return defaultSettings;
             const data = settingsSnap.data() as QrSettings;
             return {
@@ -606,7 +608,7 @@ export async function loadPermitsForDate(date: string, forceRefresh = false): Pr
       `permits:date:${date}:v2`,
       CACHE_TTL.PERMITS_BY_DATE_MS,
       async () => {
-        const docs = await fetchMigratedDocsSafe('permits', 25);
+        const docs = await fetchMigratedDocsSafe('permits', 25, forceRefresh);
         return docs
           .map((d) => mapMigratedPermit(d.id, d.data))
           .filter((p) => !date || p.date === date);
@@ -1466,14 +1468,17 @@ export async function loadPublicQrProfile(
           }
 
           // Secondary fallback strictly for legacy publicCards/{code} (never root workers/{code})
+          if (isQuotaCircuitOpen()) {
+            throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+          }
           const cardSnap = await getDoc(doc(db, 'publicCards', code));
-          recordNetworkQuery(1);
+          recordNetworkQuery(1, false, `publicCards/${code}`, 'getDoc');
           if (cardSnap.exists()) {
             const card = { ...(cardSnap.data() as PublicCard), docId: cardSnap.id, code: cardSnap.id };
             const recSnap = await getDocs(
               query(collection(db, 'publicCards', code, 'records'), limit(PAGE_SIZES.RECORDS)),
             );
-            recordNetworkQuery(Math.max(1, recSnap.docs.length));
+            recordNetworkQuery(Math.max(1, recSnap.docs.length), false, `publicCards/${code}/records`, 'getDocs');
             const records = recSnap.docs
               .map((d) => ({
                 id: d.id,
@@ -1483,7 +1488,10 @@ export async function loadPublicQrProfile(
             return { card, records, worker: null };
           }
         } catch (error) {
-          if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+          if (error instanceof QuotaExceededError || isQuotaError(error)) {
+            tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+            throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+          }
           handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
         }
       }
@@ -1528,7 +1536,7 @@ export async function loadPortalEntryById(
           }
         }
         const snap = await getDoc(doc(db, 'portalEntries', cleanId));
-        recordNetworkQuery(1);
+        recordNetworkQuery(1, false, `portalEntries/${cleanId}`, 'getDoc');
         if (!snap.exists()) return null;
         return { id: snap.id, ...(snap.data() as Omit<PortalEntry, 'id'>) };
       },
@@ -1590,7 +1598,10 @@ export async function loadWorkerPrivateDetails(
     );
     return res.data;
   } catch (error) {
-    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    if (error instanceof QuotaExceededError || isQuotaError(error)) {
+      tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+      throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+    }
     handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${trimmedRaw}`);
   }
 }

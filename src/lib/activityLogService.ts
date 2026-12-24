@@ -337,7 +337,7 @@ export async function loadTodayActivityLogs(
       CACHE_TTL.ACTIVITY_TODAY_MS,
       async () => {
         const snap = await getDocs(buildTodayQuery(now));
-        recordNetworkQuery(Math.max(1, snap.docs.length));
+        recordNetworkQuery(Math.max(1, snap.docs.length), false, 'activityLogs', 'getDocs');
         return snap.docs
           .map((d) => mapDocToEntry(d.id, d.data() as Record<string, unknown>))
           .filter((e) => !e.dateKey || e.dateKey === todayKey);

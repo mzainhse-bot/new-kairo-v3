@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CreditCard,
   Database,
@@ -133,13 +133,19 @@ export function EmployeeFileView({
     }
   }, [canViewMedical]);
 
+  const lastFetchedWorkerKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!worker) {
+      lastFetchedWorkerKeyRef.current = null;
       setUnified360(null);
       return;
     }
+    const stableKey = `${worker.docId || ''}|${worker.code || ''}|${worker.nationalId || ''}|${canViewMedical ? 'M' : 'P'}`;
+    if (lastFetchedWorkerKeyRef.current === stableKey) return;
+    lastFetchedWorkerKeyRef.current = stableKey;
     void fetchUnified360(worker, false);
-  }, [worker, fetchUnified360]);
+  }, [worker, canViewMedical, fetchUnified360]);
 
   const { timeline, ambiguousEntries } = useMemo<{
     timeline: TimelineItem[];

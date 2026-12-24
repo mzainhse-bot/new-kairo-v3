@@ -470,7 +470,7 @@ export async function loadLeaderboardData({
             limit(25),
           );
       const snap = await getDocs(q);
-      recordNetworkQuery(Math.max(1, snap.size), false);
+      recordNetworkQuery(Math.max(1, snap.size), false, 'activityLogs', 'getDocs');
       return snap.docs.map((d) => {
         const raw = d.data() as Record<string, unknown>;
         return {
@@ -497,7 +497,7 @@ export async function loadLeaderboardData({
     const safeRolesPromise = (async () => {
       try {
         const snap = await getDocs(query(collection(db, 'userRoles'), limit(25)));
-        recordNetworkQuery(Math.max(1, snap.size), false);
+        recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
         return snap.docs.map((d) => {
           const data = d.data() as Partial<UserRoleRecord>;
           const role = normalizeRole(data.role);
@@ -531,7 +531,7 @@ export async function loadLeaderboardData({
     const safeProfilesPromise = (async () => {
       try {
         const snap = await getDocs(query(collection(db, 'userProfiles'), limit(25)));
-        recordNetworkQuery(Math.max(1, snap.size), false);
+        recordNetworkQuery(Math.max(1, snap.size), false, 'userProfiles', 'getDocs');
         return snap.docs.map((d) => {
           const data = d.data() as Partial<UserProfileDoc>;
           return {
@@ -579,7 +579,7 @@ export async function loadLeaderboardData({
       const safeOwnRolePromise = (async () => {
         try {
           const snap = await getDoc(doc(db, 'userRoles', currentUser.uid));
-          recordNetworkQuery(1, false);
+          recordNetworkQuery(1, false, 'userRoles', 'getDoc');
           if (!snap.exists()) return [] as UserRoleRecord[];
           const data = snap.data() as Partial<UserRoleRecord>;
           const role = normalizeRole(data.role);
@@ -605,7 +605,7 @@ export async function loadLeaderboardData({
       const safeOwnProfilePromise = (async () => {
         try {
           const snap = await getDoc(doc(db, 'userProfiles', currentUser.uid));
-          recordNetworkQuery(1, false);
+          recordNetworkQuery(1, false, 'userProfiles', 'getDoc');
           if (!snap.exists()) return [] as UserProfileDoc[];
           const data = snap.data() as Partial<UserProfileDoc>;
           return [

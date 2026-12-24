@@ -121,6 +121,11 @@ import { ExecutiveDashboardView } from './ExecutiveDashboardView';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
 import { loadPublicPortalStats } from '../lib/publicStatsService';
+import {
+  loadBaselineValues,
+  peekCachedBaselineValues,
+  type ProjectBaselineValues,
+} from '../lib/baselineService';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -666,6 +671,9 @@ export function AdminDashboard({
     };
   }, [user.uid, user.email, user.emailVerified]);
   const [publishedSafeManHours, setPublishedSafeManHours] = useState<number | null>(null);
+  const [baselineValues, setBaselineValues] = useState<ProjectBaselineValues | null>(() =>
+    peekCachedBaselineValues(),
+  );
   const [showStatsPublisher, setShowStatsPublisher] = useState(false);
 
   const [workers, setWorkers] = useState<Worker[]>([]);
@@ -794,21 +802,27 @@ export function AdminDashboard({
     }
   }, [onQrSettingsChanged]);
 
-  useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+  const didInitDashboardRef = useRef(false);
 
   useEffect(() => {
+    if (didInitDashboardRef.current) return;
+    didInitDashboardRef.current = true;
+    void refreshAll(false);
     let active = true;
-    void loadPublicPortalStats().then((stats) => {
+    void loadPublicPortalStats(false).then((stats) => {
       if (active && stats) {
         setPublishedSafeManHours(stats.safeManHours);
+      }
+    });
+    void loadBaselineValues(false).then((baseline) => {
+      if (active && baseline) {
+        setBaselineValues(baseline);
       }
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshAll]);
 
   // Sync training Lightbox ESC & arrow navigation
   useEffect(() => {
@@ -2124,6 +2138,7 @@ export function AdminDashboard({
             dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
             summaryCounts={summaryCounts}
             publishedSafeManHours={publishedSafeManHours}
+            baselineValues={baselineValues}
             globalSearch={globalSearch}
             onNavigate={navigate}
           />
@@ -2134,14 +2149,15 @@ export function AdminDashboard({
               className="text-xs font-bold text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900/80 border border-white/10 rounded-xl px-4 py-2 transition-colors cursor-pointer"
             >
               {showStatsPublisher
-                ? 'إخفاء إدارة أرقام البوابة العامة'
-                : 'إدارة أرقام البوابة العامة المنشورة (Safe Man Hours)'}
+                ? 'إخفاء إدارة الأرصدة الافتتاحية وأرقام البوابة'
+                : 'إدارة الأرصدة الافتتاحية وأرقام البوابة (Safe Man Hours)'}
             </button>
             {showStatsPublisher && (
               <PublicStatsPublisherCard
                 currentAdmin={user}
                 summaryCounts={summaryCounts}
                 fallbackTrainingCount={mergedRecords.filter((r) => r.kind === 'training').length}
+                onBaselineUpdated={setBaselineValues}
               />
             )}
           </div>
@@ -2161,6 +2177,7 @@ export function AdminDashboard({
           dailyCounts={dailyCounts}
           dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
           summaryCounts={summaryCounts}
+          baselineValues={baselineValues}
           onNavigate={navigate}
         />
       );

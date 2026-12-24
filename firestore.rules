@@ -749,6 +749,20 @@ service cloud.firestore {
         docId != 'permissions-matrix';
     }
 
+    // ---- Project Baseline Values (RMED V3) ----
+    // Baseline document readable by authenticated users (for Dashboard Safe Man-Hours math);
+    // writes strictly restricted to ADMIN (Owner). Never touches rmed-c2cbd.
+    match /migratedLegacy/settings/docs/{docId} {
+      allow get: if isSignedIn() && isValidLegacyDocId(docId) && (docId == 'baseline' || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && docId == 'baseline' &&
+        hasNoForbiddenSecrets(incoming()) &&
+        incoming().initialSafeManHours is number &&
+        incoming().initialSafeManHours >= 0 &&
+        incoming().initialSafeManHours <= 500000000;
+      allow delete: if false;
+    }
+
     match /migratedLegacy/{col}/docs/{docId} {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
         isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))

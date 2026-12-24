@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   ClipboardCheck,
@@ -45,6 +45,11 @@ import { WorkerPhoto } from './WorkerPhoto';
 import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
 import { RmedLogo } from './RmedLogo';
 import { usePermissions } from '../lib/permissionsService';
+import {
+  isQuotaError,
+  QUOTA_EXCEEDED_MESSAGE_AR,
+  QuotaExceededError,
+} from '../lib/readOptimizer';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 
 interface QrProfileViewProps {
@@ -72,12 +77,14 @@ export function QrProfileView({
   const [privateWorker, setPrivateWorker] = useState<Worker | null>(null);
   const [records, setRecords] = useState<HseRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [isQuotaErr, setIsQuotaErr] = useState(false);
   const [searchInput, setSearchInput] = useState(code);
   const [showBadgePreview, setShowBadgePreview] = useState(false);
   const [unified360, setUnified360] = useState<Worker360MigratedResult | null>(null);
   const [loading360, setLoading360] = useState(false);
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
+  const lastLoadedTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!idCardLightboxOpen) return;
@@ -105,9 +112,10 @@ export function QrProfileView({
 
   const loadData = useCallback(async (forceRefresh = false) => {
     setError(null);
+    setIsQuotaErr(false);
     const lookupToken = extractQrLookupToken(code) || code;
 
-    // Step 1 (0 Reads): instant display from passed in-memory worker or 30-min local cache
+    // Step 1 (0 Reads): instant display from passed in-memory worker or 60-min local cache
     if (!forceRefresh) {
       const seed = initialWorker || findCachedWorkerByAnyId(lookupToken);
       if (seed) {
@@ -158,7 +166,21 @@ export function QrProfileView({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء تحميل ملف العامل.');
+      const quotaHit =
+        err instanceof QuotaExceededError ||
+        (typeof err === 'object' && err !== null && 'isQuotaExceeded' in err) ||
+        isQuotaError(err);
+      if (quotaHit) {
+        setIsQuotaErr(true);
+        setError(QUOTA_EXCEEDED_MESSAGE_AR);
+      } else {
+        setIsQuotaErr(false);
+        setError(
+          err instanceof Error && err.message
+            ? 'تعذّر الاتصال بقاعدة البيانات حالياً. تأكد من الاتصال بالإنترنت أو حاول مرة أخرى.'
+            : 'حدث خطأ أثناء تحميل ملف العامل.',
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -166,8 +188,11 @@ export function QrProfileView({
 
   useEffect(() => {
     setSearchInput(code);
+    const key = `${extractQrLookupToken(code) || code}|${isAdmin ? 'A' : 'P'}`;
+    if (lastLoadedTokenRef.current === key) return;
+    lastLoadedTokenRef.current = key;
     void loadData(false);
-  }, [code, loadData]);
+  }, [code, isAdmin, loadData]);
 
   // Zero live onSnapshot listeners: QR profile uses 30-min cached reads.
 
@@ -333,8 +358,33 @@ export function QrProfileView({
         )}
 
         {!loading && error && (
-          <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-center text-sm text-red-800">
-            {error}
+          <div
+            className={`rounded-xl p-6 text-center space-y-2 border ${
+              isQuotaErr
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            <h1 className={`text-lg font-extrabold ${isQuotaErr ? 'text-amber-900' : 'text-red-800'}`}>
+              {isQuotaErr ? 'حصة القراءة اليومية مستنفدة مؤقتاً' : 'تعذّر تحميل ملف العامل'}
+            </h1>
+            <p className="text-sm font-semibold">{error}</p>
+            <p className="text-xs opacity-80">
+              {isQuotaErr
+                ? 'هذا لا يعني أن العامل غير موجود — الملفات المفتوحة مسبقاً تظل متاحة من الكاش المحلي.'
+                : 'تأكد من الاتصال بالإنترنت ثم حاول مرة أخرى.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                lastLoadedTokenRef.current = null;
+                void loadData(true);
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-[#0f2a4d] text-white rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              إعادة المحاولة
+            </button>
           </div>
         )}
 

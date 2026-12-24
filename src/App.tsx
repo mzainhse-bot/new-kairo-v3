@@ -185,13 +185,14 @@ function AppContent() {
     }
   }, []);
 
-  useEffect(() => {
-    void testConnection();
-  }, []);
+  const didInitRef = useRef(false);
 
   useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
+    void testConnection();
     let active = true;
-    void loadPublicPortalStats().then((stats) => {
+    void loadPublicPortalStats(false).then((stats) => {
       if (active) setPublicStats(stats);
     });
     void loadPermissionsMatrix(false).then((matrix) => {

@@ -20,6 +20,7 @@ import type {
   Worker,
 } from '../types';
 import type { DashboardSummaryCounts } from '../lib/hseService';
+import type { ProjectBaselineValues } from '../lib/baselineService';
 import {
   computeExecutiveDashboardData,
   type ExecutiveDashboardData,
@@ -40,6 +41,7 @@ interface ExecutiveDashboardViewProps {
   dailyTotalHeadcount: number;
   summaryCounts: DashboardSummaryCounts | null;
   publishedSafeManHours?: number | null;
+  baselineValues?: ProjectBaselineValues | null;
   globalSearch: string;
   onNavigate: (view: NavViewId) => void;
 }
@@ -458,6 +460,7 @@ export function ExecutiveDashboardView({
   dailyTotalHeadcount,
   summaryCounts,
   publishedSafeManHours,
+  baselineValues,
   globalSearch,
   onNavigate,
 }: ExecutiveDashboardViewProps) {
@@ -475,6 +478,7 @@ export function ExecutiveDashboardView({
         dailyTotalHeadcount,
         summaryCounts,
         publishedSafeManHours,
+        baselineValues,
         today,
       }),
     [
@@ -486,6 +490,7 @@ export function ExecutiveDashboardView({
       dailyTotalHeadcount,
       summaryCounts,
       publishedSafeManHours,
+      baselineValues,
       today,
     ],
   );
@@ -706,6 +711,13 @@ export function ExecutiveDashboardView({
                   ? '—'
                   : data.safeHours.total.toLocaleString('en-US')}
               </div>
+              {data.safeHours.source === 'baseline' && (
+                <div className="mt-0.5 text-[10px] leading-tight text-amber-200/85 font-mono tabular-nums">
+                  افتتاحي {data.safeHours.baselineHours.toLocaleString('en-US')} +{' '}
+                  {data.safeHours.addedSinceBaseline.toLocaleString('en-US')} ساعة
+                  {data.safeHours.baselineDate ? ` (بعد ${data.safeHours.baselineDate})` : ''}
+                </div>
+              )}
             </div>
             <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center shrink-0">
               <Clock className="w-4 h-4 text-amber-300" />

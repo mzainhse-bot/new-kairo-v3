@@ -206,7 +206,7 @@ export async function listUserRolesForAdmin(
           getDocs(q),
           loadMigratedUsersReadOnly(safeLimit, forceRefresh),
         ]);
-        recordNetworkQuery(Math.max(1, snap.size), false);
+        recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
         const items: UserRoleRecord[] = snap.docs.map((d) => {
           const data = d.data() as Partial<UserRoleRecord>;
           const rawRole = String(data.role || 'VISITOR').trim().toUpperCase() as AppUserRole;

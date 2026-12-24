@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Check,
@@ -128,8 +128,11 @@ export function RolePermissionsView({
     }
   }, [showToast]);
 
+  const didInitRolesRef = useRef(false);
+
   useEffect(() => {
-    if (isOwner) {
+    if (isOwner && !didInitRolesRef.current) {
+      didInitRolesRef.current = true;
       void loadAll(false);
     }
   }, [isOwner, loadAll]);
