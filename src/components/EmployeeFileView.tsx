@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CreditCard,
   Database,
   Download,
   ExternalLink,
   FileText,
+  Info,
   Maximize2,
   Printer,
   QrCode,
+  RefreshCw,
   Search,
   ShieldCheck,
   X,
@@ -21,14 +23,22 @@ import {
   type PortalEntry,
   type Worker,
 } from '../types';
-import { readLocalWorkerIdCardFront } from '../lib/validation';
+import { extractQrLookupToken, readLocalWorkerIdCardFront } from '../lib/validation';
+import {
+  loadWorker360FromMigrated,
+  type Worker360MigratedResult,
+} from '../lib/v3MigratedAdapter';
+import { matchMigratedDocToWorker, toWorker360Identity } from '../lib/worker360';
 import { WorkerPhoto } from './WorkerPhoto';
 import { WorkerHistorical360Tab } from './WorkerHistorical360Tab';
+import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
 
 interface EmployeeFileViewProps {
   workers: Worker[];
   records: HseRecord[];
   portalEntries: PortalEntry[];
+  qrBaseUrl?: string;
+  companyLabel?: string;
   onOpenProfile: (code: string, worker?: Worker) => void;
   onPrintBadge: (code: string) => void;
   /** Authorized roles only (e.g., verified Admin / Medical). Defaults to false. */
@@ -44,12 +54,15 @@ interface TimelineItem {
   color: string;
   title: string;
   detail: string;
+  matchType?: 'id' | 'name';
 }
 
 export function EmployeeFileView({
   workers,
   records,
   portalEntries,
+  qrBaseUrl,
+  companyLabel = 'RMED HSE MANAGEMENT',
   onOpenProfile,
   onPrintBadge,
   canViewMedical = false,
@@ -58,8 +71,13 @@ export function EmployeeFileView({
   const [query, setQuery] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'v3' | 'legacy360'>('v3');
+  const [showBadgePreview, setShowBadgePreview] = useState(false);
+  const [unified360, setUnified360] = useState<Worker360MigratedResult | null>(null);
+  const [loading360, setLoading360] = useState(false);
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
+
+  const liveQrBaseUrl = qrBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
 
   useEffect(() => {
     if (!idCardLightboxOpen) return;
@@ -71,15 +89,28 @@ export function EmployeeFileView({
   }, [idCardLightboxOpen]);
 
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return workers.slice(0, 12);
-    return workers.filter(
-      (w) =>
-        w.name.toLowerCase().includes(q) ||
-        w.code.toLowerCase().includes(q) ||
-        (w.nationalId || '').toLowerCase().includes(q) ||
-        (w.phone || '').toLowerCase().includes(q),
-    );
+    const raw = query.trim();
+    if (!raw) return workers.slice(0, 12);
+    const q = raw.toLowerCase();
+    const token = extractQrLookupToken(raw).toLowerCase();
+    return workers.filter((w) => {
+      const fields = [
+        w.name,
+        w.nameEn,
+        w.code,
+        w.docId,
+        w.workerId,
+        w.employeeId,
+        w.qrCode,
+        w.legacyId,
+        w.nationalId,
+        w.phone,
+      ];
+      return fields.some((f) => {
+        const val = String(f || '').toLowerCase();
+        return val && (val.includes(q) || (token && val.includes(token)));
+      });
+    });
   }, [workers, query]);
 
   const worker = useMemo(
@@ -87,74 +118,146 @@ export function EmployeeFileView({
     [workers, selectedCode, matches],
   );
 
+  const fetchUnified360 = useCallback(async (target: Worker, forceRefresh = false) => {
+    setLoading360(true);
+    try {
+      const res = await loadWorker360FromMigrated(target, {
+        includeClinic: canViewMedical,
+        forceRefresh,
+      });
+      setUnified360(res);
+    } catch {
+      // Keep local cached timeline visible
+    } finally {
+      setLoading360(false);
+    }
+  }, [canViewMedical]);
+
+  useEffect(() => {
+    if (!worker) {
+      setUnified360(null);
+      return;
+    }
+    void fetchUnified360(worker, false);
+  }, [worker, fetchUnified360]);
+
   const { timeline, ambiguousEntries } = useMemo<{
     timeline: TimelineItem[];
     ambiguousEntries: PortalEntry[];
   }>(() => {
     if (!worker) return { timeline: [], ambiguousEntries: [] };
-    const items: TimelineItem[] = [];
+    const map = new Map<string, TimelineItem>();
     const ambiguous: PortalEntry[] = [];
-    const norm = (s?: string) => String(s || '').trim().toLowerCase();
-    const wCode = norm(worker.code);
-    const wName = norm(worker.name);
+    const identity = toWorker360Identity(worker);
 
     if (worker.hireDate) {
-      items.push({
+      map.set('hire', {
         id: 'hire',
         date: worker.hireDate,
         category: 'تعيين وتوعية أولية',
         color: 'bg-emerald-100 text-emerald-800',
         title: `تعيين العامل (${worker.job})`,
         detail: `${worker.company || 'RMED'} · توعية أولية (0.25 ساعة)`,
+        matchType: 'id',
       });
     }
-    records
-      .filter((r) => norm(r.workerCode) === wCode)
-      .forEach((r) => {
-        items.push({
-          id: `rec-${r.id}`,
-          date: r.date,
-          category: r.kind === 'training' ? 'تدريب' : r.kind === 'ppe' ? 'مخزن PPE' : 'مخالفة / حادث',
-          color:
-            r.kind === 'training'
-              ? 'bg-blue-100 text-blue-800'
-              : r.kind === 'ppe'
-                ? 'bg-amber-100 text-amber-800'
-                : 'bg-red-100 text-red-800',
-          title: r.title,
-          detail: [r.location, r.subtitle, r.notes].filter(Boolean).join(' · '),
-        });
-      });
 
-    portalEntries.forEach((e) => {
-      const eCode = norm(e.workerCode);
-      const eName = norm(e.workerName);
-      if (wCode && eCode && eCode === wCode) {
-        const mod = PORTAL_MODULES[e.module];
-        items.push({
-          id: `ent-${e.id}`,
-          date: e.date,
-          category: mod ? mod.titleEn : e.module,
-          color:
-            e.module === 'clinic'
-              ? 'bg-purple-100 text-purple-800'
-              : e.module === 'accident' || e.module === 'employee_violation'
-                ? 'bg-red-100 text-red-800'
-                : 'bg-slate-100 text-slate-800',
-          title: e.title,
-          detail: [e.location, e.notes].filter(Boolean).join(' · '),
-        });
-      } else if (!eCode && wName && eName && wName.length > 3 && eName === wName) {
-        // Never auto-merge name-only matches into the verified timeline
-        ambiguous.push(e);
-      }
+    records.forEach((r) => {
+      const m = matchMigratedDocToWorker(
+        identity,
+        r.id,
+        {
+          workerCode: r.workerCode,
+          workerId: r.workerId,
+          nationalId: r.nationalId,
+          legacyId: r.legacyId,
+          workerName: r.workerName,
+        },
+        { allowNameFallback: true },
+      );
+      if (!m.matched) return;
+      map.set(`rec-${r.id}`, {
+        id: `rec-${r.id}`,
+        date: r.date,
+        category: r.kind === 'training' ? 'تدريب' : r.kind === 'ppe' ? 'مخزن PPE' : 'مخالفة / حادث',
+        color:
+          r.kind === 'training'
+            ? 'bg-blue-100 text-blue-800'
+            : r.kind === 'ppe'
+              ? 'bg-amber-100 text-amber-800'
+              : 'bg-red-100 text-red-800',
+        title: r.title,
+        detail: [r.location, r.subtitle, r.notes].filter(Boolean).join(' · '),
+        matchType: m.matchType === 'NAME_FALLBACK' ? 'name' : 'id',
+      });
     });
 
+    portalEntries.forEach((e) => {
+      const m = matchMigratedDocToWorker(
+        identity,
+        e.id,
+        {
+          workerCode: e.workerCode,
+          workerId: e.workerId,
+          nationalId: e.nationalId,
+          legacyId: e.legacyId,
+          workerName: e.workerName,
+        },
+        { allowNameFallback: true },
+      );
+      if (!m.matched) return;
+      if (m.matchType === 'NAME_FALLBACK' && !e.workerCode) {
+        ambiguous.push(e);
+      }
+      const mod = PORTAL_MODULES[e.module];
+      map.set(`ent-${e.id}`, {
+        id: `ent-${e.id}`,
+        date: e.date,
+        category: mod ? mod.titleAr || mod.titleEn : e.module,
+        color:
+          e.module === 'clinic'
+            ? 'bg-purple-100 text-purple-800'
+            : e.module === 'accident' || e.module === 'employee_violation'
+              ? 'bg-red-100 text-red-800'
+              : 'bg-slate-100 text-slate-800',
+        title: e.title,
+        detail: [e.location, e.notes].filter(Boolean).join(' · '),
+        matchType: m.matchType === 'NAME_FALLBACK' ? 'name' : 'id',
+      });
+    });
+
+    if (unified360) {
+      for (const item of unified360.items) {
+        const key = `u360-${item.sourceCol}-${item.id}`;
+        if (map.has(key)) continue;
+        map.set(key, {
+          id: key,
+          date: item.date,
+          category: item.sectionLabelAr,
+          color:
+            item.section === 'clinic'
+              ? 'bg-purple-100 text-purple-800'
+              : item.section === 'violations' || item.section === 'incidents'
+                ? 'bg-red-100 text-red-800'
+                : item.section === 'training' || item.section === 'induction'
+                  ? 'bg-blue-100 text-blue-800'
+                  : item.section === 'ppe'
+                    ? 'bg-amber-100 text-amber-800'
+                    : item.section === 'permits'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-100 text-slate-800',
+          title: item.title,
+          detail: [item.location, item.detail].filter(Boolean).join(' · '),
+          matchType: item.match.matchType === 'NAME_FALLBACK' ? 'name' : 'id',
+        });
+      }
+    }
+
     return {
-      timeline: items.sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+      timeline: Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || '')),
       ambiguousEntries: ambiguous,
     };
-  }, [worker, records, portalEntries]);
+  }, [worker, records, portalEntries, unified360]);
 
   const handleExportCsv = () => {
     if (!worker) return;
@@ -190,10 +293,25 @@ export function EmployeeFileView({
 
         {worker && (
           <div className="no-print flex flex-wrap items-center gap-2">
+            <BadgeDownloadButton
+              worker={worker}
+              qrBaseUrl={liveQrBaseUrl}
+              companyLabel={companyLabel}
+              align="left"
+            />
+            <button
+              type="button"
+              onClick={() => void fetchUnified360(worker, true)}
+              disabled={loading360}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading360 ? 'animate-spin' : ''}`} />
+              تحديث التجميعة
+            </button>
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-white border border-slate-300 rounded-lg cursor-pointer"
             >
               <Download className="w-4 h-4" />
               CSV
@@ -201,13 +319,22 @@ export function EmployeeFileView({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0f223d] rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg cursor-pointer"
             >
               <Printer className="w-4 h-4" />
               طباعة الملف
             </button>
           </div>
         )}
+      </div>
+
+      {/* Read-Only Auto-Aggregation Notice */}
+      <div className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-xl px-4 py-3 text-xs text-slate-100 flex items-start gap-2.5">
+        <Info className="w-4 h-4 text-[#f5d878] shrink-0 mt-0.5" />
+        <div className="leading-relaxed">
+          <span className="font-extrabold text-[#f5d878]">شاشة عرض وتجميع تلقائي فقط (Read-Only): </span>
+          جميع بيانات هذا الملف تُجمع تلقائياً من الأقسام الأخرى (المخالفات، الملاحظات، الحوادث، التدريب، التوعية الأولية، التصاريح، المخزن/PPE، العيادة)، وأي إضافة أو تعديل يتم من القسم المختص فقط.
+        </div>
       </div>
 
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
@@ -217,7 +344,7 @@ export function EmployeeFileView({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="بحث بالاسم، الكود، الرقم القومي، رقم الهاتف..."
+            placeholder="بحث بالاسم، الكود، الرقم القومي، رابط QR، أو رقم الهاتف..."
             className="w-full pr-9 pl-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
           />
         </div>
@@ -274,7 +401,15 @@ export function EmployeeFileView({
               </div>
             </div>
 
-            <div className="no-print flex items-center gap-2">
+            <div className="no-print flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBadgePreview((p) => !p)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-slate-100 text-[#0f223d] border border-slate-300 rounded-lg cursor-pointer"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                {showBadgePreview ? 'إخفاء معاينة الكارنيه' : 'معاينة الكارنيه'}
+              </button>
               <button
                 type="button"
                 onClick={() => onOpenProfile(worker.docId || worker.code, worker)}
@@ -289,10 +424,25 @@ export function EmployeeFileView({
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#f5ecd0] text-[#0f223d] border border-[#d4af37] rounded-lg cursor-pointer"
               >
                 <QrCode className="w-3.5 h-3.5" />
-                طباعة الكارنيه
+                استوديو الطباعة
               </button>
             </div>
           </section>
+
+          {showBadgePreview && (
+            <section className="no-print bg-white border border-slate-200 rounded-xl p-5 flex flex-col items-center gap-4">
+              <div className="flex flex-col lg:flex-row items-center justify-center gap-4 w-full overflow-x-auto">
+                <BadgeCard worker={worker} qrBaseUrl={liveQrBaseUrl} companyLabel={companyLabel} />
+                <BadgeBackCard companyLabel={companyLabel} />
+              </div>
+              <BadgeDownloadButton
+                worker={worker}
+                qrBaseUrl={liveQrBaseUrl}
+                companyLabel={companyLabel}
+                align="right"
+              />
+            </section>
+          )}
 
           {/* Admin-only National ID Card (Front Image) */}
           {canViewPii && (() => {
@@ -374,11 +524,18 @@ export function EmployeeFileView({
           ) : (
             <>
               <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-                <h3 className="text-base font-bold text-[#0f223d]">
-                  الخط الزمني الموثّق بالكود ({timeline.length} حدث)
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-bold text-[#0f223d]">
+                    الخط الزمني الموحّد ({timeline.length} حدث)
+                  </h3>
+                  {unified360 && (
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {unified360.fromCache ? 'من الكاش المحلي (0 Reads)' : `مجمّع من ${unified360.sourcesScanned.length} قسم`}
+                    </span>
+                  )}
+                </div>
                 {timeline.length === 0 ? (
-                  <div className="text-sm text-slate-500">لا توجد سجلات موثّقة بكود العامل بعد.</div>
+                  <div className="text-sm text-slate-500">لا توجد سجلات موثّقة مرتبطة بهذا العامل بعد.</div>
                 ) : (
                   <div className="space-y-3">
                     {timeline.map((t) => (
@@ -388,6 +545,17 @@ export function EmployeeFileView({
                             <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${t.color}`}>
                               {t.category}
                             </span>
+                            {t.matchType && (
+                              <span
+                                className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${
+                                  t.matchType === 'id'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {t.matchType === 'id' ? 'تطابق معرّف' : 'تطابق بالاسم'}
+                              </span>
+                            )}
                             <span className="font-bold text-sm text-slate-900">{t.title}</span>
                           </div>
                           {t.detail && <div className="text-xs text-slate-600">{t.detail}</div>}

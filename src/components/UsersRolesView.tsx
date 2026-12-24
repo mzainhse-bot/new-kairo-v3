@@ -47,6 +47,7 @@ const GLASS_CARD =
 const DARK_ROLE_BADGE: Record<ManagedRole, string> = {
   ADMIN: 'bg-amber-500/20 text-amber-200 border-amber-400/40',
   SUPERVISOR: 'bg-sky-500/20 text-sky-200 border-sky-400/40',
+  EMPLOYEE: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40',
   MEDICAL: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40',
   VISITOR: 'bg-white/10 text-slate-200 border-white/25',
 };
@@ -54,6 +55,7 @@ const DARK_ROLE_BADGE: Record<ManagedRole, string> = {
 const DARK_ROLE_ACTIVE_BTN: Record<ManagedRole, string> = {
   ADMIN: 'bg-amber-500 text-slate-950 border-amber-400',
   SUPERVISOR: 'bg-sky-500 text-slate-950 border-sky-400',
+  EMPLOYEE: 'bg-indigo-500 text-white border-indigo-400',
   MEDICAL: 'bg-emerald-500 text-slate-950 border-emerald-400',
   VISITOR: 'bg-slate-300 text-slate-950 border-slate-200',
 };

@@ -59,6 +59,10 @@ const MATCH_BADGE_STYLE: Record<Worker360MatchStatus, { label: string; className
     label: 'مطابقة رقم قومي مقنّع (nationalId)',
     className: 'bg-blue-100 text-blue-900 border-blue-300',
   },
+  EXACT_LEGACY_ID: {
+    label: 'مطابقة معرّف أرشيفي (legacyId)',
+    className: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+  },
   AMBIGUOUS_NAME_ONLY: {
     label: 'تحتاج مراجعة يدوية (اسم فقط)',
     className: 'bg-amber-100 text-amber-950 border-amber-300',

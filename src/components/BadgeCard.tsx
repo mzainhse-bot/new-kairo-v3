@@ -1,6 +1,9 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Download, FileDown, ImageDown, Loader2 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { HSE_INSTRUCTIONS_BILINGUAL, type PublicCard, type Worker } from '../types';
 import { buildQrUrl } from '../lib/validation';
+import { downloadWorkerBadgePdf, downloadWorkerBadgePng } from '../lib/badgeExport';
 import { WorkerPhoto } from './WorkerPhoto';
 import { RmedLogo } from './RmedLogo';
 
@@ -280,6 +283,173 @@ export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: {
       >
         {companyLabel.toUpperCase()} • THIS CARD IS PROPERTY OF RMED • IF FOUND PLEASE RETURN
       </div>
+    </div>
+  );
+}
+
+interface BadgeDownloadButtonProps {
+  worker: Worker | PublicCard;
+  qrBaseUrl: string;
+  companyLabel?: string;
+  label?: string;
+  className?: string;
+  align?: 'left' | 'right';
+}
+
+/**
+ * Print-ready ID Card download menu (0 extra Firestore reads):
+ * - PNG (300 DPI — CR80: 85.6mm × 54mm = 1011 × 638 px)
+ * - PDF (CR80: 85.6mm × 54mm — Front & Back in 2 printable pages)
+ */
+export function BadgeDownloadButton({
+  worker,
+  qrBaseUrl,
+  companyLabel = 'RMED HSE MANAGEMENT',
+  label = 'تحميل الكارنيه للطباعة',
+  className = '',
+  align = 'left',
+}: BadgeDownloadButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<'png' | 'pdf' | 'pdf_side' | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [open]);
+
+  const handleExport = async (mode: 'png' | 'pdf' | 'pdf_side') => {
+    setBusy(mode);
+    setFeedback(null);
+    try {
+      const opts = { qrBaseUrl, companyLabel };
+      const fileName =
+        mode === 'png'
+          ? await downloadWorkerBadgePng(worker, { ...opts, sideMode: 'front' })
+          : await downloadWorkerBadgePdf(worker, {
+              ...opts,
+              sideMode: 'both',
+              pdfLayout: mode === 'pdf_side' ? 'side-by-side' : 'pages',
+            });
+      setFeedback({ type: 'ok', text: `تم تحميل: ${fileName}` });
+      setOpen(false);
+      window.setTimeout(() => setFeedback(null), 3500);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذّر تصدير الكارنيه.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div ref={menuRef} className="relative inline-flex flex-col items-stretch no-print">
+      <button
+        type="button"
+        disabled={busy !== null}
+        onClick={() => setOpen((p) => !p)}
+        className={
+          className ||
+          'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shadow-xs transition-colors'
+        }
+      >
+        {busy ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <Download className="w-3.5 h-3.5" />
+        )}
+        <span>{busy ? 'جاري التجهيز...' : label}</span>
+        <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+      </button>
+
+      {open && (
+        <div
+          dir="rtl"
+          className={`absolute top-full mt-1.5 z-50 w-72 bg-white text-slate-900 border border-slate-200 rounded-xl shadow-2xl overflow-hidden ${
+            align === 'right' ? 'right-0' : 'left-0'
+          }`}
+        >
+          <div className="px-3 py-2 bg-[#0c2342] text-white text-[11px] font-bold flex items-center justify-between">
+            <span>CR80 (85.6 × 54 mm)</span>
+            <span className="text-[#f5d878] font-mono">300 DPI</span>
+          </div>
+          <div className="p-1.5 space-y-1">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleExport('png')}
+              className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <ImageDown className="w-4 h-4 text-[#0f2a4d] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[#0f2a4d]">
+                  صورة عالية الجودة (PNG — 300 DPI)
+                </div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">
+                  مقاس 1011 × 638 بكسل للطباعة الفورية والوضوح الكامل
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleExport('pdf')}
+              className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <FileDown className="w-4 h-4 text-[#c27803] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[#0f2a4d]">
+                  ملف للطباعة (PDF — وجه وظهر صفحتين)
+                </div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">
+                  مقاس CR80 الفعلي (85.6×54mm) لطابعات الكارنيهات
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleExport('pdf_side')}
+              className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <FileDown className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[#0f2a4d]">
+                  ملف للطباعة (PDF — وجه بجانب ظهر)
+                </div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">
+                  ورقة واحدة بعلامات قص جاهزة للمطبعة
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          dir="rtl"
+          className={`mt-1.5 text-[10.5px] font-bold px-2.5 py-1 rounded-md border whitespace-nowrap max-w-[260px] truncate ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-red-50 text-red-800 border-red-200'
+          }`}
+          title={feedback.text}
+        >
+          {feedback.text}
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import { Activity, Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck, User as UserIcon } from 'lucide-react';
 import type { AppUserRole } from '../lib/authErrors';
+import { usePermissions } from '../lib/permissionsService';
 import { RmedLogo } from './RmedLogo';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { MyProfileView } from './MyProfileView';
@@ -22,6 +23,7 @@ export function VisitorPendingScreen({
   onRefreshRole,
   onLookupCode,
 }: VisitorPendingScreenProps) {
+  const perms = usePermissions();
   const [lookupInput, setLookupInput] = useState('');
   const [checking, setChecking] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
@@ -177,30 +179,32 @@ export function VisitorPendingScreen({
           </div>
         </section>
 
-        {/* Public QR lookup remains available to VISITOR */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-          <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-            <QrCode className="w-4 h-4 text-[#0f223d]" />
-            صلاحيتك الحالية تتيح لك البحث العام عن بطاقة QR لكود العامل
-          </div>
-          <form onSubmit={handleLookup} className="flex gap-2">
-            <input
-              type="text"
-              dir="ltr"
-              value={lookupInput}
-              onChange={(e) => setLookupInput(e.target.value)}
-              placeholder="RM-9751"
-              className="flex-1 px-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
-            >
-              <Search className="w-4 h-4" />
-              عرض الملف
-            </button>
-          </form>
-        </section>
+        {/* Public QR lookup remains available to VISITOR when enabled in permissions matrix */}
+        {perms.canSearchQr && (
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+            <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+              <QrCode className="w-4 h-4 text-[#0f223d]" />
+              صلاحيتك الحالية تتيح لك البحث العام عن بطاقة QR لكود العامل
+            </div>
+            <form onSubmit={handleLookup} className="flex gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={lookupInput}
+                onChange={(e) => setLookupInput(e.target.value)}
+                placeholder="RM-9751"
+                className="flex-1 px-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f223d]"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+              >
+                <Search className="w-4 h-4" />
+                عرض الملف
+              </button>
+            </form>
+          </section>
+        )}
       </main>
 
       <footer className="backdrop-blur-md bg-slate-950/60 border-t border-white/15 py-4 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-200">

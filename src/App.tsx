@@ -18,7 +18,16 @@ import {
   type PublicPortalStats,
 } from './lib/publicStatsService';
 import type { AppUserRole } from './lib/authErrors';
+import {
+  appRoleToCanonicalRole,
+  buildActivePermissions,
+  DEFAULT_PERMISSIONS_MATRIX,
+  loadPermissionsMatrix,
+  PermissionsContext,
+  type PermissionsMatrix,
+} from './lib/permissionsService';
 import type { QrSettings, Worker } from './types';
+import { extractQrLookupToken } from './lib/validation';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QrProfileView } from './components/QrProfileView';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -97,7 +106,31 @@ const COPY = {
 
 function readInitialCode(): string {
   const params = new URLSearchParams(window.location.search);
-  return (params.get('code') || params.get('id') || '').trim();
+  const direct =
+    params.get('code') ||
+    params.get('id') ||
+    params.get('workerId') ||
+    params.get('worker_id') ||
+    params.get('employeeId') ||
+    params.get('employee_id') ||
+    params.get('empId') ||
+    params.get('qrCode') ||
+    params.get('qr') ||
+    params.get('nationalId') ||
+    params.get('nid') ||
+    params.get('legacyId') ||
+    params.get('worker') ||
+    '';
+  if (direct.trim()) return extractQrLookupToken(direct);
+  if (window.location.hash) {
+    const hashToken = extractQrLookupToken(window.location.hash);
+    if (hashToken && !hashToken.startsWith('#')) return hashToken;
+  }
+  const path = window.location.pathname || '';
+  if (/\/(?:workers?|qr|badge|card|profile|employee)\//i.test(path)) {
+    return extractQrLookupToken(window.location.href);
+  }
+  return '';
 }
 
 function readIsPublicObsMode(): boolean {
@@ -118,6 +151,7 @@ function AppContent() {
   const [isPublicObs, setIsPublicObs] = useState<boolean>(() => readIsPublicObsMode());
   const [lookupInput, setLookupInput] = useState('');
   const [publicStats, setPublicStats] = useState<PublicPortalStats | null>(null);
+  const [permissionsMatrix, setPermissionsMatrix] = useState<PermissionsMatrix>(DEFAULT_PERMISSIONS_MATRIX);
   const [qrSettings, setQrSettings] = useState<QrSettings>({
     baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
     companyLabel: 'RMED HSE MANAGEMENT',
@@ -125,6 +159,14 @@ function AppContent() {
 
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const isAdmin = userRole === 'ADMIN';
+  const canEnterDashboard =
+    Boolean(user) && (isAdmin || userRole === 'SUPERVISOR' || userRole === 'EMPLOYEE');
+  const activePermissions = buildActivePermissions(
+    appRoleToCanonicalRole(userRole, user?.email, user?.emailVerified),
+    permissionsMatrix,
+    user,
+    userRole !== 'VISITOR' || !user,
+  );
   const t = COPY[lang];
 
   const refreshCurrentUserRole = useCallback(async (targetUser: User | null) => {
@@ -152,6 +194,9 @@ function AppContent() {
     void loadPublicPortalStats().then((stats) => {
       if (active) setPublicStats(stats);
     });
+    void loadPermissionsMatrix(false).then((matrix) => {
+      if (active) setPermissionsMatrix(matrix);
+    });
     return () => {
       active = false;
     };
@@ -177,7 +222,7 @@ function AppContent() {
   }, []);
 
   const navigateToCode = (code: string, worker?: Worker) => {
-    const trimmed = code.trim();
+    const trimmed = extractQrLookupToken(code);
     if (!trimmed) return;
     const url = new URL(window.location.href);
     url.searchParams.set('code', trimmed);
@@ -202,8 +247,9 @@ function AppContent() {
 
   const handleLookupSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!lookupInput.trim()) return;
-    navigateToCode(lookupInput.trim());
+    const token = extractQrLookupToken(lookupInput);
+    if (!token) return;
+    navigateToCode(token);
   };
 
   const focusQrLookup = () => {
@@ -215,78 +261,91 @@ function AppContent() {
   // Public QR badge route: opens immediately without forcing login
   if (activeCode) {
     return (
-      <QrProfileView
-        code={activeCode}
-        isAdmin={isAdmin}
-        qrBaseUrl={qrSettings.baseUrl || window.location.origin}
-        companyLabel={qrSettings.companyLabel}
-        initialWorker={activeWorker}
-        onSearchCode={(nextCode) => navigateToCode(nextCode)}
-        onBackHome={navigateHome}
-      />
+      <PermissionsContext.Provider value={activePermissions}>
+        <QrProfileView
+          code={activeCode}
+          isAdmin={isAdmin}
+          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          companyLabel={qrSettings.companyLabel}
+          initialWorker={activeWorker}
+          onSearchCode={(nextCode) => navigateToCode(nextCode)}
+          onBackHome={navigateHome}
+        />
+      </PermissionsContext.Provider>
     );
   }
 
   if (!authReady) {
     return (
-      <div className="rmed-glass-theme relative isolate min-h-screen flex flex-col items-center justify-center gap-4 p-6">
-        <NewKairoBackdrop variant="hero" />
-        <div className="backdrop-blur-md bg-slate-900/65 border border-white/15 rounded-2xl px-8 py-6 flex flex-col items-center gap-4 text-white">
-          <RmedLogo variant="dark" size="lg" />
-          <div className="text-sm font-semibold text-slate-200">{t.loading}</div>
+      <PermissionsContext.Provider value={activePermissions}>
+        <div className="rmed-glass-theme relative isolate min-h-screen flex flex-col items-center justify-center gap-4 p-6">
+          <NewKairoBackdrop variant="hero" />
+          <div className="backdrop-blur-md bg-slate-900/65 border border-white/15 rounded-2xl px-8 py-6 flex flex-col items-center gap-4 text-white">
+            <RmedLogo variant="dark" size="lg" />
+            <div className="text-sm font-semibold text-slate-200">{t.loading}</div>
+          </div>
         </div>
-      </div>
+      </PermissionsContext.Provider>
     );
   }
 
-  if (user && isAdmin) {
+  if (user && canEnterDashboard) {
     return (
-      <AdminDashboard
-        user={user}
-        onOpenProfile={navigateToCode}
-        onQrSettingsChanged={setQrSettings}
-      />
+      <PermissionsContext.Provider value={activePermissions}>
+        <AdminDashboard
+          user={user}
+          userRole={userRole}
+          onMatrixChanged={setPermissionsMatrix}
+          onOpenProfile={navigateToCode}
+          onQrSettingsChanged={setQrSettings}
+        />
+      </PermissionsContext.Provider>
     );
   }
 
   // Public / Guest Quick Reporting Mode for Safety Observations (Navigation Lock — NO new route/page/tab)
   if (isPublicObs && !(user && isAdmin)) {
     return (
-      <div dir="rtl" className="rmed-glass-theme relative isolate min-h-screen text-white p-4 sm:p-6">
-        <NewKairoBackdrop variant="hero" />
-        <div className="max-w-5xl mx-auto">
-          <PortalModuleView
-            moduleId="observation"
-            entries={[]}
-            workers={[]}
-            globalSearch=""
-            onOpenProfile={() => {}}
-            onRefresh={async () => {}}
-            isPublicGuestMode
-          />
+      <PermissionsContext.Provider value={activePermissions}>
+        <div dir="rtl" className="rmed-glass-theme relative isolate min-h-screen text-white p-4 sm:p-6">
+          <NewKairoBackdrop variant="hero" />
+          <div className="max-w-5xl mx-auto">
+            <PortalModuleView
+              moduleId="observation"
+              entries={[]}
+              workers={[]}
+              globalSearch=""
+              onOpenProfile={() => {}}
+              onRefresh={async () => {}}
+              isPublicGuestMode
+            />
+          </div>
         </div>
-      </div>
+      </PermissionsContext.Provider>
     );
   }
 
   // Signed-in non-admin (defaults to VISITOR — pending admin approval in /userRoles/{uid})
   if (user && !isAdmin) {
     return (
-      <VisitorPendingScreen
-        user={user}
-        role={userRole}
-        onSignOut={async () => {
-          await signOut(auth);
-        }}
-        onRefreshRole={() => refreshCurrentUserRole(user)}
-        onLookupCode={navigateToCode}
-      />
+      <PermissionsContext.Provider value={activePermissions}>
+        <VisitorPendingScreen
+          user={user}
+          role={userRole}
+          onSignOut={async () => {
+            await signOut(auth);
+          }}
+          onRefreshRole={() => refreshCurrentUserRole(user)}
+          onLookupCode={navigateToCode}
+        />
+      </PermissionsContext.Provider>
     );
   }
 
   const projectIsActive = !publicStats || publicStats.projectStatus === 'ACTIVE';
 
   return (
+    <PermissionsContext.Provider value={activePermissions}>
     <div dir={t.dir} className="rmed-glass-theme relative isolate min-h-screen flex flex-col text-white">
       <NewKairoBackdrop variant="hero" />
 
@@ -371,17 +430,20 @@ function AppContent() {
                 <LogIn className="w-4 h-4" />
                 {t.ctaPrimary}
               </button>
-              <button
-                type="button"
-                onClick={focusQrLookup}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold text-white bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl cursor-pointer transition-colors"
-              >
-                <QrCode className="w-4 h-4 text-[#f5d878]" />
-                {t.ctaSecondary}
-              </button>
+              {activePermissions.canSearchQr && (
+                <button
+                  type="button"
+                  onClick={focusQrLookup}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold text-white bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-4 h-4 text-[#f5d878]" />
+                  {t.ctaSecondary}
+                </button>
+              )}
             </div>
 
             {/* Inline Quick QR Worker Lookup */}
+            {activePermissions.canSearchQr && (
             <div id="qr-lookup" className="pt-5 border-t border-white/15 space-y-2.5">
               <label
                 htmlFor="qr-search"
@@ -410,6 +472,7 @@ function AppContent() {
                 </button>
               </form>
             </div>
+            )}
 
             <div className="pt-2 flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
@@ -503,6 +566,7 @@ function AppContent() {
         />
       )}
     </div>
+    </PermissionsContext.Provider>
   );
 }
 

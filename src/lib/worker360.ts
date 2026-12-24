@@ -23,6 +23,7 @@ export type Worker360MatchStatus =
   | 'EXACT_CODE'
   | 'EXACT_BADGE_NO'
   | 'EXACT_NATIONAL_ID'
+  | 'EXACT_LEGACY_ID'
   | 'AMBIGUOUS_NAME_ONLY'
   | 'CONFLICTING_ID_SAME_NAME'
   | 'UNLINKED';
@@ -305,9 +306,13 @@ export const WORKER_360_CATEGORY_LABELS: Record<Worker360CategoryKey | 'all' | '
 };
 
 export interface Worker360WorkerIdentity {
+  docId?: string;
+  legacyId?: string;
   code: string;
   name: string;
   workerId?: string;
+  employeeId?: string;
+  qrCode?: string;
   badgeNo?: string;
   nationalId?: string;
   company?: string;
@@ -332,10 +337,175 @@ export function normalizeNameToken(value: unknown): string {
   return value
     .trim()
     .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // strip Arabic diacritics & tatweel
     .replace(/\s+/g, ' ')
-    .replace(/[أإآ]/g, 'ا')
+    .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي');
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي');
+}
+
+export const UNIFIED_WORKER_ID_FIELDS = [
+  'workerId',
+  'employeeId',
+  'personId',
+  'empId',
+  'code',
+  'workerCode',
+  'employeeCode',
+  'empCode',
+  'userCode',
+  'qrCode',
+  'qr',
+  'badgeNo',
+  'badgeNumber',
+  'cardNo',
+  'nationalId',
+  'nid',
+  'idNumber',
+  'NationalID',
+  'national_number',
+  'legacyId',
+  '_legacyDocId',
+] as const;
+
+export const UNIFIED_WORKER_NAME_FIELDS = [
+  'workerName',
+  'employeeName',
+  'empName',
+  'name',
+  'fullName',
+  'traineeName',
+  'trainee',
+  'patientName',
+  'injuredName',
+  'injured',
+  'violator',
+  'reporterName',
+  'reporter',
+  'supervisor',
+  'supervisorName',
+  'operator',
+  'operatorName',
+  'driverName',
+  'owner',
+] as const;
+
+export interface FlexibleWorkerMatch {
+  matched: boolean;
+  matchType:
+    | 'EXACT_WORKER_ID'
+    | 'EXACT_CODE'
+    | 'EXACT_NATIONAL_ID'
+    | 'EXACT_LEGACY_ID'
+    | 'NAME_FALLBACK'
+    | 'NONE';
+  matchedField: string | null;
+  matchedValueMasked: string | null;
+  isExactId: boolean;
+}
+
+/**
+ * Flexible matcher for V3 unified Worker 360 across all `migratedLegacy/{col}/docs`.
+ * 1) Checks ALL worker identifiers (workerId, employeeId, personId, code, qrCode, nationalId, idNumber, workerCode, legacyId).
+ * 2) Falls back to normalized Arabic name matching (trim, collapse spaces, unify hamzas/ta-marbuta/ya) when IDs don't match.
+ */
+export function matchMigratedDocToWorker(
+  worker: Worker360WorkerIdentity,
+  docId: string,
+  rawData: Record<string, unknown>,
+  options?: { allowNameFallback?: boolean },
+): FlexibleWorkerMatch {
+  const allowNameFallback = options?.allowNameFallback !== false;
+  const workerIdSet = new Set(
+    [worker.workerId, worker.employeeId].map(normalizeIdToken).filter(Boolean),
+  );
+  const codeSet = new Set(
+    [worker.code, worker.qrCode, worker.badgeNo].map(normalizeIdToken).filter(Boolean),
+  );
+  const nidSet = new Set([worker.nationalId].map(normalizeIdToken).filter(Boolean));
+  const legacySet = new Set(
+    [worker.docId, worker.legacyId].map(normalizeIdToken).filter(Boolean),
+  );
+  const allIdTokens = new Set([...workerIdSet, ...codeSet, ...nidSet, ...legacySet]);
+
+  const checkField = (field: string, value: unknown): FlexibleWorkerMatch | null => {
+    const token = normalizeIdToken(value);
+    if (!token || !allIdTokens.has(token)) return null;
+    if (nidSet.has(token)) {
+      return {
+        matched: true,
+        matchType: 'EXACT_NATIONAL_ID',
+        matchedField: field,
+        matchedValueMasked: maskNationalId(value),
+        isExactId: true,
+      };
+    }
+    if (workerIdSet.has(token)) {
+      return {
+        matched: true,
+        matchType: 'EXACT_WORKER_ID',
+        matchedField: field,
+        matchedValueMasked: String(value ?? '').trim(),
+        isExactId: true,
+      };
+    }
+    if (codeSet.has(token)) {
+      return {
+        matched: true,
+        matchType: 'EXACT_CODE',
+        matchedField: field,
+        matchedValueMasked: String(value ?? '').trim(),
+        isExactId: true,
+      };
+    }
+    return {
+      matched: true,
+      matchType: 'EXACT_LEGACY_ID',
+      matchedField: field,
+      matchedValueMasked: String(value ?? '').trim(),
+      isExactId: true,
+    };
+  };
+
+  for (const field of UNIFIED_WORKER_ID_FIELDS) {
+    const hit = checkField(field, rawData[field]);
+    if (hit) return hit;
+  }
+  const docHit = checkField('docId', docId);
+  if (docHit && (legacySet.has(normalizeIdToken(docId)) || codeSet.has(normalizeIdToken(docId)))) {
+    return docHit;
+  }
+
+  // Fallback: normalized Arabic name matching
+  if (allowNameFallback) {
+    const wName = normalizeNameToken(worker.name);
+    if (wName.length >= 4) {
+      for (const field of UNIFIED_WORKER_NAME_FIELDS) {
+        const rawVal = rawData[field];
+        if (typeof rawVal !== 'string') continue;
+        const rName = normalizeNameToken(rawVal);
+        if (rName && rName === wName) {
+          return {
+            matched: true,
+            matchType: 'NAME_FALLBACK',
+            matchedField: field,
+            matchedValueMasked: rawVal.trim(),
+            isExactId: false,
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    matched: false,
+    matchType: 'NONE',
+    matchedField: null,
+    matchedValueMasked: null,
+    isExactId: false,
+  };
 }
 
 /**
@@ -566,8 +736,13 @@ export function buildWorker360SanitizeOptions(opts?: Worker360QueryOptions): San
 
 export function toWorker360Identity(worker: Worker): Worker360WorkerIdentity {
   return {
+    docId: worker.docId,
+    legacyId: worker.legacyId,
     code: worker.code,
     name: worker.name,
+    workerId: worker.workerId,
+    employeeId: worker.employeeId,
+    qrCode: worker.qrCode,
     nationalId: worker.nationalId,
     company: worker.company,
   };

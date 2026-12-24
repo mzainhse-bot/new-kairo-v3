@@ -30,6 +30,7 @@ import {
   type PermitFormInput,
 } from '../lib/hseService';
 import { getTodayIso } from '../lib/validation';
+import { usePermissions } from '../lib/permissionsService';
 
 interface DailyCountViewProps {
   mode: 'daily_count' | 'permits';
@@ -114,6 +115,7 @@ export function DailyCountView({
   onSaveDailyHeadcount,
   onRefresh,
 }: DailyCountViewProps) {
+  const perms = usePermissions();
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [localSearch, setLocalSearch] = useState('');
   const [contractorFilter, setContractorFilter] = useState('all');
@@ -517,6 +519,7 @@ export function DailyCountView({
             />
           </div>
 
+          {perms.canDownloadReports && (
           <button
             type="button"
             onClick={handleExportCsv}
@@ -526,8 +529,9 @@ export function DailyCountView({
             <Download className="w-4 h-4" />
             تصدير CSV
           </button>
+          )}
 
-          {mode === 'permits' && (
+          {mode === 'permits' && perms.canCreateReports && (
             <button
               type="button"
               onClick={openAddModal}

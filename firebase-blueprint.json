@@ -254,6 +254,22 @@
         "updatedAt": { "type": "string", "maxLength": 60 }
       },
       "required": ["id", "docType", "name"]
+    },
+    "RolePermissionsDoc": {
+      "title": "RolePermissionsDoc",
+      "description": "Permissions matrix or user role/status override stored under migratedLegacy/userRoles/docs.",
+      "type": "object",
+      "properties": {
+        "docType": { "type": "string", "enum": ["permissionsMatrix", "userRole"] },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "canonicalRole": { "type": "string", "enum": ["owner", "supervisor", "employee", "visitor"] },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["docType"]
     }
   },
   "firestore": {
@@ -308,6 +324,10 @@
     "/migratedLegacy/hseTeams/docs/{docId}": {
       "schema": { "$ref": "#/entities/HseTeamDoc" },
       "description": "HSE Teams & Companies directory viewable by all users and managed strictly by ADMIN."
+    },
+    "/migratedLegacy/userRoles/docs/{docId}": {
+      "schema": { "$ref": "#/entities/RolePermissionsDoc" },
+      "description": "Role permissions matrix and user role/status overrides managed strictly by Owner/ADMIN."
     }
   }
 }

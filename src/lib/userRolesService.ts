@@ -29,9 +29,9 @@ import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
  * Zero queries or imports touching legacy `rmed-c2cbd`.
  */
 
-export type ManagedRole = 'ADMIN' | 'SUPERVISOR' | 'MEDICAL' | 'VISITOR';
+export type ManagedRole = 'ADMIN' | 'SUPERVISOR' | 'EMPLOYEE' | 'MEDICAL' | 'VISITOR';
 
-export const MANAGED_ROLES: ManagedRole[] = ['ADMIN', 'SUPERVISOR', 'MEDICAL', 'VISITOR'];
+export const MANAGED_ROLES: ManagedRole[] = ['ADMIN', 'SUPERVISOR', 'EMPLOYEE', 'MEDICAL', 'VISITOR'];
 
 export interface UserRoleRecord {
   uid: string;

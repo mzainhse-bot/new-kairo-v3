@@ -69,6 +69,7 @@ import {
 import { loadMigratedDashboardBundle } from '../lib/v3MigratedAdapter';
 import { DEFAULT_TABLE_PAGE_SIZE } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
+import { usePermissions } from '../lib/permissionsService';
 import { RmedLogo } from './RmedLogo';
 
 interface PortalModuleViewProps {
@@ -4526,6 +4527,7 @@ export function PortalModuleView({
   onRefresh,
   isPublicGuestMode = false,
 }: PortalModuleViewProps) {
+  const perms = usePermissions();
   const meta = PORTAL_MODULES[moduleId];
   const isInspection = INSPECTION_MODULE_IDS.includes(moduleId);
   const isViolations = moduleId === 'contractor_violation';
@@ -6668,6 +6670,10 @@ export function PortalModuleView({
   };
 
   const openAdd = () => {
+    if (!isPublicGuestMode && !perms.canCreateReports) {
+      setError('ليست لديك صلاحية إضافة تقارير أو سجلات جديدة.');
+      return;
+    }
     setEditing(null);
     setAccClasses([]);
     setAccidentImages([]);
@@ -7082,6 +7088,10 @@ export function PortalModuleView({
   };
 
   const openEdit = (entry: PortalEntry) => {
+    if (!isPublicGuestMode && !perms.canEditRecord(entry)) {
+      setError('صلاحيتك تتيح لك تعديل تقاريرك وسجلاتك الخاصة فقط.');
+      return;
+    }
     setEditing(entry);
     const parsedExtra = safeParseJson<Record<string, unknown>>(entry.extraJson, {});
     if (isAccident) {
@@ -12131,6 +12141,10 @@ export function PortalModuleView({
   };
 
   const handleDelete = async (entry: PortalEntry) => {
+    if (!perms.canManageRolesAndDelete) {
+      setError('صلاحية حذف السجلات متاحة للأدوار المصرح لها فقط.');
+      return;
+    }
     if (!window.confirm(`هل تريد حذف "${entry.title}"؟`)) return;
     try {
       if (isObservation && entry.id.startsWith('pub-obs-')) {
@@ -12161,6 +12175,10 @@ export function PortalModuleView({
   };
 
   const handleExportCsv = () => {
+    if (!perms.canDownloadReports) {
+      setError('ليست لديك صلاحية تحميل أو تصدير التقارير.');
+      return;
+    }
     const header = isFirstAid
       ? 'WorkerCode,InjuredName,JobTitle,Company,InjuryTime,InjuryType,BodyPart,ActionTaken,FirstAider,DispensedMedication,DispensedQty,InductionStatus,IncidentDescription'
       : isScaffold
@@ -13647,19 +13665,21 @@ export function PortalModuleView({
             <RefreshCw className="w-4 h-4" />
             تحديث يدوي
           </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filtered.length === 0}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer ${
-              isDarkGlass
-                ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
-                : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <Download className="w-4 h-4" />
-            CSV
-          </button>
+          {perms.canDownloadReports && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filtered.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer ${
+                isDarkGlass
+                  ? 'bg-white/10 border border-white/20 text-white hover:bg-white/15'
+                  : 'text-[#0f223d] bg-white border border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Download className="w-4 h-4" />
+              CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -13683,6 +13703,7 @@ export function PortalModuleView({
               QR الصفحة العامة
             </button>
           )}
+          {(isPublicGuestMode || perms.canCreateReports) && (
           <button
             type="button"
             onClick={openAdd}
@@ -13723,6 +13744,7 @@ export function PortalModuleView({
                                             ? 'تسجيل محاضرة أسبوعية جديدة'
                                             : 'إضافة سجل جديد'}
           </button>
+          )}
         </div>
       </div>
 

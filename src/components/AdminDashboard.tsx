@@ -45,6 +45,7 @@ import {
   Upload,
   User as UserIcon,
   UserCheck,
+  UserCog,
   UserPlus,
   Users,
   Wrench,
@@ -79,6 +80,8 @@ import {
   type UserRoleRecord,
 } from '../lib/userRolesService';
 import type { RecordFormInput, WorkerFormInput } from '../lib/validation';
+import type { AppUserRole } from '../lib/authErrors';
+import { usePermissions, type PermissionsMatrix } from '../lib/permissionsService';
 import {
   PORTAL_MODULES,
   RECORD_KIND_LABELS,
@@ -111,6 +114,7 @@ import { LegacyExplorerView } from './LegacyExplorerView';
 import { HistoricalAnalyticsView } from './HistoricalAnalyticsView';
 import { LegacyMigrationToolView } from './LegacyMigrationToolView';
 import { UsersRolesView } from './UsersRolesView';
+import { RolePermissionsView } from './RolePermissionsView';
 import { HseTeamsView } from './HseTeamsView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
@@ -620,6 +624,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
       { id: 'employee_violation', label: 'مخالفات العاملين (NCW)', icon: ShieldAlert },
       { id: 'contractor_eval', label: 'تقييم المقاولين', icon: ClipboardCheck },
       { id: 'users_roles', label: 'المستخدمون ونقاط النشاط والصلاحيات', icon: ShieldCheck },
+      { id: 'roles_permissions', label: 'إدارة الأدوار والصلاحيات', icon: UserCog },
       { id: 'legacy_analytics', label: 'الإحصائيات التاريخية (COUNT)', icon: BarChart3 },
       { id: 'legacy_explorer', label: 'مستكشف البيانات التاريخية', icon: Database },
       { id: 'legacy_migration', label: 'ترحيل البيانات التاريخية (Path A)', icon: FileSpreadsheet },
@@ -630,15 +635,20 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
 
 interface AdminDashboardProps {
   user: User;
+  userRole?: AppUserRole;
+  onMatrixChanged?: (matrix: PermissionsMatrix) => void;
   onOpenProfile: (code: string, worker?: Worker) => void;
   onQrSettingsChanged: (settings: QrSettings) => void;
 }
 
 export function AdminDashboard({
   user,
+  userRole: _userRole,
+  onMatrixChanged,
   onOpenProfile,
   onQrSettingsChanged,
 }: AdminDashboardProps) {
+  const perms = usePermissions();
   const [activeView, setActiveView] = useState<NavViewId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isOwnerOrAdmin, setIsOwnerOrAdmin] = useState<boolean>(
@@ -880,6 +890,7 @@ export function AdminDashboard({
     activeView === 'supervisors' ||
     activeView === 'hse_teams' ||
     activeView === 'users_roles' ||
+    activeView === 'roles_permissions' ||
     activeView === 'training' ||
     activeView === 'workers';
   const accidentsCount = useMemo(
@@ -2052,6 +2063,16 @@ export function AdminDashboard({
       );
     }
 
+    if (activeView === 'roles_permissions') {
+      return (
+        <RolePermissionsView
+          currentUser={user}
+          isOwner={isOwnerOrAdmin}
+          onMatrixChanged={onMatrixChanged}
+        />
+      );
+    }
+
     if (activeView === 'hse_teams') {
       return (
         <HseTeamsView
@@ -2151,6 +2172,8 @@ export function AdminDashboard({
           workers={workers}
           records={mergedRecords}
           portalEntries={portalEntries}
+          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          companyLabel={qrSettings.companyLabel}
           onOpenProfile={onOpenProfile}
           canViewMedical={true}
           canViewPii={true}
@@ -2216,6 +2239,8 @@ export function AdminDashboard({
         <InductionView
           workers={workers}
           globalSearch={globalSearch}
+          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          companyLabel={qrSettings.companyLabel}
           onAddWorker={() => {
             setEditingWorker(null);
             setWorkerModalOpen(true);
@@ -2272,6 +2297,7 @@ export function AdminDashboard({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {perms.canDownloadReports && (
               <button
                 type="button"
                 disabled={filteredSystemUsers.length === 0}
@@ -2301,6 +2327,7 @@ export function AdminDashboard({
                 <Download className="w-3.5 h-3.5" />
                 تصدير CSV
               </button>
+              )}
               <button
                 type="button"
                 disabled={systemUsersRefreshing}
@@ -2570,6 +2597,7 @@ export function AdminDashboard({
               </div>
             </div>
             <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+              {perms.canDownloadReports && (
               <button
                 type="button"
                 onClick={handleExportTrainingCsv}
@@ -2579,6 +2607,8 @@ export function AdminDashboard({
                 <Download className="w-4 h-4" />
                 تصدير CSV
               </button>
+              )}
+              {perms.canCreateReports && (
               <button
                 type="button"
                 onClick={() => (trainingFormOpen ? setTrainingFormOpen(false) : openNewTrainingForm())}
@@ -2587,6 +2617,7 @@ export function AdminDashboard({
                 {trainingFormOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {trainingFormOpen ? 'إغلاق النموذج' : 'إضافة تدريب جديد'}
               </button>
+              )}
             </div>
           </div>
 
@@ -4127,15 +4158,17 @@ export function AdminDashboard({
               كل سجل يُضاف هنا يظهر تلقائياً في ملف العامل عند مسح كارنيه الـ QR.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={workers.length === 0}
-            onClick={() => setRecordModalState({ open: true, kind, workerCode: '' })}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] disabled:opacity-50 whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            إضافة {RECORD_KIND_LABELS[kind]}
-          </button>
+          {perms.canCreateReports && (
+            <button
+              type="button"
+              disabled={workers.length === 0}
+              onClick={() => setRecordModalState({ open: true, kind, workerCode: '' })}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#f97316] rounded-lg hover:bg-[#ea580c] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              إضافة {RECORD_KIND_LABELS[kind]}
+            </button>
+          )}
         </div>
 
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -4144,15 +4177,17 @@ export function AdminDashboard({
               <div className="text-sm font-semibold text-slate-700">
                 لا توجد سجلات في قسم «{RECORD_KIND_LABELS[kind]}» بعد.
               </div>
-              <button
-                type="button"
-                disabled={workers.length === 0}
-                onClick={() => setRecordModalState({ open: true, kind, workerCode: '' })}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                إضافة أول سجل
-              </button>
+              {perms.canCreateReports && (
+                <button
+                  type="button"
+                  disabled={workers.length === 0}
+                  onClick={() => setRecordModalState({ open: true, kind, workerCode: '' })}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  إضافة أول سجل
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -4188,6 +4223,7 @@ export function AdminDashboard({
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap" dir="ltr">{rec.date || '—'}</td>
                       <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-700">{rec.quantity}</td>
                       <td className="py-3 px-4 text-left whitespace-nowrap">
+                        {perms.canManageRolesAndDelete && (
                         <button
                           type="button"
                           onClick={() => void handleDeleteRecord(rec)}
@@ -4196,6 +4232,7 @@ export function AdminDashboard({
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -4257,7 +4294,20 @@ export function AdminDashboard({
               <div className="px-3 text-[10px] font-bold tracking-wider text-slate-400 uppercase mb-1">
                 {group.title}
               </div>
-              {group.items.map((item) => {
+              {group.items
+                .filter((item) => {
+                  if (item.id === 'roles_permissions') return isOwnerOrAdmin;
+                  if (
+                    item.id === 'users_roles' ||
+                    item.id === 'legacy_migration' ||
+                    item.id === 'legacy_explorer' ||
+                    item.id === 'import'
+                  ) {
+                    return isOwnerOrAdmin;
+                  }
+                  return true;
+                })
+                .map((item) => {
                 const Icon = item.icon;
                 const isActive = activeView === item.id;
                 return (
@@ -4353,6 +4403,15 @@ export function AdminDashboard({
               <div className="min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-white truncate">
                   فرق السلامة والشركات بالمشروع • RMED V3
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEWKAIRO - حي الأعمال والتجزئة • G Developments
+                </div>
+              </div>
+            ) : activeView === 'roles_permissions' ? (
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-white truncate">
+                  إدارة الأدوار والصلاحيات • Role & Permissions
                 </div>
                 <div className="text-[11px] text-slate-300 truncate">
                   NEWKAIRO - حي الأعمال والتجزئة • G Developments

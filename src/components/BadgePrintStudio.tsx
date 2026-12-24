@@ -1,8 +1,9 @@
 import { useState, useEffect, type FormEvent } from 'react';
-import { Check, Copy, ExternalLink, Printer, Save } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileDown, Loader2, Printer, Save } from 'lucide-react';
 import type { QrSettings, Worker } from '../types';
 import { buildQrUrl, validateQrSettings } from '../lib/validation';
-import { BadgeBackCard, BadgeCard } from './BadgeCard';
+import { downloadBulkBadgesA4Pdf } from '../lib/badgeExport';
+import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
 
 interface BadgePrintStudioProps {
   workers: Worker[];
@@ -25,6 +26,8 @@ export function BadgePrintStudio({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [sideMode, setSideMode] = useState<'front' | 'back' | 'both'>('both');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -88,6 +91,33 @@ export function BadgePrintStudio({
       ? workers.filter((w) => selectedCodes.includes(w.code))
       : workers;
 
+  const handleBulkPdf = async () => {
+    if (printableWorkers.length === 0) return;
+    setBulkBusy(true);
+    setStatusMsg(null);
+    setBulkProgress(`0 / ${printableWorkers.length}`);
+    try {
+      const fileName = await downloadBulkBadgesA4Pdf(printableWorkers, {
+        qrBaseUrl: baseUrl,
+        companyLabel,
+        sideMode,
+        onProgress: (cur, total, name) => setBulkProgress(`${cur}/${total} · ${name}`),
+      });
+      setStatusMsg({
+        type: 'ok',
+        text: `تم تجهيز ملف الطباعة المجمّع (A4): ${fileName} — جاهز للقص والطباعة دفعة واحدة.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذّر إنشاء ملف PDF المجمّع.',
+      });
+    } finally {
+      setBulkBusy(false);
+      setBulkProgress('');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* QR Link Configuration */}
@@ -102,15 +132,32 @@ export function BadgePrintStudio({
               كل كود QR على الكارنيه يفتح ملف العامل المباشر تلقائياً (البيانات العامة + التدريبات + المخالفات + PPE).
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            disabled={printableWorkers.length === 0}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            طباعة الكارنيهات المحددة ({printableWorkers.length})
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleBulkPdf()}
+              disabled={printableWorkers.length === 0 || bulkBusy}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-extrabold text-[#0f223d] bg-[#f5d878] border border-[#d4af37] rounded-lg hover:bg-[#e8c65c] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {bulkBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileDown className="w-4 h-4" />
+              )}
+              {bulkBusy
+                ? `جاري التجهيز (${bulkProgress})`
+                : `تحميل الكارنيهات المحددة (PDF A4 · ${printableWorkers.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              disabled={printableWorkers.length === 0}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              طباعة المتصفح ({printableWorkers.length})
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -243,7 +290,7 @@ export function BadgePrintStudio({
                   )}
                 </div>
 
-                <div className="no-print w-full max-w-[440px] flex items-center justify-between gap-2 text-xs px-1">
+                <div className="no-print w-full max-w-[440px] flex flex-wrap items-center justify-between gap-2 text-xs px-1">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
                     <input
                       type="checkbox"
@@ -254,7 +301,15 @@ export function BadgePrintStudio({
                     تضمين في الطباعة
                   </label>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <BadgeDownloadButton
+                      worker={worker}
+                      qrBaseUrl={baseUrl}
+                      companyLabel={companyLabel}
+                      label="تحميل PNG/PDF"
+                      align="left"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg cursor-pointer whitespace-nowrap"
+                    />
                     <button
                       type="button"
                       onClick={() => handleCopy(worker.docId || worker.code)}

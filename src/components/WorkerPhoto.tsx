@@ -37,6 +37,7 @@ export function WorkerPhoto({ src, alt, className = '', compact = false }: Worke
     <img
       src={safeUrl}
       alt={alt}
+      crossOrigin="anonymous"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`object-cover bg-slate-100 shrink-0 ${className}`}

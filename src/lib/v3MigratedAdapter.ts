@@ -38,6 +38,12 @@ import {
 } from './readOptimizer';
 import type { UserRoleRecord } from './userRolesService';
 import type { AppUserRole } from './authErrors';
+import { extractQrLookupToken } from './validation';
+import {
+  matchMigratedDocToWorker,
+  toWorker360Identity,
+  type FlexibleWorkerMatch,
+} from './worker360';
 
 /**
  * V3 Migrated Data Adapter & Live Diagnostic Audit.
@@ -414,6 +420,7 @@ function workerMatchesLookup(w: Worker | null | undefined, needleLower: string):
   if (!w || !needleLower) return false;
   const fields = [
     w.docId,
+    w.legacyId,
     w.workerId,
     w.code,
     w.qrCode,
@@ -434,12 +441,15 @@ function rawDocMatchesLookup(
   const keys = [
     'id',
     '_legacyDocId',
+    'legacyId',
     'workerId',
+    'personId',
     'code',
     'workerCode',
     'empCode',
     'employeeCode',
     'qrCode',
+    'qr',
     'employeeId',
     'empId',
     'nationalId',
@@ -453,10 +463,11 @@ function rawDocMatchesLookup(
 
 /**
  * Step 1 (0 Reads): Search all 30-min local cache buckets for a Worker matching
- * any of: docId, workerId, code, qrCode, employeeId, or nationalId.
+ * any legacy/new QR URL or identifier: docId, legacyId, workerId, code, qrCode, employeeId, or nationalId.
  */
 export function findCachedWorkerByAnyId(rawId: string): Worker | null {
-  const needle = normalizeMatchKey(rawId);
+  const token = extractQrLookupToken(rawId);
+  const needle = normalizeMatchKey(token || rawId);
   if (!needle) return null;
 
   const listBuckets = [
@@ -567,7 +578,8 @@ export async function fetchMigratedDocById(
   fallbackFields?: string[],
 ): Promise<{ id: string; data: Record<string, unknown> } | null> {
   const cleanCol = colName.trim();
-  const cleanId = docId.trim();
+  const extracted = cleanCol === 'workers' ? extractQrLookupToken(docId) : docId.trim();
+  const cleanId = (extracted || docId).trim();
   if (!cleanCol || !cleanId || isQuotaCircuitOpen()) return null;
 
   // Step 1: 0-read cache lookup (unless explicit refresh requested)
@@ -593,12 +605,12 @@ export async function fetchMigratedDocById(
       return hit;
     }
 
-    // Step 3: Bounded limit(1) fallback across identity fields
+    // Step 3: Bounded limit(1) fallback across ALL legacy & new identity fields
     const fields =
       fallbackFields && fallbackFields.length > 0
         ? fallbackFields
         : cleanCol === 'workers'
-          ? ['workerId', 'code', 'qrCode']
+          ? ['workerId', 'code', 'qrCode', 'nationalId', 'legacyId']
           : [];
 
     if (fields.length > 0) {
@@ -634,13 +646,15 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     pick(raw, ['code', 'empCode', 'employeeCode', 'workerCode', 'employeeId', '_legacyDocId']),
     40,
   ) || docId;
-  const workerId = asStr(pick(raw, ['workerId', 'empId']), 64) || undefined;
+  const legacyId = asStr(pick(raw, ['legacyId', '_legacyDocId']), 120) || undefined;
+  const workerId = asStr(pick(raw, ['workerId', 'empId', 'personId']), 64) || undefined;
   const employeeId = asStr(pick(raw, ['employeeId']), 64) || undefined;
   const qrCode = asStr(pick(raw, ['qrCode', 'qr']), 120) || undefined;
   const name = asStr(pick(raw, ['name', 'fullName', 'employeeName', 'workerName', 'Name']), 120) || code;
   const notes = asStr(pick(raw, ['notes', 'note', 'remarks', 'Notes']), 1000);
   return {
     docId,
+    legacyId,
     workerId,
     employeeId,
     qrCode,
@@ -689,6 +703,11 @@ export function mapMigratedPermit(docId: string, raw: Record<string, unknown>): 
     supervisor: supervisor || undefined,
     engineer: engineer || undefined,
     safetyOfficer: safetyOfficer || undefined,
+    workerCode: asStr(pick(raw, ['workerCode', 'employeeCode', 'empCode']), 40) || undefined,
+    workerId: asStr(pick(raw, ['workerId', 'employeeId', 'personId']), 64) || undefined,
+    workerName: asStr(pick(raw, ['workerName', 'employeeName']), 120) || undefined,
+    nationalId: asStr(pick(raw, ['nationalId', 'nid', 'idNumber']), 30) || undefined,
+    legacyId: asStr(pick(raw, ['legacyId', '_legacyDocId']), 120) || undefined,
     date,
     endDate: normalizeDateStr(pick(raw, ['endDate'])) || undefined,
     startTime: asStr(pick(raw, ['startTime']), 16) || undefined,
@@ -728,6 +747,9 @@ export function mapMigratedTrainingToRecord(
   return {
     id: `mig-${sourceCol}-${docId}`,
     workerCode,
+    workerId: asStr(pick(raw, ['workerId', 'employeeId', 'personId']), 64) || undefined,
+    nationalId: asStr(pick(raw, ['nationalId', 'nid', 'idNumber']), 30) || undefined,
+    legacyId: asStr(pick(raw, ['legacyId', '_legacyDocId']), 120) || undefined,
     workerName,
     kind: 'training',
     title,
@@ -799,6 +821,9 @@ export function mapMigratedPortalDoc(
     contractor: contractor || undefined,
     owner: owner || undefined,
     workerCode: asStr(pick(raw, ['workerCode', 'employeeCode', 'empCode', 'code']), 32) || undefined,
+    workerId: asStr(pick(raw, ['workerId', 'employeeId', 'personId']), 64) || undefined,
+    nationalId: asStr(pick(raw, ['nationalId', 'nid', 'idNumber']), 30) || undefined,
+    legacyId: asStr(pick(raw, ['legacyId', '_legacyDocId']), 120) || undefined,
     workerName: asStr(pick(raw, ['workerName', 'employeeName', 'violator', 'name']), 120) || undefined,
     status: normalizePortalStatus(pick(raw, ['status', 'state', 'condition']), defaultStatus),
     severity: norm.isFatality ? 'Critical' : normalizeSeverity(pick(raw, ['severity', 'class', 'classification', 'priority'])),
@@ -965,4 +990,574 @@ export async function loadMigratedUsersReadOnly(
   );
 
   return result.data;
+}
+
+// ============================================================================
+// Unified Worker 360 Aggregator (migratedLegacy/{col}/docs ONLY — ZERO rmed-c2cbd)
+// + Optimistic Local Cache Updaters (0 extra reads after writes)
+// ============================================================================
+
+export type Worker360SectionKey =
+  | 'induction'
+  | 'training'
+  | 'violations'
+  | 'observations'
+  | 'incidents'
+  | 'permits'
+  | 'clinic'
+  | 'ppe'
+  | 'others';
+
+export interface Worker360UnifiedItem {
+  id: string;
+  sourceCol: string;
+  section: Worker360SectionKey;
+  sectionLabelAr: string;
+  title: string;
+  detail: string;
+  date: string;
+  location?: string;
+  quantity: number;
+  match: FlexibleWorkerMatch;
+}
+
+export interface Worker360MigratedResult {
+  workerKey: string;
+  fetchedAt: number;
+  fromCache: boolean;
+  items: Worker360UnifiedItem[];
+  bySection: Record<Worker360SectionKey, Worker360UnifiedItem[]>;
+  sourcesScanned: string[];
+}
+
+const WORKER_360_MIGRATED_SOURCES: Array<{
+  col: string;
+  section: Worker360SectionKey;
+  labelAr: string;
+  queryFields: string[];
+  allowNameFallback: boolean;
+  isMedical?: boolean;
+}> = [
+  { col: 'induction', section: 'induction', labelAr: 'التوعية الأولية', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'train', section: 'training', labelAr: 'التدريب', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'employeeViolations', section: 'violations', labelAr: 'مخالفات العاملين', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'violations', section: 'violations', labelAr: 'المخالفات', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'observations', section: 'observations', labelAr: 'ملاحظات السلامة', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'nearMiss', section: 'incidents', labelAr: 'الحوادث الوشيكة', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'permits', section: 'permits', labelAr: 'تصاريح العمل', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'clinicTransactions', section: 'clinic', labelAr: 'العيادة والإسعافات', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true, isMedical: true },
+  { col: 'storeTransactions', section: 'ppe', labelAr: 'المخزن ومهمات الوقاية PPE', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'ncr', section: 'others', labelAr: 'عدم المطابقة (NCR)', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'employeeFileExtras', section: 'others', labelAr: 'مرفقات ملف العامل', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'scaffolds', section: 'others', labelAr: 'السقالات', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'powerTools', section: 'others', labelAr: 'الأدوات الكهربائية', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'electricPanels', section: 'others', labelAr: 'لوحات الكهرباء', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'fireExtinguishers', section: 'others', labelAr: 'طفايات الحريق', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'liftingEquipment', section: 'others', labelAr: 'معدات الرفع', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'heavyEquipment', section: 'others', labelAr: 'المعدات الثقيلة', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+  { col: 'vehicles', section: 'others', labelAr: 'المركبات', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
+];
+
+function emptySections(): Record<Worker360SectionKey, Worker360UnifiedItem[]> {
+  return {
+    induction: [],
+    training: [],
+    violations: [],
+    observations: [],
+    incidents: [],
+    permits: [],
+    clinic: [],
+    ppe: [],
+    others: [],
+  };
+}
+
+function buildUnifiedItem(
+  col: string,
+  section: Worker360SectionKey,
+  labelAr: string,
+  docId: string,
+  raw: Record<string, unknown>,
+  match: FlexibleWorkerMatch,
+): Worker360UnifiedItem {
+  const title =
+    asStr(
+      pick(raw, ['title', 'topic', 'course', 'trainingType', 'description', 'desc', 'observation', 'itemName', 'medName', 'permitNo', 'workType', 'name', 'type']),
+      180,
+    ) || labelAr;
+  const location = asStr(pick(raw, ['location', 'zone', 'workLocation', 'place', 'site', 'area']), 120) || undefined;
+  const detailParts = [
+    asStr(pick(raw, ['company', 'contractor', 'companyName']), 80),
+    asStr(pick(raw, ['subtitle', 'status', 'severity', 'actionTaken']), 100),
+    asStr(pick(raw, ['notes', 'remarks', 'correctiveAction']), 220),
+  ].filter(Boolean);
+  const date = normalizeDateStr(pick(raw, ['date', 'trainingDate', 'inspectionDate', 'createdAt', '_migratedAt']));
+  const quantity = Math.max(0, asNum(pick(raw, ['quantity', 'qty', 'count', 'attendance', 'workerCount']), 1));
+  return {
+    id: `${col}:${docId}`,
+    sourceCol: col,
+    section,
+    sectionLabelAr: labelAr,
+    title,
+    detail: detailParts.join(' · '),
+    date,
+    location,
+    quantity,
+    match,
+  };
+}
+
+/**
+ * Gathers cached records from ALL 30-min localStorage buckets for zero-read Worker 360 display.
+ */
+function gatherCachedBundleRecordsForWorker(
+  worker: Worker,
+  includeClinic: boolean,
+): Worker360UnifiedItem[] {
+  const identity = toWorker360Identity(worker);
+  const itemsById = new Map<string, Worker360UnifiedItem>();
+  const dash = peekCache<{
+    records?: HseRecord[];
+    permits?: Permit[];
+    portalEntries?: PortalEntry[];
+  }>('dashboard:initialSnapshot:v3');
+  const bundle =
+    peekCache<MigratedDashboardBundle>('v3:migratedBundle:clinic:v2') ||
+    peekCache<MigratedDashboardBundle>('v3:migratedBundle:noclinic:v2');
+
+  const allRecords = [...(dash?.records || []), ...(bundle?.records || [])];
+  for (const r of allRecords) {
+    const raw: Record<string, unknown> = {
+      workerCode: r.workerCode,
+      workerId: r.workerId,
+      nationalId: r.nationalId,
+      legacyId: r.legacyId,
+      workerName: r.workerName,
+      title: r.title,
+      subtitle: r.subtitle,
+      location: r.location,
+      notes: r.notes,
+      date: r.date,
+      quantity: r.quantity,
+    };
+    const match = matchMigratedDocToWorker(identity, r.id, raw, { allowNameFallback: true });
+    if (!match.matched) continue;
+    const isInduction = r.id.startsWith('mig-induction-') || /توعية أولية|induction/i.test(r.title || '');
+    const section: Worker360SectionKey =
+      r.kind === 'ppe'
+        ? 'ppe'
+        : r.kind === 'incident'
+          ? 'violations'
+          : isInduction
+            ? 'induction'
+            : 'training';
+    const labelAr =
+      section === 'induction'
+        ? 'التوعية الأولية'
+        : section === 'training'
+          ? 'التدريب'
+          : section === 'ppe'
+            ? 'المخزن ومهمات الوقاية PPE'
+            : 'المخالفات والحوادث';
+    const key = `rec:${r.id}`;
+    if (!itemsById.has(key)) {
+      itemsById.set(key, {
+        id: r.id,
+        sourceCol: section === 'induction' ? 'induction' : section === 'training' ? 'train' : section === 'ppe' ? 'storeTransactions' : 'employeeViolations',
+        section,
+        sectionLabelAr: labelAr,
+        title: r.title,
+        detail: [r.subtitle, r.notes].filter(Boolean).join(' · '),
+        date: r.date || '',
+        location: r.location,
+        quantity: r.quantity || 1,
+        match,
+      });
+    }
+  }
+
+  const allPermits = [...(dash?.permits || []), ...(bundle?.permits || [])];
+  for (const p of allPermits) {
+    const raw: Record<string, unknown> = {
+      workerCode: p.workerCode,
+      workerId: p.workerId,
+      nationalId: p.nationalId,
+      legacyId: p.legacyId,
+      workerName: p.workerName,
+      supervisor: p.supervisor,
+      engineer: p.engineer,
+      safetyOfficer: p.safetyOfficer,
+      permitNo: p.permitNo,
+      workType: p.workType,
+      contractor: p.contractor,
+      status: p.status,
+      zone: p.zone,
+      notes: p.notes,
+      date: p.date,
+      workerCount: p.workerCount,
+    };
+    const match = matchMigratedDocToWorker(identity, p.id, raw, { allowNameFallback: true });
+    if (!match.matched) continue;
+    const key = `prm:${p.id}`;
+    if (!itemsById.has(key)) {
+      itemsById.set(key, {
+        id: p.id,
+        sourceCol: 'permits',
+        section: 'permits',
+        sectionLabelAr: 'تصاريح العمل',
+        title: `تصريح ${p.permitNo} — ${p.workType}`,
+        detail: [p.contractor, p.status, p.notes].filter(Boolean).join(' · '),
+        date: p.date || '',
+        location: p.zone,
+        quantity: p.workerCount || 1,
+        match,
+      });
+    }
+  }
+
+  const allEntries = [...(dash?.portalEntries || []), ...(bundle?.portalEntries || [])];
+  for (const e of allEntries) {
+    if (e.module === 'clinic' && !includeClinic) continue;
+    const raw: Record<string, unknown> = {
+      workerCode: e.workerCode,
+      workerId: e.workerId,
+      nationalId: e.nationalId,
+      legacyId: e.legacyId,
+      workerName: e.workerName,
+      owner: e.owner,
+      operator: e.operator,
+      title: e.title,
+      contractor: e.contractor,
+      status: e.status,
+      severity: e.severity,
+      location: e.location,
+      notes: e.notes,
+      date: e.date,
+      quantity: e.quantity,
+    };
+    const allowName = [
+      'employee_violation',
+      'contractor_violation',
+      'observation',
+      'near_miss',
+      'accident',
+      'clinic',
+      'first_aid',
+      'store_stock',
+      'ncr',
+    ].includes(e.module);
+    const match = matchMigratedDocToWorker(identity, e.id, raw, { allowNameFallback: allowName });
+    if (!match.matched) continue;
+    let section: Worker360SectionKey = 'others';
+    let labelAr = 'أقسام أخرى';
+    if (e.module === 'employee_violation' || e.module === 'contractor_violation') {
+      section = 'violations';
+      labelAr = 'المخالفات';
+    } else if (e.module === 'observation') {
+      section = 'observations';
+      labelAr = 'ملاحظات السلامة';
+    } else if (e.module === 'near_miss' || e.module === 'accident') {
+      section = 'incidents';
+      labelAr = 'الحوادث / الوشيكة';
+    } else if (e.module === 'clinic' || e.module === 'first_aid') {
+      section = 'clinic';
+      labelAr = 'العيادة والإسعافات';
+    } else if (e.module === 'store_stock') {
+      section = 'ppe';
+      labelAr = 'المخزن ومهمات الوقاية PPE';
+    } else if (e.module === 'induction') {
+      section = 'induction';
+      labelAr = 'التوعية الأولية';
+    } else if (e.module === 'weekly') {
+      section = 'training';
+      labelAr = 'التدريب';
+    }
+    const key = `ent:${e.id}`;
+    if (!itemsById.has(key)) {
+      itemsById.set(key, {
+        id: e.id,
+        sourceCol: e.module,
+        section,
+        sectionLabelAr: labelAr,
+        title: e.title,
+        detail: [e.contractor, e.status, e.notes].filter(Boolean).join(' · '),
+        date: e.date || '',
+        location: e.location,
+        quantity: e.quantity || 1,
+        match,
+      });
+    }
+  }
+
+  return Array.from(itemsById.values());
+}
+
+/**
+ * Unified Worker 360 loader against `migratedLegacy/{col}/docs` ONLY (never touches `rmed-c2cbd`).
+ * Strategy:
+ *   1) Reads 30-min cached snapshot (`v3:migWorker360:{workerKey}:v1`) + cached dashboard bundles first (0 Reads).
+ *   2) On cache miss or `forceRefresh`, performs bounded targeted queries (`limit(15)` on ID equality)
+ *      across core `migratedLegacy` collections (0 `onSnapshot`) and caches for 30 minutes.
+ */
+export async function loadWorker360FromMigrated(
+  worker: Worker,
+  options?: {
+    includeClinic?: boolean;
+    forceRefresh?: boolean;
+  },
+): Promise<Worker360MigratedResult> {
+  const includeClinic = options?.includeClinic === true;
+  const forceRefresh = options?.forceRefresh === true;
+  const workerKey = normalizeMatchKey(worker.docId || worker.code || worker.nationalId || worker.name) || 'unknown';
+  const cacheKey = `v3:migWorker360:${workerKey}:${includeClinic ? 'clinic' : 'pub'}:v1`;
+
+  // Always check cache first (0 Reads)
+  const cachedSnap = !forceRefresh ? peekCache<Worker360MigratedResult>(cacheKey) : null;
+  if (cachedSnap) {
+    return { ...cachedSnap, fromCache: true };
+  }
+
+  const identity = toWorker360Identity(worker);
+  const collected = new Map<string, Worker360UnifiedItem>();
+  const sourcesScanned: string[] = [];
+
+  // Seed instantly from existing 30-min bundle caches (0 extra reads)
+  for (const item of gatherCachedBundleRecordsForWorker(worker, includeClinic)) {
+    collected.set(item.id, item);
+  }
+
+  // Targeted bounded queries against migratedLegacy/{col}/docs (limit 15 per query, 0 onSnapshot)
+  if (!isQuotaCircuitOpen()) {
+    const idTokens = Array.from(
+      new Set(
+        [worker.code, worker.workerId, worker.employeeId, worker.qrCode, worker.nationalId, worker.legacyId, worker.docId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const coreSources = WORKER_360_MIGRATED_SOURCES.filter((s) => {
+      if (s.isMedical && !includeClinic) return false;
+      // Scan core worker-linked collections by default; asset collections only if worker has explicit ID
+      return s.allowNameFallback || idTokens.length > 0;
+    }).slice(0, forceRefresh ? 18 : 11);
+
+    await Promise.all(
+      coreSources.map(async (src) => {
+        sourcesScanned.push(src.col);
+        const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
+        const colCacheKey = `v3:mig360Col:${src.col}:25:v1`;
+        try {
+          // Prefer 30-min cached sample of the collection first (0 reads after first worker!)
+          let docs = !forceRefresh
+            ? peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey)
+            : null;
+          if (!docs) {
+            // Bounded targeted equality queries first when worker has code/workerId/nationalId
+            const hitMap = new Map<string, Record<string, unknown>>();
+            const probeVal = (worker.code || worker.workerId || '').trim();
+            if (probeVal) {
+              for (const field of src.queryFields.slice(0, 2)) {
+                try {
+                  const snap = await getDocs(query(colRef, where(field, '==', probeVal), limit(15)));
+                  recordNetworkQuery(Math.max(1, snap.size), false);
+                  snap.docs.forEach((d) => hitMap.set(d.id, d.data() as Record<string, unknown>));
+                } catch (qErr) {
+                  if (isQuotaError(qErr)) {
+                    tripQuotaCircuit(qErr instanceof Error ? qErr.message : String(qErr));
+                    return;
+                  }
+                }
+              }
+            }
+            if (worker.nationalId?.trim() && src.queryFields.includes('nationalId')) {
+              try {
+                const nidSnap = await getDocs(
+                  query(colRef, where('nationalId', '==', worker.nationalId.trim()), limit(15)),
+                );
+                recordNetworkQuery(Math.max(1, nidSnap.size), false);
+                nidSnap.docs.forEach((d) => hitMap.set(d.id, d.data() as Record<string, unknown>));
+              } catch (qErr) {
+                if (isQuotaError(qErr)) {
+                  tripQuotaCircuit(qErr instanceof Error ? qErr.message : String(qErr));
+                  return;
+                }
+              }
+            }
+            docs = Array.from(hitMap.entries()).map(([id, data]) => ({ id, data }));
+          }
+
+          for (const d of docs) {
+            const match = matchMigratedDocToWorker(identity, d.id, d.data, {
+              allowNameFallback: src.allowNameFallback,
+            });
+            if (!match.matched) continue;
+            const unified = buildUnifiedItem(src.col, src.section, src.labelAr, d.id, d.data, match);
+            const dedupKey = `${src.col}:${d.id}`;
+            if (!collected.has(dedupKey) && !collected.has(`mig-${src.col}-${d.id}`)) {
+              collected.set(dedupKey, unified);
+            }
+          }
+        } catch (err) {
+          if (isQuotaError(err)) {
+            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          }
+        }
+      }),
+    );
+  }
+
+  const items = Array.from(collected.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const bySection = emptySections();
+  for (const item of items) {
+    bySection[item.section].push(item);
+  }
+
+  const result: Worker360MigratedResult = {
+    workerKey,
+    fetchedAt: Date.now(),
+    fromCache: false,
+    items,
+    bySection,
+    sourcesScanned,
+  };
+
+  if (!isQuotaCircuitOpen()) {
+    setCacheEntry(cacheKey, result, CACHE_TTL.WORKER_PROFILE_MS, true);
+  }
+  return result;
+}
+
+function invalidateWorker360CachesForWorker(tokens: Array<string | undefined>): void {
+  if (typeof localStorage === 'undefined') return;
+  const needles = tokens.map((t) => normalizeMatchKey(t)).filter(Boolean);
+  if (needles.length === 0) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.includes('v3:migWorker360:')) {
+        if (needles.some((n) => k.toLowerCase().includes(n))) {
+          keysToRemove.push(k);
+        }
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function optimisticUpsertWorkerInCache(worker: Worker): void {
+  const realKey = worker.docId || worker.code;
+  if (realKey) {
+    setCacheEntry(`workerPrivate:${realKey}:v2`, worker, CACHE_TTL.WORKER_PROFILE_MS, true);
+  }
+  if (worker.code) {
+    setCacheEntry(`workerPrivate:${worker.code}:v2`, worker, CACHE_TTL.WORKER_PROFILE_MS, true);
+  }
+  const updateList = (list: Worker[] | undefined): Worker[] => {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex(
+      (w) =>
+        (worker.docId && w.docId === worker.docId) ||
+        normalizeMatchKey(w.code) === normalizeMatchKey(worker.code),
+    );
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...worker };
+    else arr.unshift(worker);
+    return arr;
+  };
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      { ...dash, workers: updateList(dash.workers) },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b) {
+      setCacheEntry(key, { ...b, workers: updateList(b.workers) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
+    }
+  }
+}
+
+export function optimisticUpsertRecordInCache(record: HseRecord): void {
+  const updateList = (list: HseRecord[] | undefined): HseRecord[] => {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex((r) => r.id === record.id);
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
+    else arr.unshift(record);
+    return arr;
+  };
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      { ...dash, records: updateList(dash.records) },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b) {
+      setCacheEntry(key, { ...b, records: updateList(b.records) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
+    }
+  }
+  invalidateWorker360CachesForWorker([record.workerCode, record.workerId, record.nationalId, record.legacyId]);
+}
+
+export function optimisticUpsertPortalEntryInCache(entry: PortalEntry): void {
+  const updateList = (list: PortalEntry[] | undefined): PortalEntry[] => {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex((e) => e.id === entry.id);
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...entry };
+    else arr.unshift(entry);
+    return arr;
+  };
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      { ...dash, portalEntries: updateList(dash.portalEntries) },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b) {
+      setCacheEntry(key, { ...b, portalEntries: updateList(b.portalEntries) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
+    }
+  }
+  invalidateWorker360CachesForWorker([entry.workerCode, entry.workerId, entry.nationalId, entry.legacyId]);
+}
+
+export function optimisticUpsertPermitInCache(permit: Permit): void {
+  const updateList = (list: Permit[] | undefined): Permit[] => {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex((p) => p.id === permit.id);
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...permit };
+    else arr.unshift(permit);
+    return arr;
+  };
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      { ...dash, permits: updateList(dash.permits) },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b) {
+      setCacheEntry(key, { ...b, permits: updateList(b.permits) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
+    }
+  }
+  invalidateWorker360CachesForWorker([permit.workerCode, permit.workerId, permit.nationalId, permit.legacyId]);
 }

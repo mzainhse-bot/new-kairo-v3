@@ -28,6 +28,7 @@ export function RmedLogo({
     <img
       src={RMED_LOGO_SRC}
       alt="RMED Joint Venture"
+      crossOrigin="anonymous"
       draggable={false}
       className={`${heightClass} w-auto max-w-full object-contain select-none block`}
     />

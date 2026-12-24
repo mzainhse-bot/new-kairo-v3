@@ -16,25 +16,112 @@ export function normalizeWorkerCode(raw: string): string {
 }
 
 /**
+ * Extracts a worker lookup token from ANY legacy or new QR payload:
+ * - Full URLs (old or new domain) with query params: code, id, workerId, employeeId, empId, qrCode, qr, nationalId, nid, legacyId, worker
+ * - Hash routes like #/?code=RM-9751 or #RM-9751
+ * - Path segments like /workers/RM-9751, /worker/abc123, /qr/RM-9751
+ * - Plain tokens: docId, workerId, employeeId, code, qrCode, nationalId, legacyId
+ */
+export function extractQrLookupToken(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+
+  // Handle key=value strings pasted without origin (e.g. "?code=RM-9751" or "code=RM-9751")
+  const paramKeys = [
+    'code',
+    'id',
+    'workerId',
+    'worker_id',
+    'employeeId',
+    'employee_id',
+    'empId',
+    'qrCode',
+    'qr',
+    'nationalId',
+    'nid',
+    'idNumber',
+    'legacyId',
+    'worker',
+  ];
+
+  const extractFromSearchParams = (params: URLSearchParams): string => {
+    for (const key of paramKeys) {
+      const val = (params.get(key) || '').trim();
+      if (val) return decodeSafe(val);
+    }
+    return '';
+  };
+
+  const decodeSafe = (s: string): string => {
+    try {
+      return decodeURIComponent(s).trim();
+    } catch {
+      return s.trim();
+    }
+  };
+
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?') || trimmed.includes('#')) {
+    try {
+      const normalizedUrl = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://rmed.local${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+      const parsed = new URL(normalizedUrl);
+      const fromQuery = extractFromSearchParams(parsed.searchParams);
+      if (fromQuery) return fromQuery;
+
+      if (parsed.hash) {
+        const hashBody = parsed.hash.replace(/^#/, '');
+        const qIdx = hashBody.indexOf('?');
+        if (qIdx >= 0) {
+          const fromHashQuery = extractFromSearchParams(new URLSearchParams(hashBody.slice(qIdx + 1)));
+          if (fromHashQuery) return fromHashQuery;
+        }
+        const hashPath = (qIdx >= 0 ? hashBody.slice(0, qIdx) : hashBody).replace(/^\/+/, '');
+        if (hashPath && !hashPath.includes('=')) {
+          const segs = hashPath.split('/').filter(Boolean);
+          const last = segs[segs.length - 1];
+          if (last) return decodeSafe(last);
+        }
+      }
+
+      const pathSegs = parsed.pathname.split('/').filter(Boolean);
+      if (pathSegs.length >= 2) {
+        const prev = pathSegs[pathSegs.length - 2].toLowerCase();
+        if (['workers', 'worker', 'qr', 'employee', 'employees', 'badge', 'profile', 'card'].includes(prev)) {
+          return decodeSafe(pathSegs[pathSegs.length - 1]);
+        }
+      }
+      if (pathSegs.length === 1 && !pathSegs[0].toLowerCase().endsWith('.html')) {
+        return decodeSafe(pathSegs[0]);
+      }
+    } catch {
+      // Fall through to plain token cleanup
+    }
+  }
+
+  return decodeSafe(trimmed);
+}
+
+/**
  * Generates candidate document IDs for QR lookups so legacy/short inputs
- * (like "rm9751", "9751", or "RM-9751") resolve in 1-2 targeted reads max.
+ * (like full legacy URLs, "rm9751", "9751", docId, or "RM-9751") resolve in minimal reads.
  */
 export function buildCodeCandidates(raw: string): string[] {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return [];
+  const extracted = extractQrLookupToken(raw);
+  if (!extracted) return [];
   const candidates = new Set<string>();
   // Preserve exact raw Firestore docId first (case-sensitive!)
-  if (trimmed.length >= 1 && trimmed.length <= 128 && /^[a-zA-Z0-9_:\-\.]+$/.test(trimmed)) {
-    candidates.add(trimmed);
+  if (extracted.length >= 1 && extracted.length <= 128 && /^[a-zA-Z0-9_:\-\.]+$/.test(extracted)) {
+    candidates.add(extracted);
   }
-  const cleaned = normalizeWorkerCode(trimmed);
+  const cleaned = normalizeWorkerCode(extracted);
   if (cleaned) {
     candidates.add(cleaned);
     const digitsOnly = cleaned.replace(/^RM[-_]*/i, '');
     if (digitsOnly && digitsOnly !== cleaned) {
       candidates.add(`RM-${digitsOnly}`);
       candidates.add(digitsOnly);
-    } else if (/^\d{2,}$/.test(cleaned)) {
+    } else if (/^\d{2,10}$/.test(cleaned)) {
       candidates.add(`RM-${cleaned}`);
     }
   }
@@ -79,7 +166,11 @@ export function formatTimestamp(value?: Timestamp | string | null, withTime = fa
 }
 
 export function buildQrUrl(baseUrl: string, workerCode: string): string {
-  const cleanBase = safeHttpUrl(baseUrl) || (typeof window !== 'undefined' ? window.location.origin : '');
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const candidate = safeHttpUrl(baseUrl);
+  // Always prefer the current live domain over legacy rmed-c2cbd archive domains
+  const isLegacyArchiveHost = candidate && /rmed-c2cbd/i.test(candidate);
+  const cleanBase = !candidate || isLegacyArchiveHost ? currentOrigin : candidate;
   const trimmed = cleanBase.replace(/\/+$/, '');
   const sep = trimmed.includes('?') ? '&' : '/?';
   if (trimmed.endsWith('.html')) {
@@ -155,6 +246,9 @@ export function validateWorkerInput(input: WorkerFormInput): string | null {
 
 export interface RecordFormInput {
   workerCode: string;
+  workerId?: string;
+  nationalId?: string;
+  legacyId?: string;
   kind: RecordKind;
   title: string;
   subtitle: string;

@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  ClipboardCheck,
   CreditCard,
+  Eye,
+  FileText,
   GraduationCap,
   HardHat,
+  Info,
   Maximize2,
-  Plus,
   Printer,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Stethoscope,
   X,
   ZoomIn,
   ZoomOut,
@@ -21,26 +25,26 @@ import {
   STATUS_LABELS_EN,
   type HseRecord,
   type PublicCard,
-  type RecordKind,
   type Worker,
 } from '../types';
 import {
-  addRecordAtomic,
   findCachedWorkerByAnyId,
   loadPublicQrProfile,
+  loadWorker360FromMigrated,
   loadWorkerPrivateDetails,
   workerToPublicCard,
 } from '../lib/hseService';
+import type { Worker360MigratedResult, Worker360UnifiedItem } from '../lib/v3MigratedAdapter';
 import {
   buildQrUrl,
+  extractQrLookupToken,
   formatTimestamp,
   readLocalWorkerIdCardFront,
-  type RecordFormInput,
 } from '../lib/validation';
 import { WorkerPhoto } from './WorkerPhoto';
-import { RecordFormModal } from './RecordFormModal';
-import { BadgeCard } from './BadgeCard';
+import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
 import { RmedLogo } from './RmedLogo';
+import { usePermissions } from '../lib/permissionsService';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 
 interface QrProfileViewProps {
@@ -62,14 +66,16 @@ export function QrProfileView({
   onSearchCode,
   onBackHome,
 }: QrProfileViewProps) {
+  const perms = usePermissions();
   const [loading, setLoading] = useState(true);
   const [card, setCard] = useState<PublicCard | null>(null);
   const [privateWorker, setPrivateWorker] = useState<Worker | null>(null);
   const [records, setRecords] = useState<HseRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState(code);
-  const [recordModalKind, setRecordModalKind] = useState<RecordKind | null>(null);
   const [showBadgePreview, setShowBadgePreview] = useState(false);
+  const [unified360, setUnified360] = useState<Worker360MigratedResult | null>(null);
+  const [loading360, setLoading360] = useState(false);
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
 
@@ -82,17 +88,34 @@ export function QrProfileView({
     return () => window.removeEventListener('keydown', onKey);
   }, [idCardLightboxOpen]);
 
+  const loadUnified360 = useCallback(async (workerObj: Worker, forceRefresh = false) => {
+    setLoading360(true);
+    try {
+      const res = await loadWorker360FromMigrated(workerObj, {
+        includeClinic: isAdmin,
+        forceRefresh,
+      });
+      setUnified360(res);
+    } catch {
+      // Non-blocking: keep existing records visible
+    } finally {
+      setLoading360(false);
+    }
+  }, [isAdmin]);
+
   const loadData = useCallback(async (forceRefresh = false) => {
     setError(null);
+    const lookupToken = extractQrLookupToken(code) || code;
 
     // Step 1 (0 Reads): instant display from passed in-memory worker or 30-min local cache
     if (!forceRefresh) {
-      const seed = initialWorker || findCachedWorkerByAnyId(code);
+      const seed = initialWorker || findCachedWorkerByAnyId(lookupToken);
       if (seed) {
         setCard(workerToPublicCard(seed));
         setPrivateWorker(isAdmin ? seed : null);
         setRecords([]);
         setLoading(false);
+        void loadUnified360(seed, false);
         return;
       }
     }
@@ -100,39 +123,59 @@ export function QrProfileView({
     setLoading(true);
     setPrivateWorker(null);
     try {
-      const result = await loadPublicQrProfile(code, forceRefresh, forceRefresh ? null : initialWorker);
+      const result = await loadPublicQrProfile(lookupToken, forceRefresh, forceRefresh ? null : initialWorker);
       setCard(result.card);
       setRecords(result.records);
+      let resolvedWorker: Worker | null = result.worker || null;
       if (result.worker && isAdmin) {
         setPrivateWorker(result.worker);
       } else if (result.card && isAdmin) {
         const priv = await loadWorkerPrivateDetails(result.card.docId || result.card.code, forceRefresh);
         setPrivateWorker(priv);
+        if (priv) resolvedWorker = priv;
+      }
+      if (resolvedWorker) {
+        void loadUnified360(resolvedWorker, forceRefresh);
+      } else if (result.card) {
+        void loadUnified360(
+          {
+            docId: result.card.docId,
+            code: result.card.code,
+            name: result.card.name,
+            nameEn: result.card.nameEn,
+            job: result.card.job,
+            company: result.card.company,
+            hireDate: result.card.hireDate,
+            status: result.card.status,
+            isRehab: result.card.isRehab,
+            photoUrl: result.card.photoUrl,
+            trainingCount: result.card.trainingCount,
+            incidentCount: result.card.incidentCount,
+            ppeCount: result.card.ppeCount,
+            createdBy: '',
+          },
+          forceRefresh,
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'حدث خطأ أثناء تحميل ملف العامل.');
     } finally {
       setLoading(false);
     }
-  }, [code, isAdmin, initialWorker]);
+  }, [code, isAdmin, initialWorker, loadUnified360]);
 
   useEffect(() => {
     setSearchInput(code);
     void loadData(false);
   }, [code, loadData]);
 
-  // Zero live onSnapshot listeners: QR profile uses 30-min cached single-document getDoc reads.
+  // Zero live onSnapshot listeners: QR profile uses 30-min cached reads.
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const trimmed = searchInput.trim();
-    if (!trimmed) return;
-    onSearchCode(trimmed);
-  };
-
-  const handleAddRecord = async (input: RecordFormInput, workerName: string) => {
-    await addRecordAtomic(input, workerName);
-    await loadData(true);
+    const token = extractQrLookupToken(searchInput);
+    if (!token) return;
+    onSearchCode(token);
   };
 
   const localSyncedTrainings: HseRecord[] = (() => {
@@ -157,18 +200,70 @@ export function QrProfileView({
   })();
 
   const trainings = (() => {
-    const map = new Map<string, HseRecord>();
+    const map = new Map<string, { id: string; title: string; subtitle?: string; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
     for (const r of records) {
       if (r.kind === 'training') map.set(r.id, r);
     }
     for (const r of localSyncedTrainings) {
       map.set(r.id, r);
     }
+    for (const item of [...(unified360?.bySection.induction || []), ...(unified360?.bySection.training || [])]) {
+      map.set(item.id, {
+        id: item.id,
+        title: item.title,
+        subtitle: item.sectionLabelAr,
+        location: item.location,
+        date: item.date,
+        notes: item.detail,
+        isNameFallback: item.match.matchType === 'NAME_FALLBACK',
+      });
+    }
     return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   })();
-  const incidents = records.filter((r) => r.kind === 'incident');
-  const ppes = records.filter((r) => r.kind === 'ppe');
 
+  const incidents = (() => {
+    const map = new Map<string, { id: string; title: string; subtitle?: string; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
+    for (const r of records) {
+      if (r.kind === 'incident') map.set(r.id, r);
+    }
+    for (const item of [...(unified360?.bySection.violations || []), ...(unified360?.bySection.incidents || [])]) {
+      map.set(item.id, {
+        id: item.id,
+        title: item.title,
+        subtitle: item.sectionLabelAr,
+        location: item.location,
+        date: item.date,
+        notes: item.detail,
+        isNameFallback: item.match.matchType === 'NAME_FALLBACK',
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  })();
+
+  const observations: Worker360UnifiedItem[] = unified360?.bySection.observations || [];
+  const permits360: Worker360UnifiedItem[] = unified360?.bySection.permits || [];
+  const clinic360: Worker360UnifiedItem[] = isAdmin ? (unified360?.bySection.clinic || []) : [];
+
+  const ppes = (() => {
+    const map = new Map<string, { id: string; title: string; quantity: number; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
+    for (const r of records) {
+      if (r.kind === 'ppe') map.set(r.id, r);
+    }
+    for (const item of unified360?.bySection.ppe || []) {
+      map.set(item.id, {
+        id: item.id,
+        title: item.title,
+        quantity: item.quantity,
+        location: item.location,
+        date: item.date,
+        notes: item.detail,
+        isNameFallback: item.match.matchType === 'NAME_FALLBACK',
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  })();
+
+  const badgeWorker = privateWorker || card;
   const qrUrl = card ? buildQrUrl(qrBaseUrl, card.docId || card.code) : '';
 
   return (
@@ -187,20 +282,26 @@ export function QrProfileView({
             {isAdmin ? 'العودة إلى لوحة الإدارة' : 'الصفحة الرئيسية'}
           </button>
 
-          {card && (
-            <div className="flex items-center gap-2">
+          {card && badgeWorker && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <BadgeDownloadButton
+                worker={badgeWorker}
+                qrBaseUrl={qrBaseUrl}
+                companyLabel={companyLabel}
+                align="left"
+              />
               <button
                 type="button"
                 onClick={() => void loadData(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${loading360 ? 'animate-spin' : ''}`} />
                 تحديث
               </button>
               <button
                 type="button"
                 onClick={() => setShowBadgePreview((p) => !p)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0f2a4d] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0f2a4d] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 {showBadgePreview ? 'إخفاء الكارنيه' : 'عرض الكارنيه'}
@@ -218,7 +319,7 @@ export function QrProfileView({
             {companyLabel}
           </div>
           <div className="text-xs text-[#f5ecd0] mt-2">
-            ملف العامل الإلكتروني المرتبط بكود الـ QR — تحديث مباشر من قاعدة البيانات
+            ملف العامل الإلكتروني المرتبط بكود الـ QR — للعرض والتجميع التلقائي فقط (Read-Only)
           </div>
         </div>
 
@@ -244,47 +345,67 @@ export function QrProfileView({
               لم يتم العثور على بطاقة بهذا الكود (<span className="font-mono font-semibold" dir="ltr">{code}</span>).
               تأكد من كتابة الكود بشكل صحيح أو أعد مسح الكارنيه.
             </p>
-            <form onSubmit={handleSearchSubmit} className="max-w-md mx-auto flex gap-2">
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="مثال: RM-9751"
-                dir="ltr"
-                className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0f2a4d] text-white text-sm font-bold rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
-              >
-                <Search className="w-4 h-4" />
-                بحث
-              </button>
-            </form>
+            {perms.canSearchQr && (
+              <form onSubmit={handleSearchSubmit} className="max-w-md mx-auto flex gap-2">
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="مثال: RM-9751"
+                  dir="ltr"
+                  className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0f2a4d] text-white text-sm font-bold rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                  بحث
+                </button>
+              </form>
+            )}
           </div>
         )}
 
         {!loading && card && (
           <>
-            {showBadgePreview && (
-              <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col items-center gap-3">
-                <div className="print-grid-single flex justify-center w-full overflow-x-auto print:overflow-visible">
+            {showBadgePreview && badgeWorker && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col items-center gap-4">
+                <div className="print-grid-single flex flex-col items-center gap-3 w-full overflow-x-auto print:overflow-visible">
                   <BadgeCard
-                    worker={privateWorker || card}
+                    worker={badgeWorker}
                     qrBaseUrl={qrBaseUrl}
                     companyLabel={companyLabel}
                   />
+                  <BadgeBackCard companyLabel={companyLabel} />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="no-print inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  طباعة هذا الكارنيه
-                </button>
+                <div className="no-print flex flex-wrap items-center justify-center gap-2">
+                  <BadgeDownloadButton
+                    worker={badgeWorker}
+                    qrBaseUrl={qrBaseUrl}
+                    companyLabel={companyLabel}
+                    align="right"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    طباعة المتصفح
+                  </button>
+                </div>
               </div>
             )}
+
+            {/* Read-Only Auto-Aggregation Notice */}
+            <div className="no-print bg-slate-900/60 backdrop-blur-md border border-white/20 rounded-xl px-4 py-3 text-xs text-slate-100 flex items-start gap-2.5">
+              <Info className="w-4 h-4 text-[#f5d878] shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-extrabold text-[#f5d878]">ملف للعرض فقط (Read-Only): </span>
+                جميع بيانات هذا الملف تُجمع تلقائياً من الأقسام الأخرى (المخالفات، الملاحظات، الحوادث، التدريب، التوعية الأولية، التصاريح، المخزن/PPE، العيادة)، وأي إضافة أو تعديل يتم من القسم المختص فقط.
+              </div>
+            </div>
 
             {/* Main Identity Card */}
             <div className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
@@ -475,28 +596,21 @@ export function QrProfileView({
 
               <div className="text-[11px] text-slate-500 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span>آخر تحديث: {formatTimestamp(card.updatedAt, true)}</span>
-                <span>{isAdmin ? 'وضع المشرف — صلاحيات الإضافة مفعلة' : 'صفحة عرض عامة محمية (بدون بيانات شخصية حساسة)'}</span>
+                <span>{isAdmin ? 'عرض إشرافي كامل (Read-Only — التعديل من الأقسام المختصة)' : 'صفحة عرض عامة محمية (بدون بيانات شخصية حساسة)'}</span>
               </div>
             </div>
 
-            {/* Trainings Section */}
+            {/* Trainings & Induction Section (Read-Only Auto-Aggregated) */}
             <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
                   <GraduationCap className="w-5 h-5" />
-                  التدريبات
+                  التدريبات والتوعية الأولية
                   <span className="text-xs font-mono text-slate-500 tabular-nums">({trainings.length})</span>
                 </h2>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setRecordModalKind('training')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] rounded-lg hover:bg-[#ecdca9] cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    إضافة تدريب
-                  </button>
-                )}
+                <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                  تجميع تلقائي · عرض فقط
+                </span>
               </div>
 
               {trainings.length === 0 ? (
@@ -513,19 +627,26 @@ export function QrProfileView({
                       <li key={item.id} className="py-3 first:pt-0 last:pb-0">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="text-sm font-bold text-slate-900">{item.title}</div>
-                          {hasPassBadge && (
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-full border ${
-                                isPassed
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : isFailed
-                                    ? 'bg-red-50 text-red-700 border-red-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                              }`}
-                            >
-                              {isPassed ? 'اجتاز' : isFailed ? 'لم يجتز' : 'قيد التقييم'}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {item.isNameFallback && (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                تطابق بالاسم
+                              </span>
+                            )}
+                            {hasPassBadge && (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-full border ${
+                                  isPassed
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : isFailed
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {isPassed ? 'اجتاز' : isFailed ? 'لم يجتز' : 'قيد التقييم'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
                           <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
@@ -550,7 +671,7 @@ export function QrProfileView({
               )}
             </section>
 
-            {/* Incidents / Violations Section */}
+            {/* Incidents / Violations Section (Read-Only Auto-Aggregated) */}
             <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
@@ -558,16 +679,9 @@ export function QrProfileView({
                   الحوادث / الإصابات / المخالفات
                   <span className="text-xs font-mono text-slate-500 tabular-nums">({incidents.length})</span>
                 </h2>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setRecordModalKind('incident')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] rounded-lg hover:bg-[#ecdca9] cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    إضافة سجل
-                  </button>
-                )}
+                <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                  تجميع تلقائي · عرض فقط
+                </span>
               </div>
 
               {incidents.length === 0 ? (
@@ -578,7 +692,14 @@ export function QrProfileView({
                 <ul className="divide-y divide-slate-100">
                   {incidents.map((item) => (
                     <li key={item.id} className="py-3 first:pt-0 last:pb-0">
-                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                        {item.isNameFallback && (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-50 text-amber-800 border border-amber-200">
+                            تطابق بالاسم
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
                         <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
                         {item.subtitle && (
@@ -601,7 +722,73 @@ export function QrProfileView({
               )}
             </section>
 
-            {/* PPE Section */}
+            {/* Safety Observations Section (Read-Only) */}
+            {observations.length > 0 && (
+              <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
+                    <Eye className="w-5 h-5" />
+                    ملاحظات السلامة
+                    <span className="text-xs font-mono text-slate-500 tabular-nums">({observations.length})</span>
+                  </h2>
+                  <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                    تجميع تلقائي · عرض فقط
+                  </span>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {observations.map((item) => (
+                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
+                        <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
+                        {item.location && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.location}</span>
+                          </>
+                        )}
+                      </div>
+                      {item.detail && <p className="text-xs text-slate-600 mt-1">{item.detail}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* Work Permits Section (Read-Only) */}
+            {permits360.length > 0 && (
+              <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
+                    <ClipboardCheck className="w-5 h-5" />
+                    تصاريح العمل المرتبطة
+                    <span className="text-xs font-mono text-slate-500 tabular-nums">({permits360.length})</span>
+                  </h2>
+                  <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                    تجميع تلقائي · عرض فقط
+                  </span>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {permits360.map((item) => (
+                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
+                        <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
+                        {item.location && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.location}</span>
+                          </>
+                        )}
+                      </div>
+                      {item.detail && <p className="text-xs text-slate-600 mt-1">{item.detail}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* PPE Section (Read-Only Auto-Aggregated) */}
             <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
@@ -609,16 +796,9 @@ export function QrProfileView({
                   مهمات الوقاية PPE من المخزن
                   <span className="text-xs font-mono text-slate-500 tabular-nums">({ppes.length})</span>
                 </h2>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setRecordModalKind('ppe')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] rounded-lg hover:bg-[#ecdca9] cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    صرف PPE
-                  </button>
-                )}
+                <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                  تجميع تلقائي · عرض فقط
+                </span>
               </div>
 
               {ppes.length === 0 ? (
@@ -645,6 +825,65 @@ export function QrProfileView({
                 </ul>
               )}
             </section>
+
+            {/* Admin-Only Clinic Section (Read-Only) */}
+            {isAdmin && clinic360.length > 0 && (
+              <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
+                    <Stethoscope className="w-5 h-5" />
+                    العيادة والإسعافات (للمشرفين فقط)
+                    <span className="text-xs font-mono text-slate-500 tabular-nums">({clinic360.length})</span>
+                  </h2>
+                  <span className="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md">
+                    تجميع تلقائي · عرض فقط
+                  </span>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {clinic360.map((item) => (
+                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
+                        <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
+                        {item.location && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.location}</span>
+                          </>
+                        )}
+                      </div>
+                      {item.detail && <p className="text-xs text-slate-600 mt-1">{item.detail}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* Other Linked Records */}
+            {unified360 && unified360.bySection.others.length > 0 && (
+              <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h2 className="text-base font-bold text-[#0f2a4d] flex items-center gap-2">
+                    <FileText className="w-5 h-5" />
+                    سجلات ومرفقات أخرى مرتبطة
+                    <span className="text-xs font-mono text-slate-500 tabular-nums">({unified360.bySection.others.length})</span>
+                  </h2>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {unified360.bySection.others.map((item) => (
+                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="text-sm font-bold text-slate-900">{item.title}</div>
+                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-2">
+                        <span>{item.sectionLabelAr}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums" dir="ltr">{item.date || '—'}</span>
+                      </div>
+                      {item.detail && <p className="text-xs text-slate-600 mt-1">{item.detail}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
 
@@ -652,27 +891,6 @@ export function QrProfileView({
           RMED • HSE Management System
         </p>
       </div>
-
-      {isAdmin && card && recordModalKind && (
-        <RecordFormModal
-          open={Boolean(recordModalKind)}
-          workers={[{
-            code: card.code,
-            name: card.name,
-            job: card.job,
-            status: card.status,
-            isRehab: card.isRehab,
-            trainingCount: card.trainingCount,
-            incidentCount: card.incidentCount,
-            ppeCount: card.ppeCount,
-            createdBy: '',
-          }]}
-          initialKind={recordModalKind}
-          initialWorkerCode={card.code}
-          onClose={() => setRecordModalKind(null)}
-          onSave={handleAddRecord}
-        />
-      )}
 
       {/* Fullscreen Lightbox for Admin-Only National ID Card Image */}
       {isAdmin && idCardLightboxOpen && card && (() => {

@@ -3,8 +3,11 @@ import {
   AlertTriangle,
   CalendarCheck,
   Clock,
+  Download,
   ExternalLink,
+  FileDown,
   GraduationCap,
+  Loader2,
   Pencil,
   Plus,
   QrCode,
@@ -13,11 +16,15 @@ import {
 } from 'lucide-react';
 import { STATUS_LABELS, type Worker, type WorkerStatus } from '../types';
 import { getTodayIso } from '../lib/validation';
+import { usePermissions } from '../lib/permissionsService';
+import { downloadBulkBadgesA4Pdf, downloadWorkerBadgePng } from '../lib/badgeExport';
 import { WorkerPhoto } from './WorkerPhoto';
 
 interface InductionViewProps {
   workers: Worker[];
   globalSearch: string;
+  qrBaseUrl?: string;
+  companyLabel?: string;
   onAddWorker: () => void;
   onEditWorker: (worker: Worker) => void;
   onDeleteWorker: (worker: Worker) => void;
@@ -45,14 +52,24 @@ function formatArabicDuration(totalMinutes: number): string {
 export function InductionView({
   workers,
   globalSearch,
+  qrBaseUrl,
+  companyLabel = 'RMED HSE MANAGEMENT',
   onAddWorker,
   onEditWorker,
   onDeleteWorker,
   onOpenProfile,
   onPrintBadge,
 }: InductionViewProps) {
+  const perms = usePermissions();
   const [localSearch, setLocalSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | WorkerStatus | 'rehab'>('all');
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [bulkPdfBusy, setBulkPdfBusy] = useState(false);
+  const [bulkPdfProgress, setBulkPdfProgress] = useState('');
+  const [rowPngBusy, setRowPngBusy] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const liveQrBaseUrl = qrBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
 
   const today = getTodayIso();
   const totalLectures = workers.length;
@@ -89,6 +106,80 @@ export function InductionView({
     });
   }, [workers, localSearch, globalSearch, statusFilter]);
 
+  const selectedWorkers = useMemo(
+    () => workers.filter((w) => selectedCodes.includes(w.code)),
+    [workers, selectedCodes],
+  );
+
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((w) => selectedCodes.includes(w.code));
+
+  const toggleWorkerSelection = (code: string) => {
+    setSelectedCodes((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const removeSet = new Set(filtered.map((w) => w.code));
+      setSelectedCodes((prev) => prev.filter((c) => !removeSet.has(c)));
+    } else {
+      setSelectedCodes((prev) => {
+        const next = new Set(prev);
+        for (const w of filtered) next.add(w.code);
+        return Array.from(next);
+      });
+    }
+  };
+
+  const handleBulkPdfExport = async () => {
+    if (selectedWorkers.length === 0) return;
+    setBulkPdfBusy(true);
+    setExportNotice(null);
+    setBulkPdfProgress(`0/${selectedWorkers.length}`);
+    try {
+      const fileName = await downloadBulkBadgesA4Pdf(selectedWorkers, {
+        qrBaseUrl: liveQrBaseUrl,
+        companyLabel,
+        sideMode: 'both',
+        onProgress: (cur, total, name) => setBulkPdfProgress(`${cur}/${total} · ${name}`),
+      });
+      setExportNotice({
+        type: 'ok',
+        text: `تم تحميل الكارنيهات المحددة (${selectedWorkers.length}) في ملف A4 جاهز للطباعة: ${fileName}`,
+      });
+    } catch (err) {
+      setExportNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذّر إنشاء ملف PDF المجمّع.',
+      });
+    } finally {
+      setBulkPdfBusy(false);
+      setBulkPdfProgress('');
+    }
+  };
+
+  const handleQuickPngDownload = async (worker: Worker) => {
+    setRowPngBusy(worker.code);
+    setExportNotice(null);
+    try {
+      const fileName = await downloadWorkerBadgePng(worker, {
+        qrBaseUrl: liveQrBaseUrl,
+        companyLabel,
+        sideMode: 'front',
+      });
+      setExportNotice({ type: 'ok', text: `تم تحميل صورة الكارنيه: ${fileName}` });
+    } catch (err) {
+      setExportNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذّر تحميل صورة الكارنيه.',
+      });
+    } finally {
+      setRowPngBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -103,6 +194,7 @@ export function InductionView({
           </p>
         </div>
 
+        {perms.canCreateReports && (
         <button
           type="button"
           onClick={onAddWorker}
@@ -111,6 +203,7 @@ export function InductionView({
           <Plus className="w-4 h-4" />
           تسجيل عامل (محاضرة جديدة)
         </button>
+        )}
       </div>
 
       {/* Top KPI Statistics Strip */}
@@ -192,6 +285,23 @@ export function InductionView({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {selectedWorkers.length > 0 && (
+              <button
+                type="button"
+                disabled={bulkPdfBusy}
+                onClick={() => void handleBulkPdfExport()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                {bulkPdfBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                {bulkPdfBusy
+                  ? `جاري التجهيز (${bulkPdfProgress})`
+                  : `تحميل الكارنيهات المحددة (PDF · ${selectedWorkers.length})`}
+              </button>
+            )}
             <span className="text-xs font-bold text-slate-600">
               المعروض:{' '}
               <span className="font-mono tabular-nums text-[#0f223d]">{filtered.length}</span>
@@ -221,6 +331,18 @@ export function InductionView({
           </div>
         </div>
 
+        {exportNotice && (
+          <div
+            className={`mx-4 mt-3 px-3.5 py-2 text-xs font-bold rounded-lg border ${
+              exportNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            {exportNotice.text}
+          </div>
+        )}
+
         {workers.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <div className="text-sm font-bold text-[#0f223d]">
@@ -247,6 +369,15 @@ export function InductionView({
             <table className="w-full text-sm text-right">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
                 <tr>
+                  <th className="py-3 px-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      title="تحديد كل المعروض للطباعة المجمعة (PDF)"
+                      className="w-3.5 h-3.5 accent-[#0f2a4d] cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3 px-4">العامل والكود</th>
                   <th className="py-3 px-4">الرقم القومي وبيانات البطاقة</th>
                   <th className="py-3 px-4">المهنة والشركة</th>
@@ -259,7 +390,21 @@ export function InductionView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((worker) => (
-                  <tr key={worker.code} className="hover:bg-slate-50 transition-colors">
+                  <tr
+                    key={worker.code}
+                    className={`transition-colors ${
+                      selectedCodes.includes(worker.code) ? 'bg-amber-50/60 hover:bg-amber-50' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-3 px-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedCodes.includes(worker.code)}
+                        onChange={() => toggleWorkerSelection(worker.code)}
+                        aria-label={`تحديد ${worker.name}`}
+                        className="w-3.5 h-3.5 accent-[#0f2a4d] cursor-pointer"
+                      />
+                    </td>
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
                         <WorkerPhoto
@@ -349,12 +494,26 @@ export function InductionView({
                         </button>
                         <button
                           type="button"
+                          disabled={rowPngBusy === worker.code}
+                          onClick={() => void handleQuickPngDownload(worker)}
+                          className="p-2 text-emerald-700 hover:bg-emerald-50 rounded-lg cursor-pointer disabled:opacity-50"
+                          title="تحميل الكارنيه PNG (300 DPI)"
+                        >
+                          {rowPngBusy === worker.code ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onPrintBadge(worker.code)}
                           className="p-2 text-[#f97316] hover:bg-orange-50 rounded-lg cursor-pointer"
-                          title="طباعة كارنيه QR"
+                          title="طباعة وتصدير كارنيه QR (PDF/PNG)"
                         >
                           <QrCode className="w-4 h-4" />
                         </button>
+                        {perms.canEditRecord({ createdBy: worker.createdBy }) && (
                         <button
                           type="button"
                           onClick={() => onEditWorker(worker)}
@@ -363,6 +522,8 @@ export function InductionView({
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
+                        )}
+                        {perms.canManageRolesAndDelete && (
                         <button
                           type="button"
                           onClick={() => onDeleteWorker(worker)}
@@ -371,6 +532,7 @@ export function InductionView({
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

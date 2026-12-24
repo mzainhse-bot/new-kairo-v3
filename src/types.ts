@@ -50,12 +50,14 @@ export type NavViewId =
   | 'legacy_analytics'
   | 'legacy_migration'
   | 'users_roles'
+  | 'roles_permissions'
   | 'profile'
   | 'permits'
   | PortalModuleId;
 
 export interface Worker {
   docId?: string;
+  legacyId?: string;
   workerId?: string;
   employeeId?: string;
   qrCode?: string;
@@ -107,6 +109,9 @@ export interface PublicCard {
 export interface HseRecord {
   id: string;
   workerCode: string;
+  workerId?: string;
+  nationalId?: string;
+  legacyId?: string;
   workerName?: string;
   kind: RecordKind;
   title: string;
@@ -129,6 +134,11 @@ export interface Permit {
   supervisor?: string;
   engineer?: string;
   safetyOfficer?: string;
+  workerCode?: string;
+  workerId?: string;
+  workerName?: string;
+  nationalId?: string;
+  legacyId?: string;
   date: string;
   endDate?: string;
   startTime?: string;
@@ -187,6 +197,9 @@ export interface PortalEntry {
   contractor?: string;
   owner?: string;
   workerCode?: string;
+  workerId?: string;
+  nationalId?: string;
+  legacyId?: string;
   workerName?: string;
   status: PortalEntryStatus;
   severity: PortalSeverity;

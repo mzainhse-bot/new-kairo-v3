@@ -39,6 +39,7 @@ import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType
 import { parseEgyptianNationalId } from './egyptianId';
 import {
   buildCodeCandidates,
+  extractQrLookupToken,
   getTodayIso,
   normalizeWorkerCode,
   safePhotoSrc,
@@ -53,14 +54,19 @@ import {
   fetchMigratedDocsSafe,
   findCachedWorkerByAnyId,
   loadMigratedDashboardBundle,
+  loadWorker360FromMigrated,
   mapMigratedPermit,
   mapMigratedPortalDoc,
   mapMigratedTrainingToRecord,
   mapMigratedWorker,
   MIGRATED_ROOT,
+  optimisticUpsertPermitInCache,
+  optimisticUpsertPortalEntryInCache,
+  optimisticUpsertRecordInCache,
+  optimisticUpsertWorkerInCache,
   PORTAL_SOURCE_MAP,
 } from './v3MigratedAdapter';
-export { findCachedWorkerByAnyId, MIGRATED_ROOT };
+export { findCachedWorkerByAnyId, loadWorker360FromMigrated, MIGRATED_ROOT };
 import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
@@ -112,6 +118,35 @@ function getCachedWorkersList(): Worker[] {
   addList(peekCache<Worker[]>('v3:migPage:workers:15:v1'));
   addList(peekCache<Worker[]>('v3:migPage:workers:25:v1'));
   return Array.from(seen.values());
+}
+
+function resolveWorkerLinkFields(input: {
+  workerCode?: string;
+  workerId?: string;
+  nationalId?: string;
+  workerName?: string;
+  legacyId?: string;
+}): {
+  workerCode: string;
+  workerId: string;
+  nationalId: string;
+  workerName: string;
+  legacyId: string;
+} {
+  const candidates = [input.workerCode, input.workerId, input.nationalId, input.legacyId]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  let matched: Worker | null = null;
+  for (const c of candidates) {
+    matched = findCachedWorkerByAnyId(c);
+    if (matched) break;
+  }
+  const workerCode = normalizeWorkerCode(input.workerCode || matched?.code || '');
+  const workerId = String(input.workerId || matched?.workerId || matched?.employeeId || matched?.docId || '').trim();
+  const nationalId = String(input.nationalId || matched?.nationalId || '').trim();
+  const workerName = String(input.workerName || matched?.name || '').trim();
+  const legacyId = String(input.legacyId || matched?.legacyId || matched?.docId || '').trim();
+  return { workerCode, workerId, nationalId, workerName, legacyId };
 }
 
 function assertWritesAllowed(operation: string): void {
@@ -597,6 +632,11 @@ export interface PermitFormInput {
   supervisor: string;
   engineer?: string;
   safetyOfficer?: string;
+  workerCode?: string;
+  workerId?: string;
+  workerName?: string;
+  nationalId?: string;
+  legacyId?: string;
   date: string;
   endDate?: string;
   startTime?: string;
@@ -617,6 +657,13 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
   const returnId = `mig-permit-${rawId}`;
   const migRef = doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId);
   const now = serverTimestamp();
+  const linked = resolveWorkerLinkFields({
+    workerCode: input.workerCode,
+    workerId: input.workerId,
+    nationalId: input.nationalId,
+    workerName: input.workerName,
+    legacyId: input.legacyId,
+  });
 
   const payload = {
     permitNo: input.permitNo.trim(),
@@ -627,6 +674,11 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
     supervisor: input.supervisor.trim(),
     engineer: (input.engineer || '').trim(),
     safetyOfficer: (input.safetyOfficer || '').trim(),
+    workerCode: linked.workerCode,
+    workerId: linked.workerId,
+    workerName: linked.workerName,
+    nationalId: linked.nationalId,
+    legacyId: linked.legacyId,
     date: input.date.trim() || getTodayIso(),
     endDate: (input.endDate || '').trim(),
     startTime: (input.startTime || '').trim(),
@@ -646,6 +698,29 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
       },
       { merge: true },
     );
+    optimisticUpsertPermitInCache({
+      id: returnId,
+      permitNo: payload.permitNo,
+      zone: payload.zone,
+      contractor: payload.contractor,
+      workerCount: payload.workerCount,
+      workType: payload.workType,
+      supervisor: payload.supervisor,
+      engineer: payload.engineer,
+      safetyOfficer: payload.safetyOfficer,
+      workerCode: payload.workerCode,
+      workerId: payload.workerId,
+      workerName: payload.workerName,
+      nationalId: payload.nationalId,
+      legacyId: payload.legacyId,
+      date: payload.date,
+      endDate: payload.endDate,
+      startTime: payload.startTime,
+      endTime: payload.endTime,
+      status: payload.status,
+      notes: payload.notes,
+      createdBy: uid,
+    });
     void logActivityEvent({
       action: editId ? 'update' : 'create',
       entityType: 'permit',
@@ -1016,6 +1091,9 @@ export interface PortalEntryInput {
   contractor: string;
   owner: string;
   workerCode?: string;
+  workerId?: string;
+  nationalId?: string;
+  legacyId?: string;
   workerName?: string;
   status: PortalEntryStatus;
   severity: PortalSeverity;
@@ -1070,8 +1148,15 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
 
   const id = editId || `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const ref = doc(db, 'portalEntries', id);
-  const linkedCode = normalizeWorkerCode(input.workerCode || '');
-  const linkedName = (input.workerName || '').trim();
+  const linked = resolveWorkerLinkFields({
+    workerCode: input.workerCode,
+    workerId: input.workerId,
+    nationalId: input.nationalId,
+    workerName: input.workerName,
+    legacyId: input.legacyId,
+  });
+  const linkedCode = linked.workerCode;
+  const linkedName = linked.workerName;
   const safeDate = input.date.trim() || getTodayIso();
   const safeQty = Math.max(0, Math.min(100000, Math.round(Number(input.quantity) || 0)));
 
@@ -1082,6 +1167,9 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     contractor: (input.contractor || '').trim().slice(0, 100),
     owner: (input.owner || '').trim().slice(0, 120),
     workerCode: linkedCode,
+    workerId: linked.workerId,
+    nationalId: linked.nationalId,
+    legacyId: linked.legacyId,
     workerName: linkedName.slice(0, 120),
     status: input.status,
     severity: input.severity,
@@ -1137,6 +1225,12 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
         },
         { merge: true },
       );
+      optimisticUpsertPortalEntryInCache({
+        id: returnId,
+        module: input.module,
+        ...fields,
+        createdBy: uid,
+      });
       void logActivityEvent({
         action: editId ? 'update' : 'create',
         entityType: mapPortalModuleToActivityType(input.module),
@@ -1330,8 +1424,8 @@ export async function loadPublicQrProfile(
   records: HseRecord[];
   worker?: Worker | null;
 }> {
-  const candidates = buildCodeCandidates(rawCode);
-  const trimmedRaw = rawCode.trim();
+  const trimmedRaw = extractQrLookupToken(rawCode);
+  const candidates = buildCodeCandidates(trimmedRaw || rawCode);
   const primaryKey = trimmedRaw || candidates[0] || '';
   if (!primaryKey) return { card: null, records: [], worker: null };
 
@@ -1456,8 +1550,8 @@ export async function loadWorkerPrivateDetails(
   forceRefresh = false,
   initialWorker?: Worker | null,
 ): Promise<Worker | null> {
-  const trimmedRaw = workerCode.trim();
-  const candidates = buildCodeCandidates(trimmedRaw);
+  const trimmedRaw = extractQrLookupToken(workerCode);
+  const candidates = buildCodeCandidates(trimmedRaw || workerCode);
   const lookupIds = Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
   if (lookupIds.length === 0) return null;
 
@@ -1649,6 +1743,14 @@ export async function saveWorkerAtomic(
         { merge: true },
       );
       await batch.commit();
+      optimisticUpsertWorkerInCache({
+        ...existingWorker,
+        docId: existingWorker.docId || existingCode,
+        code: existingCode,
+        isRehab: true,
+        notes: mergedNotes.slice(0, 1000),
+        trainingCount: Math.max(0, Number(existingWorker.trainingCount) || 0) + 1,
+      });
 
       return {
         status: 'duplicate_rehab',
@@ -1722,6 +1824,25 @@ export async function saveWorkerAtomic(
         uid,
       );
 
+      optimisticUpsertWorkerInCache({
+        ...commonProfile,
+        updatedAt: undefined,
+        ...extractedFields,
+        gender: extractedFields.gender as Worker['gender'],
+        docId: newCode,
+        code: newCode,
+        legacyId: oldData.legacyId || oldData.docId || oldCode,
+        trainingCount: oldData.trainingCount || 0,
+        incidentCount: oldData.incidentCount || 0,
+        ppeCount: oldData.ppeCount || 0,
+        health: input.health.trim(),
+        phone: input.phone.trim(),
+        emergency: input.emergency.trim(),
+        kin: input.kin.trim(),
+        notes: input.notes.trim(),
+        createdBy: uid,
+      });
+
       return {
         status: 'renamed',
         code: newCode,
@@ -1765,6 +1886,23 @@ export async function saveWorkerAtomic(
         },
         uid,
       );
+      optimisticUpsertWorkerInCache({
+        ...commonProfile,
+        updatedAt: undefined,
+        ...extractedFields,
+        gender: extractedFields.gender as Worker['gender'],
+        docId: newCode,
+        code: newCode,
+        trainingCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.trainingCount || 0,
+        incidentCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.incidentCount || 0,
+        ppeCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.ppeCount || 0,
+        health: input.health.trim(),
+        phone: input.phone.trim(),
+        emergency: input.emergency.trim(),
+        kin: input.kin.trim(),
+        notes: input.notes.trim(),
+        createdBy: uid,
+      });
       return {
         status: 'updated',
         code: newCode,
@@ -1841,6 +1979,25 @@ export async function saveWorkerAtomic(
       uid,
     );
 
+    optimisticUpsertWorkerInCache({
+      ...commonProfile,
+      updatedAt: undefined,
+      docId: newCode,
+      code: newCode,
+      trainingCount: 0,
+      incidentCount: 0,
+      ppeCount: 0,
+      ...extractedFields,
+      gender: extractedFields.gender as Worker['gender'],
+      health: input.health.trim(),
+      phone: input.phone.trim(),
+      emergency: input.emergency.trim(),
+      kin: input.kin.trim(),
+      notes: input.notes.trim(),
+      ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
+      createdBy: uid,
+    });
+
     return {
       status: 'created',
       code: newCode,
@@ -1903,13 +2060,24 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
 
-  const code = normalizeWorkerCode(input.workerCode);
+  const linked = resolveWorkerLinkFields({
+    workerCode: input.workerCode,
+    workerId: input.workerId,
+    nationalId: input.nationalId,
+    workerName,
+    legacyId: input.legacyId,
+  });
+  const code = linked.workerCode || normalizeWorkerCode(input.workerCode);
+  const finalWorkerName = linked.workerName || workerName.trim() || code;
   const recordId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = serverTimestamp();
   const counterKey = counterFieldForKind(input.kind);
 
   const publicRec = {
     workerCode: code,
+    workerId: linked.workerId,
+    nationalId: linked.nationalId,
+    legacyId: linked.legacyId,
     kind: input.kind,
     title: input.title.trim(),
     subtitle: input.subtitle.trim(),
@@ -1921,34 +2089,46 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
     createdAt: now,
   };
 
+  // Write directly to the permitted migratedLegacy/{col}/docs collection for every record kind
+  const targetMigCol =
+    input.kind === 'training'
+      ? 'train'
+      : input.kind === 'incident'
+        ? 'employeeViolations'
+        : 'storeTransactions';
+
   try {
     const batch = writeBatch(db);
-    if (input.kind === 'training') {
-      batch.set(
-        doc(db, MIGRATED_ROOT, 'train', 'docs', recordId),
-        {
-          ...publicRec,
-          workerName: workerName.trim() || code,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-    }
+    batch.set(
+      doc(db, MIGRATED_ROOT, targetMigCol, 'docs', recordId),
+      {
+        ...publicRec,
+        workerName: finalWorkerName,
+        ...(input.kind === 'incident'
+          ? { module: 'employee_violation', status: 'Open', severity: 'Medium' }
+          : input.kind === 'ppe'
+            ? { module: 'store_stock', status: 'Closed', severity: 'Low', txType: 'outbound' }
+            : {}),
+        ...migratedMeta(uid),
+      },
+      { merge: true },
+    );
+
     const [rootWorkerSnap, cardSnap] = await Promise.all([
-      getDoc(doc(db, 'workers', code)),
-      getDoc(doc(db, 'publicCards', code)),
+      getDoc(doc(db, 'workers', code)).catch(() => null),
+      getDoc(doc(db, 'publicCards', code)).catch(() => null),
     ]);
-    if (rootWorkerSnap.exists()) {
+    if (rootWorkerSnap?.exists()) {
       batch.set(doc(db, 'records', recordId), {
         ...publicRec,
-        workerName: workerName.trim() || code,
+        workerName: finalWorkerName,
       });
       batch.update(doc(db, 'workers', code), {
         [counterKey]: increment(1),
         updatedAt: now,
       });
     }
-    if (cardSnap.exists()) {
+    if (cardSnap?.exists()) {
       batch.set(doc(db, 'publicCards', code, 'records', recordId), publicRec);
       batch.update(doc(db, 'publicCards', code), {
         [counterKey]: increment(1),
@@ -1956,18 +2136,59 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
       });
     }
     await batch.commit();
+
+    const finalId = `mig-${targetMigCol}-${recordId}`;
+    optimisticUpsertRecordInCache({
+      id: finalId,
+      workerCode: code,
+      workerId: linked.workerId,
+      nationalId: linked.nationalId,
+      legacyId: linked.legacyId,
+      workerName: finalWorkerName,
+      kind: input.kind,
+      title: publicRec.title,
+      subtitle: publicRec.subtitle,
+      location: publicRec.location,
+      quantity: publicRec.quantity,
+      date: publicRec.date,
+      notes: publicRec.notes,
+      createdBy: uid,
+    });
+    if (input.kind === 'incident' || input.kind === 'ppe') {
+      optimisticUpsertPortalEntryInCache({
+        id: finalId,
+        module: input.kind === 'incident' ? 'employee_violation' : 'store_stock',
+        title: publicRec.title,
+        reference: '',
+        location: publicRec.location,
+        contractor: '',
+        owner: '',
+        workerCode: code,
+        workerId: linked.workerId,
+        nationalId: linked.nationalId,
+        legacyId: linked.legacyId,
+        workerName: finalWorkerName,
+        status: input.kind === 'incident' ? 'Open' : 'Closed',
+        severity: input.kind === 'incident' ? 'Medium' : 'Low',
+        quantity: publicRec.quantity,
+        date: publicRec.date,
+        notes: publicRec.notes,
+        createdBy: uid,
+      });
+    }
+
     void logActivityEvent({
       action: 'create',
       entityType: input.kind === 'training' ? 'training' : input.kind === 'incident' ? 'violation' : 'other',
-      entityId: recordId,
+      entityId: finalId,
       entityCode: code,
-      summary: `إضافة ${input.kind === 'training' ? 'تدريب' : input.kind === 'incident' ? 'حادث/مخالفة' : 'مهمات وقاية'}: ${input.title.trim()} (${workerName.trim() || code})`,
+      summary: `إضافة ${input.kind === 'training' ? 'تدريب' : input.kind === 'incident' ? 'حادث/مخالفة' : 'مهمات وقاية'}: ${input.title.trim()} (${finalWorkerName})`,
       count: Math.max(1, Math.round(Number(input.quantity) || 1)),
       targetView: input.kind,
     });
-    return input.kind === 'training' ? `mig-train-${recordId}` : recordId;
+    return finalId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${MIGRATED_ROOT}/train/docs/${recordId}`);
+    handleFirestoreError(error, OperationType.CREATE, `${MIGRATED_ROOT}/${targetMigCol}/docs/${recordId}`);
   }
 }
 

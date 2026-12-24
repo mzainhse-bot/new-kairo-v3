@@ -68,7 +68,15 @@ export function RecordFormModal({
     }
     setSaving(true);
     try {
-      await onSave(form, selectedWorker?.name || form.workerCode);
+      await onSave(
+        {
+          ...form,
+          workerId: form.workerId || selectedWorker?.workerId || selectedWorker?.employeeId || selectedWorker?.docId,
+          nationalId: form.nationalId || selectedWorker?.nationalId,
+          legacyId: form.legacyId || selectedWorker?.legacyId || selectedWorker?.docId,
+        },
+        selectedWorker?.name || form.workerCode,
+      );
       onClose();
     } catch (e2) {
       setError(e2 instanceof Error ? e2.message : 'تعذّر حفظ السجل.');
