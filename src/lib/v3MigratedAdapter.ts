@@ -845,6 +845,189 @@ export function mapMigratedTrainingToRecord(
   };
 }
 
+export const OPERATOR_PHOTO_FIELDS = [
+  'driverPhoto',
+  'driverPhotoUrl',
+  'operatorPhoto',
+  'operatorPhotoUrl',
+  'photo',
+  'photoUrl',
+  'image',
+  'imageUrl',
+  'avatar',
+  'workerPhoto',
+  'idCardPhoto',
+] as const;
+
+function normPhotoLookupText(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function getCachedWorkerRowsForPhotoLookup(): Array<{ id: string; data: Record<string, unknown> }> {
+  if (typeof localStorage === 'undefined') return [];
+  const rows: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const seen = new Set<string>();
+  try {
+    const prefix = 'rmed_ro_cache_v2:';
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const inner = k.slice(prefix.length);
+      if (!inner.startsWith('v3:migCol:workers:')) continue;
+      const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+      if (!Array.isArray(cached)) continue;
+      for (const item of cached) {
+        if (!item || !item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        rows.push(item);
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage safely
+  }
+  return rows;
+}
+
+/**
+ * Resolves a valid driver/operator photo URL or base64 data URL from any vehicle/equipment record.
+ * Order:
+ *  1) Record top-level fields & parsed `extraJson` across all standard photo keys.
+ *  2) 0-read lookup inside cached workers (`v3:migCol:workers:*`) and optional in-memory `workers`
+ *     matching `workerId`, `driverId`, `workerCode`, `nationalId`, or `driverName`/`operatorName`.
+ */
+export function resolveOperatorPhoto(
+  record: Record<string, unknown> | null | undefined,
+  extraWorkers?: Array<{
+    id?: string;
+    code?: string;
+    workerId?: string;
+    nationalId?: string;
+    legacyId?: string;
+    name?: string;
+    nameEn?: string;
+    photoUrl?: string;
+  }>,
+): string {
+  if (!record || typeof record !== 'object') return '';
+
+  let parsedExtra: Record<string, unknown> = {};
+  if (typeof record.extraJson === 'string' && record.extraJson.trim()) {
+    try {
+      const p = JSON.parse(record.extraJson) as unknown;
+      if (p && typeof p === 'object') parsedExtra = p as Record<string, unknown>;
+    } catch {
+      // Ignore malformed extraJson
+    }
+  }
+
+  for (const field of OPERATOR_PHOTO_FIELDS) {
+    const direct = safeImg(record[field]);
+    if (direct) return direct;
+    const nested = safeImg(parsedExtra[field]);
+    if (nested) return nested;
+  }
+
+  const pickTxt = (keys: string[]): string[] => {
+    const out: string[] = [];
+    for (const k of keys) {
+      const a = String(record[k] ?? '').trim();
+      const b = String(parsedExtra[k] ?? '').trim();
+      if (a && !out.includes(a)) out.push(a);
+      if (b && !out.includes(b)) out.push(b);
+    }
+    return out;
+  };
+
+  const idCandidates = new Set(
+    pickTxt(['workerId', 'driverId', 'workerCode', 'employeeCode', 'empCode', 'nationalId', 'nid', 'legacyId'])
+      .map((s) => s.toLowerCase())
+      .filter(Boolean),
+  );
+  const nameCandidates = new Set(
+    pickTxt(['driverName', 'operatorName', 'operator', 'workerName', 'employeeName'])
+      .map(normPhotoLookupText)
+      .filter((s) => s.length >= 2),
+  );
+
+  if (idCandidates.size === 0 && nameCandidates.size === 0) return '';
+
+  // 1) Check optional in-memory workers list first (0 reads)
+  if (Array.isArray(extraWorkers) && extraWorkers.length > 0) {
+    for (const w of extraWorkers) {
+      const wPhoto = safeImg(w.photoUrl);
+      if (!wPhoto) continue;
+      const wIds = [w.id, w.code, w.workerId, w.nationalId, w.legacyId]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (wIds.some((id) => idCandidates.has(id))) return wPhoto;
+    }
+    for (const w of extraWorkers) {
+      const wPhoto = safeImg(w.photoUrl);
+      if (!wPhoto) continue;
+      const wNames = [w.name, w.nameEn].map(normPhotoLookupText).filter(Boolean);
+      if (wNames.some((nm) => nameCandidates.has(nm))) return wPhoto;
+    }
+  }
+
+  // 2) Fallback to 0-read localStorage workers cache (`v3:migCol:workers:*`)
+  const cachedWorkers = getCachedWorkerRowsForPhotoLookup();
+  for (const row of cachedWorkers) {
+    const d = row.data || {};
+    const wPhoto = (() => {
+      for (const field of OPERATOR_PHOTO_FIELDS) {
+        const hit = safeImg(d[field]);
+        if (hit) return hit;
+      }
+      return '';
+    })();
+    if (!wPhoto) continue;
+
+    const wIds = [
+      row.id,
+      d.code,
+      d.workerCode,
+      d.employeeCode,
+      d.empCode,
+      d.workerId,
+      d.employeeId,
+      d.nationalId,
+      d.nid,
+      d.idNumber,
+      d.legacyId,
+      d._legacyDocId,
+    ]
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (wIds.some((id) => idCandidates.has(id))) return wPhoto;
+  }
+
+  for (const row of cachedWorkers) {
+    const d = row.data || {};
+    const wPhoto = (() => {
+      for (const field of OPERATOR_PHOTO_FIELDS) {
+        const hit = safeImg(d[field]);
+        if (hit) return hit;
+      }
+      return '';
+    })();
+    if (!wPhoto) continue;
+
+    const wNames = [d.name, d.nameEn, d.fullName, d.workerName, d.employeeName]
+      .map(normPhotoLookupText)
+      .filter(Boolean);
+    if (wNames.some((nm) => nameCandidates.has(nm))) return wPhoto;
+  }
+
+  return '';
+}
+
 export function mapMigratedPortalDoc(
   module: PortalModuleId,
   sourceCol: string,
@@ -927,6 +1110,26 @@ export function mapMigratedPortalDoc(
     amount: asNum(pick(raw, ['amount', 'deduct', 'fine', 'deduction']), 0) || undefined,
     txType: asStr(pick(raw, ['txType', 'type']), 40) || undefined,
     subType: asStr(pick(raw, ['subType', 'observationType', 'toolType', 'vehicleType', 'scaffoldType']), 100) || undefined,
+    extraJson:
+      typeof raw.extraJson === 'string'
+        ? raw.extraJson
+        : raw.extraJson && typeof raw.extraJson === 'object'
+          ? JSON.stringify(raw.extraJson)
+          : undefined,
+    driverId: asStr(pick(raw, ['driverId', 'operatorId']), 64) || undefined,
+    driverName: asStr(pick(raw, ['driverName', 'driver']), 120) || undefined,
+    operatorName: asStr(pick(raw, ['operatorName', 'operator']), 120) || undefined,
+    driverPhoto: safeImg(raw.driverPhoto) || undefined,
+    driverPhotoUrl: safeImg(raw.driverPhotoUrl) || undefined,
+    operatorPhoto: safeImg(raw.operatorPhoto) || undefined,
+    operatorPhotoUrl: safeImg(raw.operatorPhotoUrl) || undefined,
+    photo: safeImg(raw.photo) || undefined,
+    photoUrl: safeImg(raw.photoUrl) || undefined,
+    image: safeImg(raw.image) || undefined,
+    imageUrl: safeImg(raw.imageUrl) || undefined,
+    avatar: safeImg(raw.avatar) || undefined,
+    workerPhoto: safeImg(raw.workerPhoto) || undefined,
+    idCardPhoto: safeImg(raw.idCardPhoto) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
   };

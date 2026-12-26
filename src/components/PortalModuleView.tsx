@@ -66,7 +66,7 @@ import {
   savePortalEntry,
   type PortalEntryInput,
 } from '../lib/hseService';
-import { loadMigratedDashboardBundle } from '../lib/v3MigratedAdapter';
+import { loadMigratedDashboardBundle, resolveOperatorPhoto } from '../lib/v3MigratedAdapter';
 import { DEFAULT_TABLE_PAGE_SIZE } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
 import { usePermissions } from '../lib/permissionsService';
@@ -157,6 +157,110 @@ function isValidImageUrl(val: unknown): val is string {
   const s = val.trim();
   if (!s || s.startsWith('[OVERSIZED_BASE64') || s.startsWith('[base64 image')) return false;
   return /^https?:\/\//i.test(s) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s);
+}
+
+function SafePortraitImg({
+  src,
+  alt,
+  className = 'w-full h-full object-cover',
+  fallbackClassName = 'w-10 h-10 text-[#e8c65c]',
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  fallbackClassName?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  if (!src || failed) {
+    return <UserCheck className={fallbackClassName} />;
+  }
+  const isHttp = /^https?:\/\//i.test(src);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      crossOrigin={isHttp ? 'anonymous' : undefined}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
+function loadCanvasImageSafe(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (!isValidImageUrl(src)) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    const isHttp = /^https?:\/\//i.test(src);
+    if (isHttp) img.crossOrigin = 'anonymous';
+    const timer = window.setTimeout(() => resolve(null), 3500);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
+function drawRoundedPortrait(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  size: number,
+  radius: number,
+  borderColor = '#e2bc4b',
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + size - radius, y);
+  ctx.quadraticCurveTo(x + size, y, x + size, y + radius);
+  ctx.lineTo(x + size, y + size - radius);
+  ctx.quadraticCurveTo(x + size, y + size, x + size - radius, y + size);
+  ctx.lineTo(x + radius, y + size);
+  ctx.quadraticCurveTo(x, y + size, x, y + size - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+  ctx.clip();
+
+  // Object-fit: cover
+  const iw = img.naturalWidth || img.width || 1;
+  const ih = img.naturalHeight || img.height || 1;
+  const scale = Math.max(size / iw, size / ih);
+  const sw = size / scale;
+  const sh = size / scale;
+  const sx = (iw - sw) / 2;
+  const sy = (ih - sh) / 2;
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, size, size);
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + size - radius, y);
+  ctx.quadraticCurveTo(x + size, y, x + size, y + radius);
+  ctx.lineTo(x + size, y + size - radius);
+  ctx.quadraticCurveTo(x + size, y + size, x + size - radius, y + size);
+  ctx.lineTo(x + radius, y + size);
+  ctx.quadraticCurveTo(x, y + size, x, y + size - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
 }
 
 function readLocalVehicleMediaMap(): Record<string, Partial<VehicleExtraData>> {
@@ -250,9 +354,23 @@ function extractVehicleData(entry: PortalEntry): VehicleExtraData {
     }
   }
 
+  const resolvedDriverName = String(
+    parsed.driverName || local.driverName || dyn.driverName || entry.operator || entry.workerName || '',
+  ).trim();
+  const resolvedDriverPhoto = resolveOperatorPhoto({
+    ...dyn,
+    ...parsed,
+    ...local,
+    driverName: resolvedDriverName,
+    operator: entry.operator || dyn.operator,
+    workerCode: entry.workerCode || dyn.workerCode,
+    workerId: entry.workerId || dyn.workerId,
+    nationalId: entry.nationalId || dyn.nationalId,
+    workerName: entry.workerName || dyn.workerName,
+  });
+
   return {
-    driverName:
-      String(parsed.driverName || local.driverName || entry.operator || entry.workerName || '').trim(),
+    driverName: resolvedDriverName,
     vehicleType: String(parsed.vehicleType || local.vehicleType || entry.subType || '').trim(),
     driverLicenseExpiry: String(
       parsed.driverLicenseExpiry || local.driverLicenseExpiry || entry.calExpiry || '',
@@ -260,7 +378,7 @@ function extractVehicleData(entry: PortalEntry): VehicleExtraData {
     vehicleLicenseExpiry: String(
       parsed.vehicleLicenseExpiry || local.vehicleLicenseExpiry || entry.calExpiry || '',
     ).trim(),
-    driverPhoto: pickImg(parsed.driverPhoto, local.driverPhoto, dyn.driverPhoto),
+    driverPhoto: resolvedDriverPhoto,
     driverLicenseFront: pickImg(
       parsed.driverLicenseFront,
       local.driverLicenseFront,
@@ -1775,12 +1893,18 @@ function extractLiftingEquipData(entry: PortalEntry): LiftingEquipmentExtraData 
     6,
   );
 
-  const opPhotoCandidate = [
-    local.operatorPhoto,
-    parsed.operatorPhoto,
-    dyn.operatorPhoto,
-  ].find((x) => isValidImageUrl(x));
-  const operatorPhoto = opPhotoCandidate ? String(opPhotoCandidate).trim() : '';
+  const operatorPhoto = resolveOperatorPhoto({
+    ...dyn,
+    ...parsed,
+    ...local,
+    operator: entry.operator || dyn.operator,
+    operatorName: dyn.operatorName || parsed.operatorName || (local as Record<string, unknown>).operatorName,
+    driverName: dyn.driverName || parsed.driverName,
+    workerCode: entry.workerCode || dyn.workerCode,
+    workerId: entry.workerId || dyn.workerId,
+    nationalId: entry.nationalId || dyn.nationalId,
+    workerName: entry.workerName || dyn.workerName,
+  });
 
   const operatorLicenseImages = collect(
     [
@@ -2230,12 +2354,18 @@ function extractHeavyEquipData(entry: PortalEntry): HeavyEquipmentExtraData {
     6,
   );
 
-  const opPhotoCandidate = [
-    local.operatorPhoto,
-    parsed.operatorPhoto,
-    dyn.operatorPhoto,
-  ].find((x) => isValidImageUrl(x));
-  const operatorPhoto = opPhotoCandidate ? String(opPhotoCandidate).trim() : '';
+  const operatorPhoto = resolveOperatorPhoto({
+    ...dyn,
+    ...parsed,
+    ...local,
+    operator: entry.operator || dyn.operator,
+    operatorName: dyn.operatorName || parsed.operatorName || (local as Record<string, unknown>).operatorName,
+    driverName: dyn.driverName || parsed.driverName,
+    workerCode: entry.workerCode || dyn.workerCode,
+    workerId: entry.workerId || dyn.workerId,
+    nationalId: entry.nationalId || dyn.nationalId,
+    workerName: entry.workerName || dyn.workerName,
+  });
 
   const operatorLicenseImages = collect(
     [
@@ -8780,12 +8910,7 @@ export function PortalModuleView({
         : form.calExpiry;
 
     try {
-      if (isVehicles) {
-        writeLocalVehicleMedia(
-          [editing?.id || '', form.reference || '', form.itemCode || ''],
-          vehicleData,
-        );
-      }
+      // Vehicles, liftingEquipment & heavyEquipment persist photos directly to Firestore + local cache after save succeeds.
       if (isStoreInspection) {
         writeLocalStoreMedia(
           [editing?.id || '', form.reference || '', form.itemCode || ''],
@@ -8819,20 +8944,6 @@ export function PortalModuleView({
           liftingAccPayloadData,
         );
         setLiftingAccLocalVersion((v) => v + 1);
-      }
-      if (isLiftingEquip) {
-        writeLocalLiftingEquipMedia(
-          [editing?.id || '', liftingEquipPayloadData.equipmentCode],
-          liftingEquipPayloadData,
-        );
-        setLiftingEquipLocalVersion((v) => v + 1);
-      }
-      if (isHeavyEquip) {
-        writeLocalHeavyEquipMedia(
-          [editing?.id || '', heavyEquipPayloadData.equipmentCode],
-          heavyEquipPayloadData,
-        );
-        setHeavyEquipLocalVersion((v) => v + 1);
       }
       if (isPowerTool) {
         writeLocalPowerToolMedia(
@@ -9452,6 +9563,24 @@ export function PortalModuleView({
                                   : Object.keys(extraObj).length > 0
                                     ? JSON.stringify(extraObj)
                                     : form.extraJson || '',
+          ...(isVehicles
+            ? {
+                driverPhoto: vehicleData.driverPhoto || '',
+                photoUrl: vehicleData.driverPhoto || '',
+              }
+            : {}),
+          ...(isLiftingEquip
+            ? {
+                operatorPhoto: liftingEquipPayloadData.operatorPhoto || '',
+                photoUrl: liftingEquipPayloadData.operatorPhoto || '',
+              }
+            : {}),
+          ...(isHeavyEquip
+            ? {
+                operatorPhoto: heavyEquipPayloadData.operatorPhoto || '',
+                photoUrl: heavyEquipPayloadData.operatorPhoto || '',
+              }
+            : {}),
         },
         editing?.id,
       );
@@ -11018,7 +11147,7 @@ export function PortalModuleView({
     setCompressingImgs(true);
     setError(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 420, 0.5);
+      const dataUrl = await compressImageToDataUrl(file, 400, 0.7);
       setLiftingEquipData((prev) => ({ ...prev, operatorPhoto: dataUrl }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر معالجة صورة المشغل.');
@@ -11145,6 +11274,8 @@ export function PortalModuleView({
             subType: currentData.equipmentType,
             classification: currentData.calibrationCertNumber,
             extraJson: nextExtraJson,
+            operatorPhoto: currentData.operatorPhoto || '',
+            photoUrl: currentData.operatorPhoto || '',
           },
           targetEntry.id,
         );
@@ -11170,10 +11301,11 @@ export function PortalModuleView({
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
     const svgUrl = URL.createObjectURL(svgBlob);
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
+      const opImg = leData.operatorPhoto ? await loadCanvasImageSafe(leData.operatorPhoto) : null;
       const canvas = document.createElement('canvas');
-      canvas.width = 480;
-      canvas.height = 560;
+      canvas.width = opImg ? 640 : 480;
+      canvas.height = opImg ? 420 : 560;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         URL.revokeObjectURL(svgUrl);
@@ -11181,23 +11313,54 @@ export function PortalModuleView({
       }
       ctx.fillStyle = '#0c2342';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(40, 40, 400, 400);
-      ctx.drawImage(img, 58, 58, 364, 364);
-      ctx.fillStyle = '#e8c65c';
-      ctx.font = 'bold 20px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(leData.equipmentCode || entry.reference || '#LE', 240, 478);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '14px sans-serif';
-      ctx.fillText(
-        `${leData.equipmentType}${leData.companyName ? ` · ${leData.companyName}` : ''}`,
-        240,
-        510,
-      );
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('RMED V3 • NEWKAIRO LIFTING EQUIPMENT QR', 240, 538);
+
+      if (opImg) {
+        ctx.strokeStyle = '#e2bc4b';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('NEWKAIRO • LIFTING EQUIPMENT SAFETY PERMIT', canvas.width / 2, 42);
+
+        drawRoundedPortrait(ctx, opImg, 48, 80, 180, 18, '#e2bc4b');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(390, 80, 198, 198);
+        ctx.drawImage(img, 400, 90, 178, 178);
+
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(leData.equipmentCode || entry.reference || '#LE', canvas.width / 2, 326);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '15px sans-serif';
+        ctx.fillText(
+          `${leData.equipmentType}${leData.companyName ? ` · ${leData.companyName}` : ''}`,
+          canvas.width / 2,
+          358,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO LIFTING EQUIPMENT QR', canvas.width / 2, 388);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(40, 40, 400, 400);
+        ctx.drawImage(img, 58, 58, 364, 364);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(leData.equipmentCode || entry.reference || '#LE', 240, 478);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(
+          `${leData.equipmentType}${leData.companyName ? ` · ${leData.companyName}` : ''}`,
+          240,
+          510,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO LIFTING EQUIPMENT QR', 240, 538);
+      }
 
       const pngUrl = canvas.toDataURL('image/png');
       const a = document.createElement('a');
@@ -11276,7 +11439,7 @@ export function PortalModuleView({
     setCompressingImgs(true);
     setError(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 420, 0.5);
+      const dataUrl = await compressImageToDataUrl(file, 400, 0.7);
       setHeavyEquipData((prev) => ({ ...prev, operatorPhoto: dataUrl }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر معالجة صورة المشغل.');
@@ -11403,6 +11566,8 @@ export function PortalModuleView({
             subType: currentData.equipmentType,
             classification: currentData.calibrationCertNumber,
             extraJson: nextExtraJson,
+            operatorPhoto: currentData.operatorPhoto || '',
+            photoUrl: currentData.operatorPhoto || '',
           },
           targetEntry.id,
         );
@@ -11428,10 +11593,11 @@ export function PortalModuleView({
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
     const svgUrl = URL.createObjectURL(svgBlob);
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
+      const opImg = heData.operatorPhoto ? await loadCanvasImageSafe(heData.operatorPhoto) : null;
       const canvas = document.createElement('canvas');
-      canvas.width = 480;
-      canvas.height = 560;
+      canvas.width = opImg ? 640 : 480;
+      canvas.height = opImg ? 420 : 560;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         URL.revokeObjectURL(svgUrl);
@@ -11439,23 +11605,54 @@ export function PortalModuleView({
       }
       ctx.fillStyle = '#0c2342';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(40, 40, 400, 400);
-      ctx.drawImage(img, 58, 58, 364, 364);
-      ctx.fillStyle = '#e8c65c';
-      ctx.font = 'bold 20px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(heData.equipmentCode || entry.reference || '#HE', 240, 478);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '14px sans-serif';
-      ctx.fillText(
-        `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
-        240,
-        510,
-      );
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', 240, 538);
+
+      if (opImg) {
+        ctx.strokeStyle = '#e2bc4b';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('NEWKAIRO • HEAVY EQUIPMENT SAFETY PERMIT', canvas.width / 2, 42);
+
+        drawRoundedPortrait(ctx, opImg, 48, 80, 180, 18, '#e2bc4b');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(390, 80, 198, 198);
+        ctx.drawImage(img, 400, 90, 178, 178);
+
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(heData.equipmentCode || entry.reference || '#HE', canvas.width / 2, 326);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '15px sans-serif';
+        ctx.fillText(
+          `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
+          canvas.width / 2,
+          358,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', canvas.width / 2, 388);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(40, 40, 400, 400);
+        ctx.drawImage(img, 58, 58, 364, 364);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(heData.equipmentCode || entry.reference || '#HE', 240, 478);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(
+          `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
+          240,
+          510,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', 240, 538);
+      }
 
       const pngUrl = canvas.toDataURL('image/png');
       const a = document.createElement('a');
@@ -11940,7 +12137,10 @@ export function PortalModuleView({
     setCompressingImgs(true);
     setError(null);
     try {
-      const compressed = await compressImageToDataUrl(file, 560, 0.52);
+      const compressed =
+        field === 'driverPhoto'
+          ? await compressImageToDataUrl(file, 400, 0.7)
+          : await compressImageToDataUrl(file, 560, 0.52);
       setVehicleData((prev) => ({ ...prev, [field]: compressed }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر ضغط الصورة.');
@@ -12000,10 +12200,11 @@ export function PortalModuleView({
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
     const svgUrl = URL.createObjectURL(svgBlob);
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
+      const driverImg = vData.driverPhoto ? await loadCanvasImageSafe(vData.driverPhoto) : null;
       const canvas = document.createElement('canvas');
-      canvas.width = 480;
-      canvas.height = 560;
+      canvas.width = driverImg ? 640 : 480;
+      canvas.height = driverImg ? 420 : 560;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         URL.revokeObjectURL(svgUrl);
@@ -12011,23 +12212,54 @@ export function PortalModuleView({
       }
       ctx.fillStyle = '#0c2342';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(40, 40, 400, 400);
-      ctx.drawImage(img, 58, 58, 364, 364);
-      ctx.fillStyle = '#e8c65c';
-      ctx.font = 'bold 20px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', 240, 478);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '15px monospace';
-      ctx.fillText(
-        `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
-        240,
-        510,
-      );
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', 240, 538);
+
+      if (driverImg) {
+        ctx.strokeStyle = '#e2bc4b';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('NEWKAIRO • VEHICLE SAFETY PERMIT', canvas.width / 2, 42);
+
+        drawRoundedPortrait(ctx, driverImg, 48, 76, 184, 18, '#e2bc4b');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(390, 76, 198, 198);
+        ctx.drawImage(img, 400, 86, 178, 178);
+
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', canvas.width / 2, 322);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '15px monospace';
+        ctx.fillText(
+          `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
+          canvas.width / 2,
+          354,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', canvas.width / 2, 386);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(40, 40, 400, 400);
+        ctx.drawImage(img, 58, 58, 364, 364);
+        ctx.fillStyle = '#e8c65c';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', 240, 478);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '15px monospace';
+        ctx.fillText(
+          `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
+          240,
+          510,
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', 240, 538);
+      }
 
       const pngUrl = canvas.toDataURL('image/png');
       const a = document.createElement('a');
@@ -17131,13 +17363,14 @@ export function PortalModuleView({
                             <button
                               type="button"
                               onClick={() => openVehicleLightbox(item, vd, vd.driverPhoto)}
-                              className="w-11 h-11 rounded-full overflow-hidden border-2 border-amber-400/70 hover:scale-105 transition-transform cursor-pointer shrink-0 bg-slate-950/60"
+                              className="w-11 h-11 rounded-full overflow-hidden border-2 border-amber-400/70 hover:scale-105 transition-transform cursor-pointer shrink-0 bg-slate-950/60 flex items-center justify-center"
                               title="اضغط لعرض صورة السائق بملء الشاشة"
                             >
-                              <img
+                              <SafePortraitImg
                                 src={vd.driverPhoto}
                                 alt={vd.driverName || 'صورة السائق'}
                                 className="w-full h-full object-cover"
+                                fallbackClassName="w-5 h-5 text-slate-300 opacity-70"
                               />
                             </button>
                           ) : (
@@ -17764,10 +17997,11 @@ export function PortalModuleView({
                       }`}
                     >
                       {vd.driverPhoto ? (
-                        <img
+                        <SafePortraitImg
                           src={vd.driverPhoto}
                           alt={vd.driverName || 'صورة السائق'}
                           className="w-full h-full object-cover"
+                          fallbackClassName="w-10 h-10 text-[#e8c65c]"
                         />
                       ) : (
                         <UserCheck className="w-10 h-10 text-[#e8c65c]" />
@@ -18922,9 +19156,14 @@ export function PortalModuleView({
                         onClick={() =>
                           openLiftingEquipLightbox(viewingLiftingEquipEntry, ld, ld.operatorPhoto)
                         }
-                        className="w-full aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900 block"
+                        className="w-full aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900 flex items-center justify-center"
                       >
-                        <img src={ld.operatorPhoto} alt="صورة المشغل" className="w-full h-full object-cover" />
+                        <SafePortraitImg
+                          src={ld.operatorPhoto}
+                          alt="صورة المشغل"
+                          className="w-full h-full object-cover"
+                          fallbackClassName="w-10 h-10 text-amber-300/70"
+                        />
                       </button>
                     )}
                   </div>
@@ -19427,9 +19666,14 @@ export function PortalModuleView({
                         onClick={() =>
                           openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, hd.operatorPhoto)
                         }
-                        className="w-full aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900 block"
+                        className="w-full aspect-video rounded-xl overflow-hidden border border-white/20 hover:border-amber-400 cursor-pointer bg-slate-900 flex items-center justify-center"
                       >
-                        <img src={hd.operatorPhoto} alt="صورة المشغل" className="w-full h-full object-cover" />
+                        <SafePortraitImg
+                          src={hd.operatorPhoto}
+                          alt="صورة المشغل"
+                          className="w-full h-full object-cover"
+                          fallbackClassName="w-10 h-10 text-amber-300/70"
+                        />
                       </button>
                     )}
                   </div>
@@ -23680,10 +23924,11 @@ export function PortalModuleView({
                             }
                             className="w-full h-full block cursor-pointer"
                           >
-                            <img
+                            <SafePortraitImg
                               src={liftingEquipData.operatorPhoto}
                               alt="صورة المشغل"
                               className="w-full h-full object-cover"
+                              fallbackClassName="w-6 h-6 text-slate-300"
                             />
                           </button>
                           <button
@@ -24465,10 +24710,11 @@ export function PortalModuleView({
                               }
                               className="w-full h-full block cursor-pointer"
                             >
-                              <img
+                              <SafePortraitImg
                                 src={heavyEquipData.operatorPhoto}
                                 alt="صورة المشغل"
                                 className="w-full h-full object-cover"
+                                fallbackClassName="w-6 h-6 text-slate-300"
                               />
                             </button>
                             <button
@@ -27561,7 +27807,12 @@ export function PortalModuleView({
                             }
                             className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-400 shrink-0 cursor-pointer"
                           >
-                            <img src={vehicleData.driverPhoto} alt="صورة السائق" className="w-full h-full object-cover" />
+                            <SafePortraitImg
+                              src={vehicleData.driverPhoto}
+                              alt="صورة السائق"
+                              className="w-full h-full object-cover"
+                              fallbackClassName="w-6 h-6 text-slate-300"
+                            />
                           </button>
                         ) : (
                           <div className="w-16 h-16 rounded-full border border-dashed border-white/25 bg-white/5 flex items-center justify-center text-slate-400 shrink-0">

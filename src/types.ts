@@ -229,6 +229,21 @@ export interface PortalEntry {
   txType?: string;
   subType?: string;
   extraJson?: string;
+  // Driver / operator photo & link fields (vehicles, heavyEquipment, liftingEquipment)
+  driverId?: string;
+  driverName?: string;
+  operatorName?: string;
+  driverPhoto?: string;
+  driverPhotoUrl?: string;
+  operatorPhoto?: string;
+  operatorPhotoUrl?: string;
+  photo?: string;
+  photoUrl?: string;
+  image?: string;
+  imageUrl?: string;
+  avatar?: string;
+  workerPhoto?: string;
+  idCardPhoto?: string;
   createdBy: string;
   createdAt?: Timestamp | null;
 }

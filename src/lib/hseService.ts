@@ -1172,6 +1172,9 @@ export interface PortalEntryInput {
   txType?: string;
   subType?: string;
   extraJson?: string;
+  driverPhoto?: string;
+  operatorPhoto?: string;
+  photoUrl?: string;
 }
 
 function mapPortalModuleToRecordKind(module: PortalModuleId): RecordKind {
@@ -1263,11 +1266,27 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     const migRef = doc(db, MIGRATED_ROOT, targetMigCol, 'docs', rawDocId);
     const now = serverTimestamp();
 
+    const cleanPhoto = (val?: string): string => {
+      const s = (val || '').trim();
+      if (!s || s.length > 200_000) return '';
+      if (s.startsWith('[OVERSIZED_BASE64') || s.startsWith('[base64 image')) return '';
+      if (/^https?:\/\//i.test(s) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s)) return s;
+      return '';
+    };
+    const topDriverPhoto = cleanPhoto(input.driverPhoto);
+    const topOperatorPhoto = cleanPhoto(input.operatorPhoto);
+    const topPhotoUrl = cleanPhoto(input.photoUrl) || topDriverPhoto || topOperatorPhoto;
+    const photoPatch: Record<string, string> = {};
+    if (input.driverPhoto !== undefined) photoPatch.driverPhoto = topDriverPhoto;
+    if (input.operatorPhoto !== undefined) photoPatch.operatorPhoto = topOperatorPhoto;
+    if (input.photoUrl !== undefined || topPhotoUrl) photoPatch.photoUrl = topPhotoUrl;
+
     try {
       await setDoc(
         migRef,
         {
           ...fields,
+          ...photoPatch,
           module: input.module,
           ...(editId ? {} : { createdBy: uid, createdAt: now }),
           ...migratedMeta(uid),
@@ -1279,6 +1298,7 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
         id: returnId,
         module: input.module,
         ...fields,
+        ...photoPatch,
         createdBy: uid,
       };
       optimisticUpsertPortalEntryInCache(savedPortalEntry);
