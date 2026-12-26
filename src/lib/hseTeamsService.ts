@@ -427,7 +427,9 @@ export async function saveHseCompany(
     await setDoc(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', companyId), company, {
       merge: true,
     });
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${companyId}`);
   } catch (err) {
+    console.error('[SAVE ERROR]', HSE_TEAMS_COL, err);
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
     }
@@ -596,7 +598,9 @@ export async function saveHseTeamMember(
       merge: true,
     });
     await batch.commit();
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${memberId}`);
   } catch (err) {
+    console.error('[SAVE ERROR]', HSE_TEAMS_COL, err);
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
     }

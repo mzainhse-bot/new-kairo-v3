@@ -386,6 +386,30 @@ function logAuditToConsole(report: V3AuditReport): void {
   }
 }
 
+function extractDocSortMs(data: Record<string, unknown> | undefined): number {
+  if (!data) return 0;
+  for (const key of ['updatedAt', 'createdAt', '_migratedAt', 'date']) {
+    const val = data[key];
+    if (!val) continue;
+    if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate?: () => Date }).toDate === 'function') {
+      const ms = (val as { toDate: () => Date }).toDate().getTime();
+      if (Number.isFinite(ms)) return ms;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string') {
+      const ms = Date.parse(val);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return 0;
+}
+
+function sortDocsNewestFirst(
+  rows: Array<{ id: string; data: Record<string, unknown> }>,
+): Array<{ id: string; data: Record<string, unknown> }> {
+  return [...rows].sort((a, b) => extractDocSortMs(b.data) - extractDocSortMs(a.data));
+}
+
 export async function fetchMigratedDocsSafe(
   colName: string,
   maxDocs = 25,
@@ -399,7 +423,7 @@ export async function fetchMigratedDocsSafe(
   if (!forceRefresh) {
     const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey);
     if (Array.isArray(cached)) {
-      return cached;
+      return sortDocsNewestFirst(cached);
     }
   }
 
@@ -407,7 +431,9 @@ export async function fetchMigratedDocsSafe(
     if (typeof console !== 'undefined') {
       console.warn(`[RMED V3] Skipping ${MIGRATED_ROOT}/${cleanCol}/docs: session quota guard active.`);
     }
-    return peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [];
+    return sortDocsNewestFirst(
+      peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [],
+    );
   }
 
   try {
@@ -418,10 +444,12 @@ export async function fetchMigratedDocsSafe(
         const q = query(collection(db, MIGRATED_ROOT, cleanCol, 'docs'), limit(safeLimit));
         const snap = await getDocs(q);
         recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${cleanCol}/docs`, 'getDocs');
-        return snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as Record<string, unknown>,
-        }));
+        return sortDocsNewestFirst(
+          snap.docs.map((d) => ({
+            id: d.id,
+            data: d.data() as Record<string, unknown>,
+          })),
+        );
       },
       {
         forceRefresh,
@@ -430,14 +458,16 @@ export async function fetchMigratedDocsSafe(
         shouldCache: () => !isQuotaCircuitOpen(),
       },
     );
-    return res.data;
+    return sortDocsNewestFirst(res.data);
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : String(err));
     } else if (typeof console !== 'undefined') {
       console.warn(`[RMED V3] Failed reading ${MIGRATED_ROOT}/${cleanCol}/docs:`, err);
     }
-    return peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [];
+    return sortDocsNewestFirst(
+      peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey) || [],
+    );
   }
 }
 
@@ -1830,13 +1860,64 @@ export function computeNextSequentialWorkerCode(
   };
 }
 
+/**
+ * Unified 0-read optimistic upsert across EVERY cached `v3:migCol:{colName}:*` bucket
+ * in localStorage (prepends new docs at index 0 so newest items stay visible after Refresh).
+ */
+export function upsertIntoMigratedColCache(
+  colName: string,
+  docId: string,
+  rawPatch: Record<string, unknown>,
+  matchFn?: (row: { id: string; data: Record<string, unknown> }) => boolean,
+): void {
+  const cleanCol = colName.trim();
+  const cleanId = docId.trim();
+  if (!cleanCol || !cleanId || typeof localStorage === 'undefined') return;
+  try {
+    const prefix = 'rmed_ro_cache_v2:';
+    const targetPrefix = `v3:migCol:${cleanCol}:`;
+    const nowIso = new Date().toISOString();
+    const stampedPatch: Record<string, unknown> = {
+      ...rawPatch,
+      updatedAt: rawPatch.updatedAt || nowIso,
+      createdAt: rawPatch.createdAt || nowIso,
+    };
+    const keysToUpdate: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const inner = k.slice(prefix.length);
+      if (inner.startsWith(targetPrefix)) keysToUpdate.push(inner);
+    }
+    for (const inner of keysToUpdate) {
+      const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+      if (!Array.isArray(arr)) continue;
+      const idx = arr.findIndex((row) =>
+        matchFn ? matchFn(row) : row.id === cleanId,
+      );
+      let next: Array<{ id: string; data: Record<string, unknown> }>;
+      if (idx >= 0) {
+        const merged = { id: arr[idx].id, data: { ...arr[idx].data, ...stampedPatch } };
+        next = [merged, ...arr.filter((_, i) => i !== idx)];
+      } else {
+        next = [{ id: cleanId, data: stampedPatch }, ...arr];
+      }
+      setCacheEntry(inner, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
+    }
+  } catch {
+    // Ignore restricted localStorage
+  }
+}
+
 export function optimisticUpsertRecordInCache(record: HseRecord): void {
   const updateList = (list: HseRecord[] | undefined): HseRecord[] => {
     const arr = Array.isArray(list) ? [...list] : [];
     const idx = arr.findIndex((r) => r.id === record.id);
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
-    else arr.unshift(record);
-    return arr;
+    if (idx >= 0) {
+      const merged = { ...arr[idx], ...record };
+      return [merged, ...arr.filter((_, i) => i !== idx)];
+    }
+    return [record, ...arr];
   };
   const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
   if (dash) {
@@ -1853,6 +1934,32 @@ export function optimisticUpsertRecordInCache(record: HseRecord): void {
       setCacheEntry(key, { ...b, records: updateList(b.records) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
     }
   }
+  const targetCol =
+    record.id.startsWith('mig-induction-')
+      ? 'induction'
+      : record.kind === 'training'
+        ? 'train'
+        : record.kind === 'incident'
+          ? 'employeeViolations'
+          : 'storeTransactions';
+  const rawDocId = record.id.startsWith(`mig-${targetCol}-`)
+    ? record.id.slice(`mig-${targetCol}-`.length)
+    : record.id;
+  upsertIntoMigratedColCache(targetCol, rawDocId, {
+    workerCode: record.workerCode,
+    workerId: record.workerId || '',
+    nationalId: record.nationalId || '',
+    legacyId: record.legacyId || '',
+    workerName: record.workerName || '',
+    kind: record.kind,
+    title: record.title,
+    subtitle: record.subtitle || '',
+    location: record.location || '',
+    quantity: record.quantity || 0,
+    date: record.date || '',
+    notes: record.notes || '',
+    createdBy: record.createdBy || '',
+  });
   invalidateWorker360CachesForWorker([record.workerCode, record.workerId, record.nationalId, record.legacyId]);
 }
 
@@ -1860,9 +1967,11 @@ export function optimisticUpsertPortalEntryInCache(entry: PortalEntry): void {
   const updateList = (list: PortalEntry[] | undefined): PortalEntry[] => {
     const arr = Array.isArray(list) ? [...list] : [];
     const idx = arr.findIndex((e) => e.id === entry.id);
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...entry };
-    else arr.unshift(entry);
-    return arr;
+    if (idx >= 0) {
+      const merged = { ...arr[idx], ...entry };
+      return [merged, ...arr.filter((_, i) => i !== idx)];
+    }
+    return [entry, ...arr];
   };
   const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
   if (dash) {
@@ -1879,6 +1988,24 @@ export function optimisticUpsertPortalEntryInCache(entry: PortalEntry): void {
       setCacheEntry(key, { ...b, portalEntries: updateList(b.portalEntries) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
     }
   }
+  // Immediately update ALL v3:migCol:{collection}:* buckets so Refresh keeps the new entry (0 Reads)
+  const spec = PORTAL_SOURCE_MAP.find((s) => s.module === entry.module);
+  let targetCol = spec?.col || '';
+  let rawDocId = entry.id;
+  if (entry.id.startsWith('mig-')) {
+    const rest = entry.id.slice(4);
+    const sepIdx = rest.indexOf('-');
+    if (sepIdx > 0) {
+      targetCol = rest.slice(0, sepIdx);
+      rawDocId = rest.slice(sepIdx + 1);
+    }
+  }
+  if (targetCol) {
+    upsertIntoMigratedColCache(targetCol, rawDocId, {
+      ...(entry as unknown as Record<string, unknown>),
+      id: rawDocId,
+    });
+  }
   invalidateWorker360CachesForWorker([entry.workerCode, entry.workerId, entry.nationalId, entry.legacyId]);
 }
 
@@ -1886,9 +2013,11 @@ export function optimisticUpsertPermitInCache(permit: Permit): void {
   const updateList = (list: Permit[] | undefined): Permit[] => {
     const arr = Array.isArray(list) ? [...list] : [];
     const idx = arr.findIndex((p) => p.id === permit.id);
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...permit };
-    else arr.unshift(permit);
-    return arr;
+    if (idx >= 0) {
+      const merged = { ...arr[idx], ...permit };
+      return [merged, ...arr.filter((_, i) => i !== idx)];
+    }
+    return [permit, ...arr];
   };
   const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
   if (dash) {
@@ -1905,6 +2034,13 @@ export function optimisticUpsertPermitInCache(permit: Permit): void {
       setCacheEntry(key, { ...b, permits: updateList(b.permits) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
     }
   }
+  const rawDocId = permit.id.startsWith('mig-permit-')
+    ? permit.id.slice('mig-permit-'.length)
+    : permit.id;
+  upsertIntoMigratedColCache('permits', rawDocId, {
+    ...(permit as unknown as Record<string, unknown>),
+    id: rawDocId,
+  });
   invalidateWorker360CachesForWorker([permit.workerCode, permit.workerId, permit.nationalId, permit.legacyId]);
 }
 

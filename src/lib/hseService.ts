@@ -13,6 +13,7 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -76,6 +77,7 @@ import {
   peekCompactSnapshot,
   PORTAL_SOURCE_MAP,
   searchWorkersInSnapshot,
+  upsertIntoMigratedColCache,
 } from './v3MigratedAdapter';
 export {
   buildAndSaveCompactSnapshot,
@@ -89,6 +91,7 @@ export {
   MIGRATED_ROOT,
   peekCompactSnapshot,
   searchWorkersInSnapshot,
+  upsertIntoMigratedColCache,
 };
 import type { AppUserRole } from './authErrors';
 import {
@@ -743,6 +746,7 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
       },
       { merge: true },
     );
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId}`);
     optimisticUpsertPermitInCache({
       id: returnId,
       permitNo: payload.permitNo,
@@ -777,11 +781,8 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
     });
     return returnId;
   } catch (error) {
-    handleFirestoreError(
-      error,
-      editId ? OperationType.UPDATE : OperationType.CREATE,
-      `${MIGRATED_ROOT}/permits/docs/${rawId}`,
-    );
+    console.error('[SAVE ERROR]', 'permits', error);
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/permits/docs/${rawId}`));
   }
 }
 
@@ -800,6 +801,8 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
       },
       { merge: true },
     );
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId} (status=${status})`);
+    upsertIntoMigratedColCache('permits', rawId, { status });
     void logActivityEvent({
       action: 'status_change',
       entityType: 'permit',
@@ -809,7 +812,8 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
       targetView: 'daily_count',
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${MIGRATED_ROOT}/permits/docs/${rawId}`);
+    console.error('[SAVE ERROR]', 'permits', error);
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/permits/docs/${rawId}`));
   }
 }
 
@@ -1270,6 +1274,7 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
         },
         { merge: true },
       );
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`);
       const savedPortalEntry: PortalEntry = {
         id: returnId,
         module: input.module,
@@ -1289,11 +1294,8 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
       });
       return returnId;
     } catch (error) {
-      handleFirestoreError(
-        error,
-        editId ? OperationType.UPDATE : OperationType.CREATE,
-        `${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`,
-      );
+      console.error('[SAVE ERROR]', targetMigCol, error);
+      throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`));
     }
   }
 
@@ -1386,6 +1388,47 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     }
 
     await batch.commit();
+    console.log(`[SAVE OK] portalEntries/${id}`);
+    optimisticUpsertPortalEntryInCache({
+      id,
+      module: input.module,
+      title: fields.title,
+      reference: fields.reference,
+      location: fields.location,
+      contractor: fields.contractor,
+      owner: fields.owner,
+      workerCode: fields.workerCode,
+      workerName: fields.workerName,
+      status: fields.status,
+      severity: fields.severity,
+      quantity: fields.quantity,
+      date: fields.date,
+      notes: fields.notes,
+      dueDate: fields.dueDate,
+      closeDate: fields.closeDate,
+      closedByCompany: fields.closedByCompany,
+      colorCode: fields.colorCode,
+      itemCode: fields.itemCode,
+      serial: fields.serial,
+      calExpiry: fields.calExpiry,
+      operator: fields.operator,
+      directCause: fields.directCause,
+      rootCause: fields.rootCause,
+      correctiveAction: fields.correctiveAction,
+      preventiveAction: fields.preventiveAction,
+      bodyPart: fields.bodyPart,
+      injuryNature: fields.injuryNature,
+      classification: fields.classification,
+      warningNo: fields.warningNo,
+      amount: fields.amount,
+      attendance: fields.attendance,
+      hours: fields.hours,
+      txType: fields.txType,
+      subType: fields.subType,
+      extraJson: fields.extraJson,
+      createdBy: uid,
+      createdAt: Timestamp.now(),
+    });
     void logActivityEvent({
       action: editId ? 'update' : 'create',
       entityType: mapPortalModuleToActivityType(input.module),
@@ -1397,7 +1440,8 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     });
     return id;
   } catch (error) {
-    handleFirestoreError(error, editId ? OperationType.UPDATE : OperationType.CREATE, `portalEntries/${id}`);
+    console.error('[SAVE ERROR]', input.module, error);
+    throw new Error(formatFirestoreSaveError(error, `portalEntries/${id}`));
   }
 }
 
@@ -2114,28 +2158,31 @@ export async function saveWorkerAtomic(
     const inductionDocId = `ind-${newCode}`;
     const inductionRef = doc(db, MIGRATED_ROOT, 'induction', 'docs', inductionDocId);
     try {
+      const inductionDocData = {
+        code: newCode,
+        workerCode: newCode,
+        workerId: newCode,
+        qrCode: newCode,
+        qrUrl: liveQrUrlNew,
+        workerName: input.name.trim(),
+        name: input.name.trim(),
+        nationalId: normalizedNid,
+        company: input.company.trim(),
+        job: input.job.trim(),
+        kind: 'training' as RecordKind,
+        title: 'محاضرة التوعية الأولية (Induction)',
+        subtitle: 'توعية أولية لعامل جديد',
+        location: 'مكتب السلامة / البوابة',
+        quantity: 1,
+        durationHours: 0.25,
+        date: input.hireDate.trim() || getTodayIso(),
+        notes: input.notes.trim(),
+        createdBy: uid,
+      };
       await setDoc(
         inductionRef,
         {
-          code: newCode,
-          workerCode: newCode,
-          workerId: newCode,
-          qrCode: newCode,
-          qrUrl: liveQrUrlNew,
-          workerName: input.name.trim(),
-          name: input.name.trim(),
-          nationalId: normalizedNid,
-          company: input.company.trim(),
-          job: input.job.trim(),
-          kind: 'training' as RecordKind,
-          title: 'محاضرة التوعية الأولية (Induction)',
-          subtitle: 'توعية أولية لعامل جديد',
-          location: 'مكتب السلامة / البوابة',
-          quantity: 1,
-          durationHours: 0.25,
-          date: input.hireDate.trim() || getTodayIso(),
-          notes: input.notes.trim(),
-          createdBy: uid,
+          ...inductionDocData,
           createdAt: now,
           ...migratedMeta(uid),
         },
@@ -2143,6 +2190,7 @@ export async function saveWorkerAtomic(
       );
       inductionSaved = true;
       console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`);
+      upsertIntoMigratedColCache('induction', inductionDocId, inductionDocData);
     } catch (indErr) {
       console.error(`[SAVE ERROR] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`, indErr);
       throw new Error(
@@ -2310,6 +2358,7 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
     );
 
     await batch.commit();
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/${targetMigCol}/docs/${recordId}`);
 
     const finalId = `mig-${targetMigCol}-${recordId}`;
     optimisticUpsertRecordInCache({
@@ -2362,7 +2411,8 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
     });
     return finalId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${MIGRATED_ROOT}/${targetMigCol}/docs/${recordId}`);
+    console.error('[SAVE ERROR]', targetMigCol, error);
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/${targetMigCol}/docs/${recordId}`));
   }
 }
 

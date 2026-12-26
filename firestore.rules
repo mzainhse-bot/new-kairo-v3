@@ -626,12 +626,14 @@ service cloud.firestore {
 
     // ---- Portal module entries ----
     match /portalEntries/{entryId} {
-      allow get: if isValidId(entryId) && isAdminOrSupervisor();
-      allow list: if isAdminOrSupervisor();
-      allow create: if isAdmin() && isValidId(entryId) && isValidPortalEntry(incoming()) &&
+      allow get: if isValidId(entryId) && (isAdminOrSupervisor() || isEmployee());
+      allow list: if isAdminOrSupervisor() || isEmployee();
+      allow create: if isValidId(entryId) && isValidPortalEntry(incoming()) &&
+        (isAdmin() || isSupervisor() || isEmployee()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(entryId) && isValidPortalEntry(incoming()) &&
+      allow update: if isValidId(entryId) && isValidPortalEntry(incoming()) &&
+        (isAdmin() || isSupervisor() || isEmployee()) &&
         incoming().module == existing().module &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
@@ -728,13 +730,18 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() <= 160;
     }
 
+    function isOperationalLegacyCol(col) {
+      return isValidLegacyCol(col) && !(col in ['clinicTransactions', 'users']);
+    }
+
     // ---- HSE Teams & Companies Directory (RMED V3) ----
-    // Viewable by all users; create/update/delete strictly restricted to ADMIN.
+    // Viewable by all users; create/update for Admin/Supervisor/Employee; delete strictly ADMIN.
     // Never touches rmed-c2cbd.
     match /migratedLegacy/hseTeams/docs/{docId} {
       allow get: if isValidLegacyDocId(docId);
       allow list: if true;
-      allow create, update: if isAdmin() && isValidLegacyDocId(docId) &&
+      allow create, update: if (isAdmin() || isSupervisor() || isEmployee()) &&
+        isValidLegacyDocId(docId) &&
         hasNoForbiddenSecrets(incoming());
       allow delete: if isAdmin() && isValidLegacyDocId(docId);
     }
@@ -778,41 +785,21 @@ service cloud.firestore {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
         col == 'workers' ||
         isAdmin() ||
-        (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
-        (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
+        ((isSupervisor() || isEmployee()) && isOperationalLegacyCol(col))
       );
       allow list: if isValidLegacyCol(col) && (
         (col == 'workers' && request.query.limit <= 1) ||
         isAdmin() ||
-        (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
-        (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
+        ((isSupervisor() || isEmployee()) && isOperationalLegacyCol(col))
       );
-      allow create: if isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
+      allow create, update: if isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
         hasNoForbiddenSecrets(incoming()) &&
         incoming()._sourceProject == 'rmed-c2cbd' &&
         incoming()._sourceDatabase == '(default)' &&
         incoming()._migratedBy == request.auth.uid &&
         incoming()._migratedAt == request.time && (
           (isAdmin() && (col != 'users' || isValidMigratedUserDoc(incoming()))) ||
-          (isSupervisor() &&
-            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction', 'train']) ||
-          (isEmployee() &&
-            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction'] &&
-            incoming().createdBy == request.auth.uid)
-        );
-      allow update: if isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
-        hasNoForbiddenSecrets(incoming()) &&
-        incoming()._sourceProject == 'rmed-c2cbd' &&
-        incoming()._sourceDatabase == '(default)' &&
-        incoming()._migratedBy == request.auth.uid &&
-        incoming()._migratedAt == request.time && (
-          (isAdmin() && (col != 'users' || isValidMigratedUserDoc(incoming()))) ||
-          (isSupervisor() &&
-            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction', 'train']) ||
-          (isEmployee() &&
-            col in ['workers', 'induction'] &&
-            existing().createdBy == request.auth.uid &&
-            incoming().createdBy == request.auth.uid)
+          ((isSupervisor() || isEmployee()) && isOperationalLegacyCol(col))
         );
       allow delete: if false;
     }

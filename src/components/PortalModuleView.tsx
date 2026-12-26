@@ -8888,39 +8888,34 @@ export function PortalModuleView({
           extraJson: obsExtraJsonStr,
           createdBy: editing?.createdBy || (isPublicGuestMode ? 'guest' : 'admin'),
         };
+        if (!isPublicGuestMode) {
+          await savePortalEntry(
+            {
+              module: 'observation',
+              title: localObsRecord.title,
+              reference: obsPayloadData.observationCode,
+              itemCode: obsPayloadData.observationCode,
+              location: '',
+              contractor: '',
+              owner: '',
+              workerCode: '',
+              workerName: '',
+              status: obsPayloadData.status,
+              severity: 'Medium',
+              quantity: 1,
+              date: localObsRecord.date,
+              closeDate: obsPayloadData.closureDate,
+              notes: obsPayloadData.description,
+              correctiveAction: obsPayloadData.description,
+              classification: obsPayloadData.classification,
+              extraJson: obsExtraJsonStr,
+            },
+            editing?.id,
+          );
+        }
         writeLocalObsMedia([obsEntryId, obsPayloadData.observationCode], obsPayloadData);
         upsertLocalPublicObsEntry(localObsRecord);
         setObsLocalVersion((v) => v + 1);
-
-        if (!isPublicGuestMode && !obsEntryId.startsWith('pub-obs-')) {
-          try {
-            await savePortalEntry(
-              {
-                module: 'observation',
-                title: localObsRecord.title,
-                reference: obsPayloadData.observationCode,
-                itemCode: obsPayloadData.observationCode,
-                location: '',
-                contractor: '',
-                owner: '',
-                workerCode: '',
-                workerName: '',
-                status: obsPayloadData.status,
-                severity: 'Medium',
-                quantity: 1,
-                date: localObsRecord.date,
-                closeDate: obsPayloadData.closureDate,
-                notes: obsPayloadData.description,
-                correctiveAction: obsPayloadData.description,
-                classification: obsPayloadData.classification,
-                extraJson: obsExtraJsonStr,
-              },
-              editing?.id,
-            );
-          } catch {
-            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
-          }
-        }
 
         if (isPublicGuestMode) {
           setGuestFeedback(
@@ -8993,40 +8988,33 @@ export function PortalModuleView({
           extraJson: nmExtraJsonStr,
           createdBy: editing?.createdBy || 'admin',
         };
+        await savePortalEntry(
+          {
+            module: 'near_miss',
+            title: localNmRecord.title,
+            reference: nmPayloadData.nearMissCode,
+            itemCode: nmPayloadData.nearMissCode,
+            location: '',
+            contractor: '',
+            owner: '',
+            workerCode: '',
+            workerName: '',
+            status: nmPayloadData.status,
+            severity: 'Medium',
+            quantity: 1,
+            date: localNmRecord.date,
+            closeDate: localNmRecord.closeDate,
+            directCause: nmPayloadData.directCause,
+            rootCause: nmPayloadData.rootCause,
+            notes: nmPayloadData.description,
+            correctiveAction: nmPayloadData.description,
+            extraJson: nmExtraJsonStr,
+          },
+          editing?.id,
+        );
         writeLocalNmMedia([nmEntryId, nmPayloadData.nearMissCode], nmPayloadData);
         upsertLocalNmEntry(localNmRecord);
         setNmLocalVersion((v) => v + 1);
-
-        if (!nmEntryId.startsWith('local-nm-')) {
-          try {
-            await savePortalEntry(
-              {
-                module: 'near_miss',
-                title: localNmRecord.title,
-                reference: nmPayloadData.nearMissCode,
-                itemCode: nmPayloadData.nearMissCode,
-                location: '',
-                contractor: '',
-                owner: '',
-                workerCode: '',
-                workerName: '',
-                status: nmPayloadData.status,
-                severity: 'Medium',
-                quantity: 1,
-                date: localNmRecord.date,
-                closeDate: localNmRecord.closeDate,
-                directCause: nmPayloadData.directCause,
-                rootCause: nmPayloadData.rootCause,
-                notes: nmPayloadData.description,
-                correctiveAction: nmPayloadData.description,
-                extraJson: nmExtraJsonStr,
-              },
-              editing?.id,
-            );
-          } catch {
-            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
-          }
-        }
         setModalOpen(false);
         setSaving(false);
         await onRefresh();
@@ -9075,29 +9063,22 @@ export function PortalModuleView({
           extraJson: accExtraJsonStr,
           createdBy: editing?.createdBy || 'admin',
         };
+        await savePortalEntry(
+          {
+            ...form,
+            module: 'accident',
+            title: resolvedTitle,
+            reference: accRefCode,
+            itemCode: localAccRecord.itemCode,
+            status: accStatusNormalized,
+            closeDate: localAccRecord.closeDate,
+            extraJson: accExtraJsonStr,
+          },
+          editing?.id,
+        );
         writeLocalAccMedia([accEntryId, accRefCode], accPayloadData);
         upsertLocalAccEntry(localAccRecord);
         setAccLocalVersion((v) => v + 1);
-
-        if (!accEntryId.startsWith('local-acc-')) {
-          try {
-            await savePortalEntry(
-              {
-                ...form,
-                module: 'accident',
-                title: resolvedTitle,
-                reference: accRefCode,
-                itemCode: localAccRecord.itemCode,
-                status: accStatusNormalized,
-                closeDate: localAccRecord.closeDate,
-                extraJson: accExtraJsonStr,
-              },
-              editing?.id,
-            );
-          } catch {
-            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
-          }
-        }
         setModalOpen(false);
         setSaving(false);
         await onRefresh();
@@ -9147,38 +9128,31 @@ export function PortalModuleView({
           extraJson: wlExtraJsonStr,
           createdBy: editing?.createdBy || 'admin',
         };
+        await savePortalEntry(
+          {
+            module: 'weekly',
+            title: wlPayloadData.title,
+            reference: wlPayloadData.lectureCode,
+            itemCode: wlPayloadData.lectureCode,
+            location: '',
+            contractor: wlPayloadData.companyName,
+            owner: wlPayloadData.trainerName,
+            workerCode: '',
+            workerName: '',
+            status: 'Closed',
+            severity: 'Low',
+            quantity: safeAttendees,
+            attendance: safeAttendees,
+            hours: computedWeeklyHours,
+            date: wlPayloadData.lectureDate,
+            notes: wlPayloadData.content,
+            extraJson: wlExtraJsonStr,
+          },
+          editing?.id,
+        );
         writeLocalWeeklyMedia([wlEntryId, wlPayloadData.lectureCode], wlPayloadData);
         upsertLocalWeeklyEntry(localWeeklyRecord);
         setWeeklyLocalVersion((v) => v + 1);
-
-        if (!wlEntryId.startsWith('local-wl-')) {
-          try {
-            await savePortalEntry(
-              {
-                module: 'weekly',
-                title: wlPayloadData.title,
-                reference: wlPayloadData.lectureCode,
-                itemCode: wlPayloadData.lectureCode,
-                location: '',
-                contractor: wlPayloadData.companyName,
-                owner: wlPayloadData.trainerName,
-                workerCode: '',
-                workerName: '',
-                status: 'Closed',
-                severity: 'Low',
-                quantity: safeAttendees,
-                attendance: safeAttendees,
-                hours: computedWeeklyHours,
-                date: wlPayloadData.lectureDate,
-                notes: wlPayloadData.content,
-                extraJson: wlExtraJsonStr,
-              },
-              editing?.id,
-            );
-          } catch {
-            // Preserve local save gracefully while READ_ONLY_RECONNECTION_MODE is active
-          }
-        }
         setModalOpen(false);
         setSaving(false);
         await onRefresh();
@@ -9592,7 +9566,8 @@ export function PortalModuleView({
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر حفظ السجل.');
+      console.error('[SAVE ERROR]', moduleId, err);
+      setError(err instanceof Error ? err.message : 'تعذّر حفظ السجل في قاعدة البيانات.');
     } finally {
       setSaving(false);
     }
