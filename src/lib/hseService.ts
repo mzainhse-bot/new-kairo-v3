@@ -1497,22 +1497,35 @@ export async function loadPublicQrProfile(
     CACHE_TTL.WORKER_PROFILE_MS,
     async () => {
       const lookupIds = Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
+      let lastError: unknown = null;
       for (const code of lookupIds) {
+        let migDoc: { id: string; data: Record<string, unknown> } | null = null;
         try {
           // Steps 2 & 3: direct getDoc on migratedLegacy/workers/docs/{code} + bounded limit(1) fallback
-          const migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
-          if (migDoc) {
-            const w = mapMigratedWorker(migDoc.id, migDoc.data);
-            const card = workerToPublicCard(w);
-            const realKey = w.docId || w.code;
-            setCacheEntry(`workerPrivate:${realKey}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
-            if (w.code && w.code !== realKey) {
-              setCacheEntry(`workerPrivate:${w.code}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
-            }
-            return { card, records: [] as HseRecord[], worker: w };
+          migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
+        } catch (error) {
+          if (error instanceof QuotaExceededError || isQuotaError(error)) {
+            console.error('[QR LOAD ERROR]', error);
+            tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+            throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
           }
+          console.error('[QR LOAD ERROR]', `${MIGRATED_ROOT}/workers/docs/${code}`, error);
+          lastError = error;
+        }
 
-          // Secondary fallback strictly for legacy publicCards/{code} (never root workers/{code})
+        if (migDoc) {
+          const w = mapMigratedWorker(migDoc.id, migDoc.data);
+          const card = workerToPublicCard(w);
+          const realKey = w.docId || w.code;
+          setCacheEntry(`workerPrivate:${realKey}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
+          if (w.code && w.code !== realKey) {
+            setCacheEntry(`workerPrivate:${w.code}:v2`, w, CACHE_TTL.WORKER_PROFILE_MS, true);
+          }
+          return { card, records: [] as HseRecord[], worker: w };
+        }
+
+        // Secondary fallback strictly for legacy publicCards/{code} (never root workers/{code})
+        try {
           if (isQuotaCircuitOpen()) {
             throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
           }
@@ -1534,11 +1547,16 @@ export async function loadPublicQrProfile(
           }
         } catch (error) {
           if (error instanceof QuotaExceededError || isQuotaError(error)) {
+            console.error('[QR LOAD ERROR]', error);
             tripQuotaCircuit(error instanceof Error ? error.message : String(error));
             throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
           }
-          handleFirestoreError(error, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${code}`);
+          console.error('[QR LOAD ERROR]', `publicCards/${code}`, error);
+          if (!lastError) lastError = error;
         }
+      }
+      if (lastError) {
+        handleFirestoreError(lastError, OperationType.GET, `${MIGRATED_ROOT}/workers/docs/${primaryKey}`);
       }
       return { card: null, records: [], worker: null };
     },

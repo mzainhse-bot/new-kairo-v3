@@ -170,6 +170,7 @@ export function QrProfileView({
         );
       }
     } catch (err) {
+      console.error('[QR LOAD ERROR]', err);
       const quotaHit =
         err instanceof QuotaExceededError ||
         (typeof err === 'object' && err !== null && 'isQuotaExceeded' in err) ||
@@ -179,11 +180,32 @@ export function QrProfileView({
         setError(QUOTA_EXCEEDED_MESSAGE_AR);
       } else {
         setIsQuotaErr(false);
-        setError(
-          err instanceof Error && err.message
-            ? 'تعذّر الاتصال بقاعدة البيانات حالياً. تأكد من الاتصال بالإنترنت أو حاول مرة أخرى.'
-            : 'حدث خطأ أثناء تحميل ملف العامل.',
-        );
+        const errObj = err as { code?: string; message?: string } | null;
+        let rawCode = typeof errObj?.code === 'string' ? errObj.code : '';
+        let rawMsg = err instanceof Error ? err.message : String(err || '');
+        if (rawMsg.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(rawMsg) as { error?: string; code?: string };
+            if (parsed?.error) rawMsg = parsed.error;
+            if (!rawCode && parsed?.code) rawCode = parsed.code;
+          } catch {
+            // Keep rawMsg
+          }
+        }
+        const combined = `${rawCode} ${rawMsg}`.toLowerCase();
+        if (combined.includes('permission-denied') || combined.includes('missing or insufficient permissions')) {
+          setError(`تم رفض الصلاحية لقراءة بيانات العامل (permission-denied).`);
+        } else if (combined.includes('not-found') || combined.includes('no document to update')) {
+          setError(`المستند غير موجود في قاعدة البيانات (not-found).`);
+        } else if (combined.includes('resource-exhausted') || combined.includes('quota')) {
+          setIsQuotaErr(true);
+          setError(`${QUOTA_EXCEEDED_MESSAGE_AR} (Quota exceeded)`);
+        } else if (combined.includes('unavailable') || combined.includes('offline') || combined.includes('network')) {
+          setError(`تعذّر الاتصال بالشبكة (network/unavailable): ${rawMsg}`);
+        } else {
+          const shortDetail = (rawCode ? `${rawCode}: ` : '') + (rawMsg || 'خطأ غير معروف').slice(0, 180);
+          setError(`حدث خطأ أثناء تحميل ملف العامل (${shortDetail})`);
+        }
       }
     } finally {
       setLoading(false);

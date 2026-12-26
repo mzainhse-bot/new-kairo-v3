@@ -776,11 +776,13 @@ service cloud.firestore {
 
     match /migratedLegacy/{col}/docs/{docId} {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
+        col == 'workers' ||
         isAdmin() ||
         (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
         (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
       );
       allow list: if isValidLegacyCol(col) && (
+        (col == 'workers' && request.query.limit <= 1) ||
         isAdmin() ||
         (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
         (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
