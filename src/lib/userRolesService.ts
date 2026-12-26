@@ -172,10 +172,18 @@ export function sortUserRolesForAdmin(users: UserRoleRecord[]): UserRoleRecord[]
  */
 export async function registerPendingVisitorIfMissing(user: User): Promise<void> {
   if (!user.uid || !user.email || !isValidUid(user.uid)) return;
+  const flagKey = `rmed_visitor_reg_v1:${user.uid}`;
   try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(flagKey) === '1') {
+      return;
+    }
     const ref = doc(db, 'userRoles', user.uid);
     const snap = await getDoc(ref);
-    if (snap.exists()) return;
+    recordNetworkQuery(1, false, `userRoles/${user.uid}`, 'getDoc');
+    if (snap.exists()) {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(flagKey, '1');
+      return;
+    }
     await setDoc(ref, {
       uid: user.uid,
       email: user.email.trim().slice(0, 160),
@@ -186,6 +194,7 @@ export async function registerPendingVisitorIfMissing(user: User): Promise<void>
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (typeof localStorage !== 'undefined') localStorage.setItem(flagKey, '1');
   } catch {
     // Non-fatal: user remains safely restricted to VISITOR by resolveUserRole().
   }

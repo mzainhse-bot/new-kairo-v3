@@ -68,12 +68,11 @@ import {
   type PortalEntryInput,
 } from '../lib/hseService';
 import {
-  loadMigratedDashboardBundle,
   resolveOperatorPhoto,
   resolveSafetyPermitCardData,
   type SafetyPermitCardData,
 } from '../lib/v3MigratedAdapter';
-import { DEFAULT_TABLE_PAGE_SIZE } from '../lib/readOptimizer';
+import { DEFAULT_TABLE_PAGE_SIZE, peekCache } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
 import { usePermissions } from '../lib/permissionsService';
 import { RmedLogo, RMED_LOGO_SRC } from './RmedLogo';
@@ -5672,22 +5671,16 @@ export function PortalModuleView({
   const [isDraggingChecklist, setIsDraggingChecklist] = useState(false);
   const [checklistWarning, setChecklistWarning] = useState<string | null>(null);
 
-  // Read V3 induction records from existing 30-min cache ONLY (0 extra Firestore reads)
+  // Read V3 induction records strictly from existing 6-hour localStorage cache ONLY (0 Firestore reads)
   useEffect(() => {
     if (!isVehicles && !isHeavyEquip && !isFirstAid) return;
-    let active = true;
-    void loadMigratedDashboardBundle({ includeClinic: true })
-      .then((bundle) => {
-        if (active && Array.isArray(bundle.records)) {
-          setCachedRecords(bundle.records);
-        }
-      })
-      .catch(() => {
-        // Ignore gracefully; induction lookup falls back to workers/entries
-      });
-    return () => {
-      active = false;
-    };
+    const bundle =
+      peekCache<{ records?: HseRecord[] }>('v3:migratedBundle:clinic:v2') ||
+      peekCache<{ records?: HseRecord[] }>('v3:migratedBundle:noclinic:v2') ||
+      peekCache<{ records?: HseRecord[] }>('dashboard:initialSnapshot:v3');
+    if (bundle && Array.isArray(bundle.records)) {
+      setCachedRecords(bundle.records);
+    }
   }, [isVehicles, isHeavyEquip, isFirstAid]);
 
   // Reset lightbox zoom when changing slide or opening
@@ -10179,6 +10172,7 @@ export function PortalModuleView({
             await dispenseInventoryItem({
               scope: 'clinic',
               itemId: firstAidPayloadData.dispensedMedId,
+              itemName: firstAidPayloadData.dispensedMedication,
               qty: deductQty,
               workerCode: firstAidPayloadData.workerCode,
               workerName: firstAidPayloadData.injuredName,

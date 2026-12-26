@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Activity,
@@ -91,12 +91,15 @@ export function TodayActivityView({
     }
   }, [isAuthorized]);
 
+  const didInitTodayRef = useRef(false);
   useEffect(() => {
     if (!isAuthorized) {
       setLoading(false);
       return;
     }
-    // Strictly one-shot 30-min cached read — NO onSnapshot live listeners to protect daily quota.
+    if (didInitTodayRef.current) return;
+    didInitTodayRef.current = true;
+    // Strictly one-shot 6-hour cached read — NO onSnapshot live listeners to protect daily quota.
     void fetchToday(false);
   }, [isAuthorized, fetchToday]);
 

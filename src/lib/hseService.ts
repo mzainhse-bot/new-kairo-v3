@@ -56,13 +56,17 @@ import {
   buildAndSaveCompactSnapshot,
   compactSnapshotWorkerToWorker,
   computeNextSequentialWorkerCode,
+  deriveInventoryItemsFromLogs,
   fetchMigratedDocById,
   fetchMigratedDocsSafe,
+  findCachedMigratedAssetByCode,
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
+  isLikelyAssetQrCode,
   loadCompactSnapshot,
   loadMigratedDashboardBundle,
   loadMyReportsLowRead,
+  loadPublicQrAssetByCode,
   loadWorker360FromMigrated,
   mapMigratedPermit,
   mapMigratedPortalDoc,
@@ -70,6 +74,7 @@ import {
   mapMigratedWorker,
   MIGRATED_ROOT,
   optimisticAddMyReportToCache,
+  optimisticRemovePortalEntryInCache,
   optimisticUpsertPermitInCache,
   optimisticUpsertPortalEntryInCache,
   optimisticUpsertRecordInCache,
@@ -83,12 +88,17 @@ export {
   buildAndSaveCompactSnapshot,
   compactSnapshotWorkerToWorker,
   computeNextSequentialWorkerCode,
+  deriveInventoryItemsFromLogs,
+  findCachedMigratedAssetByCode,
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
+  isLikelyAssetQrCode,
   loadCompactSnapshot,
   loadMyReportsLowRead,
+  loadPublicQrAssetByCode,
   loadWorker360FromMigrated,
   MIGRATED_ROOT,
+  optimisticRemovePortalEntryInCache,
   peekCompactSnapshot,
   searchWorkersInSnapshot,
   upsertIntoMigratedColCache,
@@ -211,20 +221,31 @@ export function isUserBootstrappedAdmin(email?: string | null, emailVerified?: b
 
 export async function checkIsAdmin(uid: string, email?: string | null, emailVerified?: boolean | null): Promise<boolean> {
   if (isUserBootstrappedAdmin(email, emailVerified)) return true;
+  if (!uid) return false;
+  const cacheKey = `auth:isAdmin:${uid}:v1`;
+  if (isQuotaCircuitOpen()) return peekCache<boolean>(cacheKey) === true;
   try {
-    const snap = await getDoc(doc(db, 'admins', uid));
-    return snap.exists();
+    const res = await cachedFetch<boolean>(
+      cacheKey,
+      CACHE_TTL.USERS_ROLES_MS,
+      async () => {
+        const snap = await getDoc(doc(db, 'admins', uid));
+        recordNetworkQuery(1, false, `admins/${uid}`, 'getDoc');
+        return snap.exists();
+      },
+      { persistLocal: true, shouldCache: () => !isQuotaCircuitOpen() },
+    );
+    return res.data;
   } catch {
-    return false;
+    return peekCache<boolean>(cacheKey) === true;
   }
 }
 
 const APPROVED_ROLES = new Set<AppUserRole>(['ADMIN', 'SUPERVISOR', 'EMPLOYEE', 'MEDICAL']);
 
 /**
- * Resolves the signed-in user's explicit role strictly from server-side documents.
- * Any new or unapproved user (Google Sign-In or Email/Password) defaults to 'VISITOR'.
- * Zero client-supplied role trust, zero legacy plaintext password access.
+ * Resolves the signed-in user's explicit role strictly from server-side documents
+ * with a 6-hour localStorage cache to avoid repeated getDoc calls on every refresh.
  */
 export async function resolveUserRole(
   uid: string,
@@ -232,30 +253,47 @@ export async function resolveUserRole(
   emailVerified?: boolean | null,
 ): Promise<AppUserRole> {
   if (isUserBootstrappedAdmin(email, emailVerified)) return 'ADMIN';
+  if (!uid) return 'VISITOR';
+  const cacheKey = `auth:role:${uid}:${emailVerified ? 'v' : 'u'}:v1`;
+  if (isQuotaCircuitOpen()) return peekCache<AppUserRole>(cacheKey) || 'VISITOR';
   try {
-    const adminSnap = await getDoc(doc(db, 'admins', uid));
-    if (adminSnap.exists()) return 'ADMIN';
-  } catch {
-    // Fall through safely to userRoles check / VISITOR default
-  }
-
-  if (emailVerified !== true) return 'VISITOR';
-
-  try {
-    const roleSnap = await getDoc(doc(db, 'userRoles', uid));
-    if (roleSnap.exists()) {
-      const data = roleSnap.data() as { role?: unknown; active?: unknown };
-      if (data.active === true && typeof data.role === 'string') {
-        const normalized = data.role.trim().toUpperCase() as AppUserRole;
-        if (APPROVED_ROLES.has(normalized)) {
-          return normalized;
+    const res = await cachedFetch<AppUserRole>(
+      cacheKey,
+      CACHE_TTL.USERS_ROLES_MS,
+      async () => {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', uid));
+          recordNetworkQuery(1, false, `admins/${uid}`, 'getDoc');
+          if (adminSnap.exists()) return 'ADMIN';
+        } catch {
+          // Fall through safely to userRoles check / VISITOR default
         }
-      }
-    }
+
+        if (emailVerified !== true) return 'VISITOR';
+
+        try {
+          const roleSnap = await getDoc(doc(db, 'userRoles', uid));
+          recordNetworkQuery(1, false, `userRoles/${uid}`, 'getDoc');
+          if (roleSnap.exists()) {
+            const data = roleSnap.data() as { role?: unknown; active?: unknown };
+            if (data.active === true && typeof data.role === 'string') {
+              const normalized = data.role.trim().toUpperCase() as AppUserRole;
+              if (APPROVED_ROLES.has(normalized)) {
+                return normalized;
+              }
+            }
+          }
+        } catch {
+          // Permission denied or missing doc MUST default safely to VISITOR
+        }
+        return 'VISITOR';
+      },
+      { persistLocal: true, shouldCache: () => !isQuotaCircuitOpen() },
+    );
+    return res.data;
   } catch {
-    // Permission denied or missing doc MUST default safely to VISITOR
+    return peekCache<AppUserRole>(cacheKey) || 'VISITOR';
   }
-  return 'VISITOR';
 }
 
 export interface DashboardSummaryCounts {
@@ -341,8 +379,7 @@ export async function loadWorkersPage(
       },
       {
         persistLocal: true,
-        isValidCache: (arr) => arr.length > 0,
-        shouldCache: (arr) => !isQuotaCircuitOpen() && arr.length > 0,
+        shouldCache: () => !isQuotaCircuitOpen(),
       },
     );
     return {
@@ -421,8 +458,7 @@ export async function loadPortalModulePage(
       },
       {
         persistLocal: true,
-        isValidCache: (arr) => arr.length > 0,
-        shouldCache: (arr) => !isQuotaCircuitOpen() && arr.length > 0,
+        shouldCache: () => !isQuotaCircuitOpen(),
       },
     );
     return {
@@ -623,21 +659,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      isValidCache: (s) =>
-        s.workers.length > 0 ||
-        s.records.length > 0 ||
-        s.permits.length > 0 ||
-        s.portalEntries.length > 0 ||
-        s.dailyCounts.length > 0 ||
-        s.inventoryItems.length > 0,
-      shouldCache: (s) =>
-        !isQuotaCircuitOpen() &&
-        (s.workers.length > 0 ||
-          s.records.length > 0 ||
-          s.permits.length > 0 ||
-          s.portalEntries.length > 0 ||
-          s.dailyCounts.length > 0 ||
-          s.inventoryItems.length > 0),
+      shouldCache: () => !isQuotaCircuitOpen(),
     },
   );
 
@@ -950,76 +972,106 @@ export async function saveInventoryInbound(input: InventoryInboundInput): Promis
     throw new Error('تاريخ الصلاحية مطلوب عند توريد أدوية للعيادة.');
   }
 
+  const isClinic = input.scope === 'clinic';
+  const targetCol = isClinic ? 'clinicTransactions' : 'storeTransactions';
+  const moduleId: PortalModuleId = isClinic ? 'clinic' : 'store_stock';
   const itemId =
-    input.existingItemId ||
+    input.existingItemId?.trim() ||
     `inv-${input.scope}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const itemRef = doc(db, 'inventoryItems', itemId);
-  const logId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const logRef = doc(db, 'portalEntries', logId);
-  const now = serverTimestamp();
+  const rawDocId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const returnId = `mig-${targetCol}-${rawDocId}`;
+  const category =
+    input.category.trim() || (isClinic ? 'أدوية ومستلزمات' : 'PPE (مهمات وقاية)');
+  const unit = input.unit.trim() || (isClinic ? 'علبة' : 'قطعة');
+  const expiryDate = (input.expiryDate || '').trim();
+  const supplier = (input.supplier || '').trim();
+  const notes = (input.notes || '').trim();
+  const extraObj = {
+    itemId,
+    itemName: name,
+    category,
+    unit,
+    minStock,
+    expiryDate,
+    supplier,
+    scope: input.scope,
+    txType: 'inbound',
+  };
+  const extraJson = JSON.stringify(extraObj);
+  const nowIso = new Date().toISOString();
+
+  const docFields = {
+    module: moduleId,
+    title: `وارد: ${name}`,
+    reference: itemId.slice(0, 48),
+    location: isClinic ? 'العيادة' : 'المخزن الرئيسي',
+    contractor: supplier,
+    owner: '',
+    workerCode: '',
+    workerName: '',
+    status: 'Closed' as PortalEntryStatus,
+    severity: 'Low' as PortalSeverity,
+    quantity: qtyAdded,
+    date: safeDate,
+    notes,
+    txType: 'inbound',
+    subType: category,
+    calExpiry: expiryDate,
+    extraJson,
+    createdBy: uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    _migratedAt: nowIso,
+  };
 
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(itemRef);
-      if (snap.exists()) {
-        const cur = snap.data() as InventoryItem;
-        tx.update(itemRef, {
-          name,
-          category: input.category.trim() || cur.category,
-          unit: input.unit.trim() || cur.unit,
-          qty: Math.min(1000000, (cur.qty || 0) + qtyAdded),
-          minStock,
-          expiryDate: (input.expiryDate || cur.expiryDate || '').trim(),
-          lastSupplier: (input.supplier || '').trim(),
-          lastInboundDate: safeDate,
-          updatedAt: now,
-        });
-      } else {
-        tx.set(itemRef, {
-          scope: input.scope,
-          name,
-          category: input.category.trim() || (input.scope === 'clinic' ? 'أدوية ومستلزمات' : 'PPE (مهمات وقاية)'),
-          unit: input.unit.trim() || 'قطعة',
-          qty: qtyAdded,
-          minStock,
-          expiryDate: (input.expiryDate || '').trim(),
-          lastSupplier: (input.supplier || '').trim(),
-          lastInboundDate: safeDate,
-          createdBy: uid,
-          updatedAt: now,
-        });
-      }
-
-      tx.set(logRef, {
-        module: input.scope === 'clinic' ? 'clinic' : 'store_stock',
-        title: `وارد: ${name}`,
-        reference: itemId.slice(0, 24),
-        location: input.scope === 'clinic' ? 'العيادة' : 'المخزن الرئيسي',
-        contractor: (input.supplier || '').trim(),
-        owner: '',
-        workerCode: '',
-        workerName: '',
-        status: 'Closed',
-        severity: 'Low',
-        quantity: qtyAdded,
-        date: safeDate,
-        notes: (input.notes || '').trim(),
-        txType: 'inbound',
-        subType: input.category.trim(),
-        calExpiry: (input.expiryDate || '').trim(),
-        createdBy: uid,
-        createdAt: now,
-      });
+    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    const savedEntry: PortalEntry = {
+      id: returnId,
+      module: moduleId,
+      title: docFields.title,
+      reference: docFields.reference,
+      location: docFields.location,
+      contractor: docFields.contractor,
+      owner: docFields.owner,
+      workerCode: docFields.workerCode,
+      workerName: docFields.workerName,
+      status: docFields.status,
+      severity: docFields.severity,
+      quantity: docFields.quantity,
+      date: docFields.date,
+      notes: docFields.notes,
+      txType: docFields.txType,
+      subType: docFields.subType,
+      calExpiry: docFields.calExpiry,
+      extraJson: docFields.extraJson,
+      createdBy: uid,
+    };
+    optimisticUpsertPortalEntryInCache(savedEntry);
+    optimisticAddMyReportToCache(uid, savedEntry);
+    void logActivityEvent({
+      action: 'create',
+      entityType: mapPortalModuleToActivityType(moduleId),
+      entityId: returnId,
+      entityCode: itemId,
+      summary: `وارد مخزن (${name}): +${qtyAdded} ${unit}`,
+      count: qtyAdded,
+      targetView: moduleId,
     });
     return itemId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `inventoryItems/${itemId}`);
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    console.error('[SAVE ERROR]', targetCol, error);
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/${targetCol}/docs/${rawDocId}`));
   }
 }
 
 export interface InventoryDispenseInput {
   scope: 'store' | 'clinic';
   itemId: string;
+  itemName?: string;
+  unit?: string;
+  currentQty?: number;
   qty: number;
   workerCode?: string;
   workerName?: string;
@@ -1035,100 +1087,160 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
   const qty = Math.max(1, Math.min(10000, Math.round(Number(input.qty) || 0)));
+  if (typeof input.currentQty === 'number' && input.currentQty < qty) {
+    throw new Error(`الرصيد المتاح (${input.currentQty}) غير كافٍ لصرف (${qty}).`);
+  }
+
+  const isClinic = input.scope === 'clinic';
+  const targetCol = isClinic ? 'clinicTransactions' : 'storeTransactions';
+  const moduleId: PortalModuleId = isClinic ? 'clinic' : 'store_stock';
   const linkedCode = normalizeWorkerCode(input.workerCode || '');
   const linkedName = (input.workerName || '').trim();
   const safeDate = input.date.trim() || getTodayIso();
+  const itemName = (input.itemName || input.itemId).trim();
+  const unit = (input.unit || (isClinic ? 'علبة' : 'قطعة')).trim();
+  const location = (input.location || (isClinic ? 'العيادة' : 'المخزن الرئيسي')).trim();
+  const contractor = (input.contractor || '').trim();
+  const rawDocId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const returnId = `mig-${targetCol}-${rawDocId}`;
+  const notes = [input.diagnosis?.trim(), input.notes?.trim()].filter(Boolean).join(' — ').slice(0, 1500);
+  const extraJson = JSON.stringify({
+    itemId: input.itemId,
+    itemName,
+    unit,
+    scope: input.scope,
+    txType: 'outbound',
+    ...(isClinic && input.diagnosis?.trim() ? { diagnosis: input.diagnosis.trim() } : {}),
+  });
+  const nowIso = new Date().toISOString();
 
-  const itemRef = doc(db, 'inventoryItems', input.itemId);
-  const logId = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const logRef = doc(db, 'portalEntries', logId);
-  const now = serverTimestamp();
+  const docFields = {
+    module: moduleId,
+    title: isClinic ? `صرف دواء: ${itemName}` : `صرف PPE: ${itemName}`,
+    reference: input.itemId.slice(0, 48),
+    location,
+    contractor,
+    owner: '',
+    workerCode: linkedCode,
+    workerName: linkedName,
+    status: 'Closed' as PortalEntryStatus,
+    severity: 'Low' as PortalSeverity,
+    quantity: qty,
+    date: safeDate,
+    notes,
+    txType: 'outbound',
+    subType: unit,
+    extraJson,
+    createdBy: uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    _migratedAt: nowIso,
+  };
 
   try {
-    await runTransaction(db, async (tx) => {
-      const itemSnap = await tx.get(itemRef);
-      if (!itemSnap.exists()) throw new Error('الصنف غير موجود في المخزن.');
-      const item = itemSnap.data() as InventoryItem;
-      if ((item.qty || 0) < qty) {
-        throw new Error(`الرصيد المتاح (${item.qty}) غير كافٍ لصرف (${qty}).`);
-      }
-
-      let workerExists = false;
-      if (linkedCode) {
-        const wSnap = await tx.get(doc(db, 'workers', linkedCode));
-        workerExists = wSnap.exists();
-      }
-
-      tx.update(itemRef, {
-        qty: item.qty - qty,
-        updatedAt: now,
-      });
-
-      const isClinic = input.scope === 'clinic';
-      const title = isClinic
-        ? `صرف دواء: ${item.name}`
-        : `صرف PPE: ${item.name}`;
-
-      tx.set(logRef, {
-        module: isClinic ? 'clinic' : 'store_stock',
-        title,
-        reference: input.itemId.slice(0, 24),
-        location: (input.location || (isClinic ? 'العيادة' : 'المخزن')).trim(),
-        contractor: (input.contractor || '').trim(),
-        owner: '',
-        workerCode: linkedCode,
-        workerName: linkedName,
-        status: 'Closed',
-        severity: 'Low',
-        quantity: qty,
-        date: safeDate,
-        notes: [input.diagnosis?.trim(), input.notes?.trim()].filter(Boolean).join(' — ').slice(0, 1500),
-        txType: 'outbound',
-        subType: item.unit,
-        createdBy: uid,
-        createdAt: now,
-      });
-
-      if (linkedCode && workerExists) {
-        const kind: RecordKind = isClinic ? 'incident' : 'ppe';
-        const counterKey = counterFieldForKind(kind);
-        tx.set(doc(db, 'publicCards', linkedCode, 'records', logId), {
-          workerCode: linkedCode,
-          kind,
-          title: isClinic ? 'زيارة عيادة / متابعة طبية' : `استلام من المخزن: ${item.name} (${qty} ${item.unit})`,
-          subtitle: isClinic ? 'clinic' : 'store_stock',
-          location: (input.location || (isClinic ? 'العيادة' : 'المخزن')).trim(),
-          quantity: qty,
-          date: safeDate,
-          notes: isClinic ? '' : (input.notes || '').trim(),
-          createdBy: uid,
-          createdAt: now,
-        });
-        tx.update(doc(db, 'workers', linkedCode), {
-          [counterKey]: increment(1),
-          updatedAt: now,
-        });
-        tx.update(doc(db, 'publicCards', linkedCode), {
-          [counterKey]: increment(1),
-          updatedAt: now,
-        });
-      }
+    // ZERO root inventoryItems reads, ZERO runTransaction reads — write directly to migratedLegacy/{col}/docs
+    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    const savedEntry: PortalEntry = {
+      id: returnId,
+      module: moduleId,
+      title: docFields.title,
+      reference: docFields.reference,
+      location: docFields.location,
+      contractor: docFields.contractor,
+      owner: docFields.owner,
+      workerCode: docFields.workerCode,
+      workerName: docFields.workerName,
+      status: docFields.status,
+      severity: docFields.severity,
+      quantity: docFields.quantity,
+      date: docFields.date,
+      notes: docFields.notes,
+      txType: docFields.txType,
+      subType: docFields.subType,
+      extraJson: docFields.extraJson,
+      createdBy: uid,
+    };
+    optimisticUpsertPortalEntryInCache(savedEntry);
+    optimisticAddMyReportToCache(uid, savedEntry);
+    void logActivityEvent({
+      action: 'create',
+      entityType: mapPortalModuleToActivityType(moduleId),
+      entityId: returnId,
+      entityCode: linkedCode || input.itemId,
+      summary: `صرف من ${isClinic ? 'العيادة' : 'المخزن'} (${itemName}): -${qty} ${unit}`,
+      count: qty,
+      targetView: moduleId,
     });
-    return logId;
+    return returnId;
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('غير كافٍ') || error.message.includes('غير موجود'))) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, `inventoryItems/${input.itemId}`);
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    console.error('[SAVE ERROR]', targetCol, error);
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/${targetCol}/docs/${rawDocId}`));
   }
 }
 
-export async function deleteInventoryItem(id: string): Promise<void> {
+export async function deleteInventoryItem(
+  id: string,
+  meta?: { scope?: 'store' | 'clinic'; name?: string },
+): Promise<void> {
   assertWritesAllowed('delete inventory item');
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  const scope: 'store' | 'clinic' =
+    meta?.scope || (id.includes('-clinic-') ? 'clinic' : 'store');
+  const isClinic = scope === 'clinic';
+  const targetCol = isClinic ? 'clinicTransactions' : 'storeTransactions';
+  const moduleId: PortalModuleId = isClinic ? 'clinic' : 'store_stock';
+  const rawDocId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const returnId = `mig-${targetCol}-${rawDocId}`;
+  const nowIso = new Date().toISOString();
+  const itemName = (meta?.name || id).trim();
+
+  const docFields = {
+    module: moduleId,
+    title: `حذف صنف: ${itemName}`,
+    reference: id.slice(0, 48),
+    location: isClinic ? 'العيادة' : 'المخزن الرئيسي',
+    contractor: '',
+    owner: '',
+    workerCode: '',
+    workerName: '',
+    status: 'Closed' as PortalEntryStatus,
+    severity: 'Low' as PortalSeverity,
+    quantity: 0,
+    date: getTodayIso(),
+    notes: 'تم حذف الصنف من قائمة الأرصدة.',
+    txType: 'delete',
+    subType: '',
+    extraJson: JSON.stringify({ itemId: id, itemName, deleted: true, scope }),
+    createdBy: uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    _migratedAt: nowIso,
+  };
+
   try {
-    await deleteDoc(doc(db, 'inventoryItems', id));
+    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    optimisticUpsertPortalEntryInCache({
+      id: returnId,
+      module: moduleId,
+      title: docFields.title,
+      reference: docFields.reference,
+      location: docFields.location,
+      contractor: '',
+      owner: '',
+      status: 'Closed',
+      severity: 'Low',
+      quantity: 0,
+      date: docFields.date,
+      notes: docFields.notes,
+      txType: 'delete',
+      extraJson: docFields.extraJson,
+      createdBy: uid,
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `inventoryItems/${id}`);
+    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/${targetCol}/docs/${rawDocId}`));
   }
 }
 
@@ -1530,17 +1642,19 @@ export async function loadPublicQrProfile(
   rawCode: string,
   forceRefresh = false,
   initialWorker?: Worker | null,
+  options?: { guestMode?: boolean },
 ): Promise<{
   card: PublicCard | null;
   records: HseRecord[];
   worker?: Worker | null;
 }> {
+  const guestMode = options?.guestMode === true;
   const trimmedRaw = extractQrLookupToken(rawCode);
   const candidates = buildCodeCandidates(trimmedRaw || rawCode);
   const primaryKey = trimmedRaw || candidates[0] || '';
   if (!primaryKey) return { card: null, records: [], worker: null };
 
-  // Step 1 (0 Reads): instant match from in-memory passed worker or 30-min local cache
+  // Step 1 (0 Reads): instant match from in-memory passed worker or 6-hour local cache
   if (!forceRefresh) {
     const cachedWorker = initialWorker || findCachedWorkerByAnyId(trimmedRaw) || (() => {
       for (const c of candidates) {
@@ -1560,13 +1674,24 @@ export async function loadPublicQrProfile(
     cacheKey,
     CACHE_TTL.WORKER_PROFILE_MS,
     async () => {
-      const lookupIds = Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
+      const lookupIds = guestMode
+        ? Array.from(new Set([trimmedRaw, candidates[0]].filter(Boolean)))
+        : Array.from(new Set([trimmedRaw, ...candidates].filter(Boolean)));
       let lastError: unknown = null;
       for (const code of lookupIds) {
         let migDoc: { id: string; data: Record<string, unknown> } | null = null;
         try {
-          // Steps 2 & 3: direct getDoc on migratedLegacy/workers/docs/{code} + bounded limit(1) fallback
-          migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
+          // Step 2: 1 direct getDoc on migratedLegacy/workers/docs/{code}
+          if (guestMode) {
+            const directSnap = await getDoc(doc(db, MIGRATED_ROOT, 'workers', 'docs', code));
+            recordNetworkQuery(1, false, `${MIGRATED_ROOT}/workers/docs/${code}`, 'getDoc');
+            if (directSnap.exists()) {
+              migDoc = { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
+              setCacheEntry(`v3:migDoc:workers:${migDoc.id}:v1`, migDoc, CACHE_TTL.WORKER_PROFILE_MS, true);
+            }
+          } else {
+            migDoc = await fetchMigratedDocById('workers', code, forceRefresh);
+          }
         } catch (error) {
           if (error instanceof QuotaExceededError || isQuotaError(error)) {
             console.error('[QR LOAD ERROR]', error);
@@ -1588,7 +1713,7 @@ export async function loadPublicQrProfile(
           return { card, records: [] as HseRecord[], worker: w };
         }
 
-        // Secondary fallback strictly for legacy publicCards/{code} (never root workers/{code})
+        // Secondary fallback strictly for legacy publicCards/{code} (1 getDoc; no records list for guests)
         try {
           if (isQuotaCircuitOpen()) {
             throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
@@ -1597,6 +1722,9 @@ export async function loadPublicQrProfile(
           recordNetworkQuery(1, false, `publicCards/${code}`, 'getDoc');
           if (cardSnap.exists()) {
             const card = { ...(cardSnap.data() as PublicCard), docId: cardSnap.id, code: cardSnap.id };
+            if (guestMode) {
+              return { card, records: [] as HseRecord[], worker: null };
+            }
             const recSnap = await getDocs(
               query(collection(db, 'publicCards', code, 'records'), limit(PAGE_SIZES.RECORDS)),
             );

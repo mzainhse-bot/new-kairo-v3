@@ -60,6 +60,7 @@ import {
   checkIsAdmin,
   deleteRecordAtomic,
   deleteWorkerAtomic,
+  deriveInventoryItemsFromLogs,
   loadAdminDashboard,
   READ_ONLY_MODE,
   saveQrSettings,
@@ -823,6 +824,42 @@ export function AdminDashboard({
       setLoading(false);
     }
   }, [onQrSettingsChanged]);
+
+  // 0-read sync from optimistic localStorage cache after inventory/store writes
+  const syncDashboardFromCache = useCallback(async () => {
+    const cached = peekCache<{
+      workers?: Worker[];
+      records?: HseRecord[];
+      permits?: Permit[];
+      portalEntries?: PortalEntry[];
+      dailyCounts?: DailyCountRecord[];
+      inventoryItems?: InventoryItem[];
+      qrSettings?: QrSettings;
+    }>('dashboard:initialSnapshot:v3');
+    if (cached && Array.isArray(cached.portalEntries)) {
+      setPortalEntries(cached.portalEntries);
+      if (Array.isArray(cached.workers)) setWorkers(cached.workers);
+      if (Array.isArray(cached.records)) setRecords(cached.records);
+      if (Array.isArray(cached.permits)) setPermits(cached.permits);
+      if (Array.isArray(cached.inventoryItems)) setInventoryItems(cached.inventoryItems);
+      return;
+    }
+    const bundle = peekCache<{
+      workers: Worker[];
+      records: HseRecord[];
+      permits: Permit[];
+      portalEntries: PortalEntry[];
+    }>('v3:migratedBundle:clinic:v2');
+    if (bundle && Array.isArray(bundle.portalEntries)) {
+      setPortalEntries(bundle.portalEntries);
+    }
+  }, []);
+
+  const derivedInventoryItems = useMemo(() => {
+    const storeDerived = deriveInventoryItemsFromLogs('store', portalEntries);
+    const clinicDerived = deriveInventoryItemsFromLogs('clinic', portalEntries);
+    return [...storeDerived, ...clinicDerived, ...inventoryItems];
+  }, [portalEntries, inventoryItems]);
 
   const handleRefreshEmployeeLite = useCallback(
     async (forceRefresh = false) => {
@@ -2376,12 +2413,12 @@ export function AdminDashboard({
         <InventoryView
           key={activeView}
           scope={activeView === 'clinic' ? 'clinic' : 'store'}
-          items={inventoryItems}
+          items={derivedInventoryItems}
           logs={portalEntries}
           workers={workers}
           globalSearch={globalSearch}
           onOpenProfile={onOpenProfile}
-          onRefresh={refreshAll}
+          onRefresh={syncDashboardFromCache}
         />
       );
     }

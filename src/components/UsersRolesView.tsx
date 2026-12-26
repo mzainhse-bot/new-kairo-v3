@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -110,7 +110,10 @@ export function UsersRolesView({
     }
   }, []);
 
+  const didInitUsersRef = useRef(false);
   useEffect(() => {
+    if (didInitUsersRef.current) return;
+    didInitUsersRef.current = true;
     void loadUsers(false);
   }, [loadUsers]);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowDownRight,
@@ -390,9 +390,14 @@ export function LeaderboardView({
     }
   }, [isAuthorized, currentUser, currentRole, permits, records, portalEntries]);
 
+  const didInitLeaderboardRef = useRef(false);
   useEffect(() => {
+    if (didInitLeaderboardRef.current) return;
+    didInitLeaderboardRef.current = true;
     void fetchData(false);
-  }, [fetchData]);
+    // Intentionally run once on mount; manual refresh button passes forceRefresh=true.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const companyOptions = useMemo(() => {
     const set = new Set<string>();

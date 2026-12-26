@@ -21,7 +21,9 @@ import {
 import {
   deleteInventoryItem,
   deletePortalEntry,
+  deriveInventoryItemsFromLogs,
   dispenseInventoryItem,
+  optimisticRemovePortalEntryInCache,
   saveInventoryInbound,
 } from '../lib/hseService';
 import { getTodayIso } from '../lib/validation';
@@ -90,15 +92,23 @@ export function InventoryView({
     notes: '',
   });
 
-  const scopedItems = useMemo(
-    () => items.filter((it) => it.scope === scope),
-    [items, scope],
-  );
-
   const scopedLogs = useMemo(
-    () => logs.filter((l) => l.module === moduleId),
+    () => logs.filter((l) => l.module === moduleId && l.txType !== 'delete'),
     [logs, moduleId],
   );
+
+  // Derive live stock balances purely from cached migratedLegacy storeTransactions/clinicTransactions (0 extra reads)
+  const scopedItems = useMemo(() => {
+    const derived = deriveInventoryItemsFromLogs(scope, logs);
+    const byKey = new Map<string, InventoryItem>();
+    for (const it of derived) byKey.set(it.name.trim().toLowerCase(), it);
+    for (const it of items) {
+      if (it.scope !== scope) continue;
+      const k = it.name.trim().toLowerCase();
+      if (!byKey.has(k)) byKey.set(k, it);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  }, [items, logs, scope]);
 
   const filteredItems = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
@@ -207,11 +217,15 @@ export function InventoryView({
       setError('يرجى اختيار الصنف المراد صرفه.');
       return;
     }
+    const selectedItem = scopedItems.find((i) => i.id === outForm.itemId);
     setSaving(true);
     try {
       await dispenseInventoryItem({
         scope,
         itemId: outForm.itemId,
+        itemName: selectedItem?.name,
+        unit: selectedItem?.unit,
+        currentQty: selectedItem?.qty,
         qty: outForm.qty,
         workerCode: outForm.workerCode,
         workerName: outForm.workerName,
@@ -225,7 +239,7 @@ export function InventoryView({
       flashNotice(
         isClinic
           ? 'تم صرف الدواء وخصم الرصيد مع إخفاء التشخيص عن الـ QR العام.'
-          : 'تم صرف المهمات وخصم الرصيد وإضافتها تلقائياً إلى ملف العامل (QR).',
+          : 'تم صرف المهمات وخصم الرصيد وتحديث الكاش المحلي فوراً (0 قراءات إضافية).',
       );
       setOutForm((p) => ({ ...p, qty: 1, workerCode: '', workerName: '', diagnosis: '', notes: '' }));
       setActiveTab('stock');
@@ -501,8 +515,14 @@ export function InventoryView({
                               type="button"
                               onClick={async () => {
                                 if (!window.confirm(`حذف الصنف "${it.name}"؟`)) return;
-                                await deleteInventoryItem(it.id);
-                                await onRefresh();
+                                setError(null);
+                                try {
+                                  await deleteInventoryItem(it.id, { scope, name: it.name });
+                                  await onRefresh();
+                                  flashNotice(`تم حذف الصنف "${it.name}" وتحديث الرصيد محلياً.`);
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : 'تعذّر حذف الصنف.');
+                                }
                               }}
                               className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
                               title="حذف"
@@ -850,8 +870,14 @@ export function InventoryView({
                           type="button"
                           onClick={async () => {
                             if (!window.confirm('حذف سجل الحركة فقط (لا يعكس الرصيد تلقائياً)؟')) return;
-                            await deletePortalEntry(l.id);
-                            await onRefresh();
+                            setError(null);
+                            try {
+                              await deletePortalEntry(l.id);
+                              optimisticRemovePortalEntryInCache(l.id, l.module);
+                              await onRefresh();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'تعذّر حذف السجل.');
+                            }
                           }}
                           className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
                         >

@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import type {
   HseRecord,
+  InventoryItem,
   Permit,
   PermitStatus,
   PortalEntry,
@@ -280,7 +281,7 @@ export async function runV3CollectionAudit(options?: {
   // Root collections are empty while data lives under migratedLegacy/{col}/docs; skip by default to save quota.
   const includeRoot = options?.includeRoot === true;
 
-  if (!forceRefresh && lastAuditReport && Date.now() - lastAuditReport.at < 30 * 60 * 1000) {
+  if (!forceRefresh && lastAuditReport && Date.now() - lastAuditReport.at < 6 * 60 * 60 * 1000) {
     if (logToConsole && typeof console !== 'undefined') {
       logAuditToConsole(lastAuditReport.report);
     }
@@ -419,7 +420,7 @@ export async function fetchMigratedDocsSafe(
   const safeLimit = Math.max(1, Math.min(25, maxDocs));
   const colCacheKey = `v3:migCol:${cleanCol}:${safeLimit}:v1`;
 
-  // Unified 60-min localStorage cache per migratedLegacy collection (0 Reads on refresh/reopen)
+  // Unified 6-hour localStorage cache per migratedLegacy collection (0 Reads on refresh/reopen)
   if (!forceRefresh) {
     const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey);
     if (Array.isArray(cached)) {
@@ -454,7 +455,7 @@ export async function fetchMigratedDocsSafe(
       {
         forceRefresh,
         persistLocal: true,
-        // Cache even legitimate empty collections for 60 min so we don't re-query them on every load
+        // Cache even legitimate empty collections for 6 hours so we don't re-query them on every load
         shouldCache: () => !isQuotaCircuitOpen(),
       },
     );
@@ -1053,6 +1054,272 @@ const PERMIT_HEADER_TITLES: Record<'vehicles' | 'heavy_equipment' | 'lifting_equ
   lifting_equipment: 'NEWKAIRO • LIFTING EQUIPMENT PERMIT',
 };
 
+export type QrAssetModuleKey = 'vehicles' | 'heavy_equipment' | 'lifting_equipment';
+
+const QR_ASSET_TARGETS: Array<{ col: 'vehicles' | 'heavyEquipment' | 'liftingEquipment'; module: QrAssetModuleKey }> = [
+  { col: 'vehicles', module: 'vehicles' },
+  { col: 'heavyEquipment', module: 'heavy_equipment' },
+  { col: 'liftingEquipment', module: 'lifting_equipment' },
+];
+
+export function inferQrAssetModuleByCode(rawCode: string): QrAssetModuleKey | null {
+  const upper = rawCode.trim().toUpperCase();
+  if (/^(VE|VEH|CAR|TRK|BUS|VAN)-/.test(upper)) return 'vehicles';
+  if (/^(HE|HV|HEAVY|EQ|EXC|LDR|GEN)-/.test(upper)) return 'heavy_equipment';
+  if (/^(LE|LIFT|CRN|CRANE|FRK|MANLIFT)-/.test(upper)) return 'lifting_equipment';
+  return null;
+}
+
+export function isLikelyAssetQrCode(rawCode: string): boolean {
+  return inferQrAssetModuleByCode(rawCode) !== null;
+}
+
+function parseExtraJsonRecord(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function buildAssetPermitCard(
+  moduleKey: QrAssetModuleKey,
+  entry: PortalEntry,
+  rawData?: Record<string, unknown>,
+): SafetyPermitCardData {
+  const merged: Record<string, unknown> = {
+    ...(rawData || {}),
+    ...(entry as unknown as Record<string, unknown>),
+  };
+  const extra = parseExtraJsonRecord(merged.extraJson);
+  const code = String(
+    entry.reference || entry.itemCode || merged.code || entry.id || '',
+  ).trim() || '—';
+  const personName = String(
+    entry.driverName ||
+      entry.operatorName ||
+      entry.operator ||
+      entry.workerName ||
+      extra.driverName ||
+      extra.operatorName ||
+      '—',
+  ).trim() || '—';
+  const equipmentType = String(
+    entry.title ||
+      merged.vehicleType ||
+      merged.equipmentType ||
+      extra.vehicleType ||
+      extra.equipmentType ||
+      entry.subType ||
+      '—',
+  ).trim() || '—';
+  const contractor = String(
+    entry.contractor || merged.company || extra.contractor || extra.company || '',
+  ).trim();
+  return resolveSafetyPermitCardData(moduleKey, merged, {
+    code,
+    personName,
+    equipmentType,
+    contractor,
+    status: entry.status,
+  });
+}
+
+function assetRowMatchesToken(
+  rowId: string,
+  raw: Record<string, unknown>,
+  needleLower: string,
+): boolean {
+  if (!needleLower) return false;
+  const extra = parseExtraJsonRecord(raw.extraJson);
+  const candidates = [
+    rowId,
+    raw._legacyDocId,
+    raw.code,
+    raw.reference,
+    raw.itemCode,
+    raw.plateNumber,
+    raw.vehicleNumber,
+    raw.plateNo,
+    raw.carNumber,
+    raw.equipmentNumber,
+    raw.assetCode,
+    raw.serialNumber,
+    raw.serial,
+    extra.code,
+    extra.plateNumber,
+    extra.vehicleNumber,
+    extra.equipmentNumber,
+    extra.assetCode,
+    extra.serialNumber,
+  ];
+  return candidates.some((c) => typeof c === 'string' && c.trim().toLowerCase() === needleLower);
+}
+
+/**
+ * 0-Read local cache lookup for vehicle / heavy equipment / lifting equipment QR codes.
+ */
+export function findCachedMigratedAssetByCode(rawToken: string): {
+  module: QrAssetModuleKey;
+  entry: PortalEntry;
+  permitCard: SafetyPermitCardData;
+} | null {
+  const token = rawToken.trim();
+  if (!token) return null;
+  const needleLower = token.toLowerCase();
+
+  for (const target of QR_ASSET_TARGETS) {
+    // Direct single-doc cache hit
+    const direct = peekCache<{ id: string; data: Record<string, unknown> }>(
+      `v3:migDoc:${target.col}:${token}:v1`,
+    );
+    if (direct && direct.data) {
+      const entry = mapMigratedPortalDoc(target.module, target.col, direct.id, direct.data);
+      return {
+        module: target.module,
+        entry,
+        permitCard: buildAssetPermitCard(target.module, entry, direct.data),
+      };
+    }
+    // Cached collection bucket hit
+    const rows = getCachedRowsByPrefix(`v3:migCol:${target.col}:`);
+    for (const row of rows) {
+      if (assetRowMatchesToken(row.id, row.data, needleLower)) {
+        const entry = mapMigratedPortalDoc(target.module, target.col, row.id, row.data);
+        return {
+          module: target.module,
+          entry,
+          permitCard: buildAssetPermitCard(target.module, entry, row.data),
+        };
+      }
+    }
+  }
+
+  // Fallback to cached dashboard snapshot portalEntries (0 reads)
+  const snap = peekCache<{ portalEntries?: PortalEntry[] }>('dashboard:initialSnapshot:v3')
+    || peekCache<{ portalEntries?: PortalEntry[] }>('v3:migratedBundle:clinic:v2');
+  if (snap && Array.isArray(snap.portalEntries)) {
+    for (const e of snap.portalEntries) {
+      if (
+        e.module !== 'vehicles' &&
+        e.module !== 'heavy_equipment' &&
+        e.module !== 'lifting_equipment'
+      ) {
+        continue;
+      }
+      const rawMap = e as unknown as Record<string, unknown>;
+      if (assetRowMatchesToken(e.id, rawMap, needleLower)) {
+        return {
+          module: e.module,
+          entry: e,
+          permitCard: buildAssetPermitCard(e.module, e),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Low-read public QR asset resolver for vehicles / heavyEquipment / liftingEquipment:
+ *   Step 1 (0 Reads): Check localStorage cache first.
+ *   Step 2 (1 Read): Direct `getDoc` on `migratedLegacy/{col}/docs/{code}` using prefix inference
+ *   and cache result locally for 6 hours.
+ */
+export async function loadPublicQrAssetByCode(
+  rawToken: string,
+  forceRefresh = false,
+): Promise<{
+  module: QrAssetModuleKey;
+  entry: PortalEntry;
+  permitCard: SafetyPermitCardData;
+} | null> {
+  const token = rawToken.trim();
+  if (!token) return null;
+
+  if (!forceRefresh) {
+    const cached = findCachedMigratedAssetByCode(token);
+    if (cached) return cached;
+  }
+
+  if (isQuotaCircuitOpen()) {
+    throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+  }
+
+  const inferred = inferQrAssetModuleByCode(token);
+  const targetsToTry = inferred
+    ? QR_ASSET_TARGETS.filter((t) => t.module === inferred)
+    : QR_ASSET_TARGETS;
+
+  const lookupIds = Array.from(new Set([token, token.toUpperCase(), token.toLowerCase()]));
+  let lastError: unknown = null;
+
+  for (const target of targetsToTry) {
+    for (const idCandidate of lookupIds) {
+      try {
+        const directSnap = await getDoc(doc(db, MIGRATED_ROOT, target.col, 'docs', idCandidate));
+        recordNetworkQuery(1, false, `${MIGRATED_ROOT}/${target.col}/docs/${idCandidate}`, 'getDoc');
+        if (directSnap.exists()) {
+          const hit = { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
+          setCacheEntry(`v3:migDoc:${target.col}:${hit.id}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+          if (hit.id !== token) {
+            setCacheEntry(`v3:migDoc:${target.col}:${token}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+          }
+          const entry = mapMigratedPortalDoc(target.module, target.col, hit.id, hit.data);
+          return {
+            module: target.module,
+            entry,
+            permitCard: buildAssetPermitCard(target.module, entry, hit.data),
+          };
+        }
+        // Only try alternate case variants if token differs in case and first wasn't exact uppercase
+        break;
+      } catch (err) {
+        if (isQuotaError(err)) {
+          tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+        }
+        lastError = err;
+      }
+    }
+    // Single bounded limit(1) fallback by reference/code/plateNumber when prefix matches this collection
+    if (inferred) {
+      for (const field of ['reference', 'code', 'plateNumber', 'itemCode']) {
+        try {
+          if (isQuotaCircuitOpen()) throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+          const snap = await getDocs(
+            query(collection(db, MIGRATED_ROOT, target.col, 'docs'), where(field, '==', token), limit(1)),
+          );
+          recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${target.col}/docs`, `where(${field}, limit 1)`);
+          if (!snap.empty) {
+            const d = snap.docs[0];
+            const hit = { id: d.id, data: d.data() as Record<string, unknown> };
+            setCacheEntry(`v3:migDoc:${target.col}:${hit.id}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+            setCacheEntry(`v3:migDoc:${target.col}:${token}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+            const entry = mapMigratedPortalDoc(target.module, target.col, hit.id, hit.data);
+            return {
+              module: target.module,
+              entry,
+              permitCard: buildAssetPermitCard(target.module, entry, hit.data),
+            };
+          }
+        } catch (err) {
+          if (err instanceof QuotaExceededError || isQuotaError(err)) {
+            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+            throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
+          }
+          lastError = err;
+        }
+      }
+    }
+  }
+
+  if (lastError) throw lastError;
+  return null;
+}
+
 function getCachedRowsByPrefix(
   innerPrefix: string,
 ): Array<{ id: string; data: Record<string, unknown> }> {
@@ -1524,17 +1791,7 @@ export async function loadMigratedDashboardBundle(options?: {
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      isValidCache: (b) =>
-        b.workers.length > 0 ||
-        b.permits.length > 0 ||
-        b.records.length > 0 ||
-        b.portalEntries.length > 0,
-      shouldCache: (b) =>
-        !isQuotaCircuitOpen() &&
-        (b.workers.length > 0 ||
-          b.permits.length > 0 ||
-          b.records.length > 0 ||
-          b.portalEntries.length > 0),
+      shouldCache: () => !isQuotaCircuitOpen(),
     },
   );
 
@@ -1581,8 +1838,7 @@ export async function loadMigratedUsersReadOnly(
     {
       forceRefresh,
       persistLocal: true,
-      isValidCache: (rows) => rows.length > 0,
-      shouldCache: (rows) => !isQuotaCircuitOpen() && rows.length > 0,
+      shouldCache: () => !isQuotaCircuitOpen(),
     },
   );
 
@@ -2522,6 +2778,167 @@ export function optimisticUpsertPortalEntryInCache(entry: PortalEntry): void {
     });
   }
   invalidateWorker360CachesForWorker([entry.workerCode, entry.workerId, entry.nationalId, entry.legacyId]);
+}
+
+export function optimisticRemovePortalEntryInCache(entryId: string, moduleId?: PortalModuleId): void {
+  const cleanId = entryId.trim();
+  if (!cleanId) return;
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash && Array.isArray(dash.portalEntries)) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      { ...dash, portalEntries: dash.portalEntries.filter((e) => e.id !== cleanId) },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b && Array.isArray(b.portalEntries)) {
+      setCacheEntry(
+        key,
+        { ...b, portalEntries: b.portalEntries.filter((e) => e.id !== cleanId) },
+        CACHE_TTL.COLLECTION_PAGE_MS,
+        true,
+      );
+    }
+  }
+  let targetCol = moduleId ? PORTAL_SOURCE_MAP.find((s) => s.module === moduleId)?.col || '' : '';
+  let rawDocId = cleanId;
+  if (cleanId.startsWith('mig-')) {
+    const rest = cleanId.slice(4);
+    const sepIdx = rest.indexOf('-');
+    if (sepIdx > 0) {
+      targetCol = rest.slice(0, sepIdx);
+      rawDocId = rest.slice(sepIdx + 1);
+    }
+  }
+  if (targetCol && typeof localStorage !== 'undefined') {
+    try {
+      const prefix = 'rmed_ro_cache_v2:';
+      const targetPrefix = `v3:migCol:${targetCol}:`;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+        if (!inner.startsWith(targetPrefix)) continue;
+        const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+        if (!Array.isArray(arr)) continue;
+        const next = arr.filter((row) => row.id !== rawDocId && row.id !== cleanId);
+        setCacheEntry(inner, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }
+}
+
+/**
+ * Derives live InventoryItem balances for Store Stock (PPE) or Clinic entirely
+ * from cached `migratedLegacy/storeTransactions/docs` or `clinicTransactions/docs`
+ * portal entries — ZERO extra Firestore reads.
+ */
+export function deriveInventoryItemsFromLogs(
+  scope: 'store' | 'clinic',
+  logs: PortalEntry[],
+): InventoryItem[] {
+  const targetModule: PortalModuleId = scope === 'clinic' ? 'clinic' : 'store_stock';
+  const defaultCategory = scope === 'clinic' ? 'أدوية ومستلزمات' : 'PPE (مهمات وقاية)';
+  const defaultUnit = scope === 'clinic' ? 'علبة' : 'قطعة';
+  const byKey = new Map<string, InventoryItem>();
+  const deletedKeys = new Set<string>();
+
+  // Process oldest → newest so inbound/outbound/delete markers replay deterministically
+  const relevant = [...logs]
+    .filter((l) => l.module === targetModule)
+    .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.id || '').localeCompare(b.id || ''));
+
+  for (const l of relevant) {
+    const extra = (() => {
+      if (!l.extraJson) return {} as Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(l.extraJson);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      } catch {
+        return {} as Record<string, unknown>;
+      }
+    })();
+
+    const rawTitle = String(l.title || '').trim();
+    const cleanedName = String(
+      extra.itemName ||
+        extra.name ||
+        rawTitle
+          .replace(/^وارد:\s*/i, '')
+          .replace(/^صرف\s*(?:PPE|دواء|صنف):\s*/i, '')
+          .replace(/^حذف\s*صنف:\s*/i, '')
+          .trim(),
+    ).trim();
+
+    const itemId = String(extra.itemId || l.reference || '').trim();
+    const key = (cleanedName || itemId).toLowerCase();
+    if (!key) continue;
+
+    if (extra.deleted === true || l.txType === 'delete') {
+      deletedKeys.add(key);
+      if (itemId) deletedKeys.add(itemId.toLowerCase());
+      byKey.delete(key);
+      continue;
+    }
+
+    const txType = String(l.txType || extra.txType || '').toLowerCase();
+    const isInbound =
+      txType === 'inbound' ||
+      txType === 'in' ||
+      txType === 'receive' ||
+      rawTitle.startsWith('وارد:');
+    const qty = Math.max(0, Number(l.quantity) || 0);
+    const delta = isInbound ? qty : -qty;
+
+    deletedKeys.delete(key);
+    const existing = byKey.get(key);
+    const resolvedCategory = String(
+      extra.category || (isInbound ? l.subType : '') || existing?.category || defaultCategory,
+    ).trim();
+    const resolvedUnit = String(
+      extra.unit || (!isInbound ? l.subType : '') || existing?.unit || defaultUnit,
+    ).trim();
+    const resolvedMinStock = Number(extra.minStock ?? existing?.minStock ?? 10);
+    const resolvedExpiry = String(l.calExpiry || extra.expiryDate || existing?.expiryDate || '').trim();
+    const resolvedSupplier = String(
+      (isInbound ? l.contractor || extra.supplier : '') || existing?.lastSupplier || '',
+    ).trim();
+
+    if (existing) {
+      existing.qty = Math.max(0, existing.qty + delta);
+      if (itemId && !existing.id.startsWith('inv-')) existing.id = itemId;
+      existing.category = resolvedCategory || existing.category;
+      existing.unit = resolvedUnit || existing.unit;
+      if (Number.isFinite(resolvedMinStock) && resolvedMinStock >= 0) existing.minStock = resolvedMinStock;
+      if (resolvedExpiry) existing.expiryDate = resolvedExpiry;
+      if (isInbound && resolvedSupplier) existing.lastSupplier = resolvedSupplier;
+      if (isInbound && l.date) existing.lastInboundDate = l.date;
+    } else {
+      byKey.set(key, {
+        id: itemId || `inv-${scope}-${encodeURIComponent(key).slice(0, 32)}`,
+        scope,
+        name: cleanedName || itemId,
+        category: resolvedCategory || defaultCategory,
+        unit: resolvedUnit || defaultUnit,
+        qty: Math.max(0, delta),
+        minStock: Number.isFinite(resolvedMinStock) && resolvedMinStock >= 0 ? resolvedMinStock : 10,
+        expiryDate: resolvedExpiry || undefined,
+        lastSupplier: resolvedSupplier || undefined,
+        lastInboundDate: isInbound ? l.date || undefined : undefined,
+        createdBy: l.createdBy || '',
+      });
+    }
+  }
+
+  return Array.from(byKey.entries())
+    .filter(([k, item]) => !deletedKeys.has(k) && !deletedKeys.has(item.id.toLowerCase()))
+    .map(([, item]) => item)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
 }
 
 export function optimisticUpsertPermitInCache(permit: Permit): void {

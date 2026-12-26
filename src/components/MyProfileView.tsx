@@ -250,7 +250,10 @@ export function MyProfileView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const lastLoadedUidRef = useRef<string | null>(null);
   useEffect(() => {
+    if (!user?.uid || lastLoadedUidRef.current === user.uid) return;
+    lastLoadedUidRef.current = user.uid;
     let active = true;
     void loadMyUserProfile(user).then((docData) => {
       if (!active) return;

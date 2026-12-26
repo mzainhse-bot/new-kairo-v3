@@ -29,13 +29,20 @@ import {
   type Worker,
 } from '../types';
 import {
+  findCachedMigratedAssetByCode,
   findCachedWorkerByAnyId,
+  isLikelyAssetQrCode,
+  loadPublicQrAssetByCode,
   loadPublicQrProfile,
   loadWorker360FromMigrated,
   loadWorkerPrivateDetails,
   workerToPublicCard,
 } from '../lib/hseService';
-import type { Worker360MigratedResult, Worker360UnifiedItem } from '../lib/v3MigratedAdapter';
+import type {
+  SafetyPermitCardData,
+  Worker360MigratedResult,
+  Worker360UnifiedItem,
+} from '../lib/v3MigratedAdapter';
 import {
   buildQrUrl,
   extractQrLookupToken,
@@ -77,6 +84,7 @@ export function QrProfileView({
   const perms = usePermissions();
   const [loading, setLoading] = useState(true);
   const [card, setCard] = useState<PublicCard | null>(null);
+  const [assetPermit, setAssetPermit] = useState<SafetyPermitCardData | null>(null);
   const [privateWorker, setPrivateWorker] = useState<Worker | null>(null);
   const [records, setRecords] = useState<HseRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -117,17 +125,41 @@ export function QrProfileView({
   const loadData = useCallback(async (forceRefresh = false) => {
     setError(null);
     setIsQuotaErr(false);
+    setAssetPermit(null);
     const lookupToken = extractQrLookupToken(code) || code;
 
-    // Step 1 (0 Reads): instant display from passed in-memory worker or 60-min local cache
+    // Step 1 (0 Reads): instant display from passed in-memory worker or 6-hour local cache
     if (!forceRefresh) {
+      if (isLikelyAssetQrCode(lookupToken)) {
+        const cachedAsset = findCachedMigratedAssetByCode(lookupToken);
+        if (cachedAsset) {
+          setCard(null);
+          setAssetPermit(cachedAsset.permitCard);
+          setPrivateWorker(null);
+          setRecords([]);
+          setLoading(false);
+          return;
+        }
+      }
       const seed = initialWorker || findCachedWorkerByAnyId(lookupToken);
       if (seed) {
         setCard(workerToPublicCard(seed));
         setPrivateWorker(isAdmin ? seed : null);
         setRecords([]);
         setLoading(false);
-        void loadUnified360(seed, false);
+        // Only run multi-collection 360 aggregation for authenticated Admins (0 extra reads for guests!)
+        if (isAdmin) {
+          void loadUnified360(seed, false);
+        }
+        return;
+      }
+      const cachedAssetFallback = findCachedMigratedAssetByCode(lookupToken);
+      if (cachedAssetFallback) {
+        setCard(null);
+        setAssetPermit(cachedAssetFallback.permitCard);
+        setPrivateWorker(null);
+        setRecords([]);
+        setLoading(false);
         return;
       }
     }
@@ -135,9 +167,34 @@ export function QrProfileView({
     setLoading(true);
     setPrivateWorker(null);
     try {
-      const result = await loadPublicQrProfile(lookupToken, forceRefresh, forceRefresh ? null : initialWorker);
+      // Direct single-doc asset lookup when prefix matches VE- / HE- / LE-
+      if (isLikelyAssetQrCode(lookupToken)) {
+        const assetRes = await loadPublicQrAssetByCode(lookupToken, forceRefresh);
+        if (assetRes) {
+          setCard(null);
+          setAssetPermit(assetRes.permitCard);
+          setRecords([]);
+          return;
+        }
+      }
+
+      const result = await loadPublicQrProfile(
+        lookupToken,
+        forceRefresh,
+        forceRefresh ? null : initialWorker,
+        { guestMode: !isAdmin },
+      );
+      if (!result.card) {
+        const fallbackAsset = await loadPublicQrAssetByCode(lookupToken, forceRefresh).catch(() => null);
+        if (fallbackAsset) {
+          setCard(null);
+          setAssetPermit(fallbackAsset.permitCard);
+          setRecords([]);
+          return;
+        }
+      }
       setCard(result.card);
-      setRecords(result.records);
+      setRecords(isAdmin ? result.records : []);
       let resolvedWorker: Worker | null = result.worker || null;
       if (result.worker && isAdmin) {
         setPrivateWorker(result.worker);
@@ -146,28 +203,31 @@ export function QrProfileView({
         setPrivateWorker(priv);
         if (priv) resolvedWorker = priv;
       }
-      if (resolvedWorker) {
-        void loadUnified360(resolvedWorker, forceRefresh);
-      } else if (result.card) {
-        void loadUnified360(
-          {
-            docId: result.card.docId,
-            code: result.card.code,
-            name: result.card.name,
-            nameEn: result.card.nameEn,
-            job: result.card.job,
-            company: result.card.company,
-            hireDate: result.card.hireDate,
-            status: result.card.status,
-            isRehab: result.card.isRehab,
-            photoUrl: result.card.photoUrl,
-            trainingCount: result.card.trainingCount,
-            incidentCount: result.card.incidentCount,
-            ppeCount: result.card.ppeCount,
-            createdBy: '',
-          },
-          forceRefresh,
-        );
+      // Strictly Admin-only: never fire multi-collection 360 queries for unauthenticated visitors
+      if (isAdmin) {
+        if (resolvedWorker) {
+          void loadUnified360(resolvedWorker, forceRefresh);
+        } else if (result.card) {
+          void loadUnified360(
+            {
+              docId: result.card.docId,
+              code: result.card.code,
+              name: result.card.name,
+              nameEn: result.card.nameEn,
+              job: result.card.job,
+              company: result.card.company,
+              hireDate: result.card.hireDate,
+              status: result.card.status,
+              isRehab: result.card.isRehab,
+              photoUrl: result.card.photoUrl,
+              trainingCount: result.card.trainingCount,
+              incidentCount: result.card.incidentCount,
+              ppeCount: result.card.ppeCount,
+              createdBy: '',
+            },
+            forceRefresh,
+          );
+        }
       }
     } catch (err) {
       console.error('[QR LOAD ERROR]', err);
@@ -220,7 +280,7 @@ export function QrProfileView({
     void loadData(false);
   }, [code, isAdmin, loadData]);
 
-  // Zero live onSnapshot listeners: QR profile uses 30-min cached reads.
+  // Zero live onSnapshot listeners: QR profile uses 6-hour cached reads.
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -384,7 +444,11 @@ export function QrProfileView({
             {companyLabel}
           </div>
           <div className="text-xs text-[#f5ecd0] mt-2">
-            ملف العامل الإلكتروني المرتبط بكود الـ QR — للعرض والتجميع التلقائي فقط (Read-Only)
+            {assetPermit
+              ? 'بطاقة تصريح سلامة إلكترونية مرتبطة بكود الـ QR — للعرض والتحقق فقط (Read-Only)'
+              : isAdmin
+                ? 'ملف العامل الإلكتروني المرتبط بكود الـ QR — للعرض والتجميع التلقائي فقط (Read-Only)'
+                : 'بطاقة تحقق إلكترونية مرتبطة بكود الـ QR — للعرض فقط (Read-Only)'}
           </div>
         </div>
 
@@ -428,12 +492,12 @@ export function QrProfileView({
           </div>
         )}
 
-        {!loading && !error && !card && (
+        {!loading && !error && !card && !assetPermit && (
           <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
-            <h1 className="text-xl font-bold text-red-800">العامل غير موجود</h1>
+            <h1 className="text-xl font-bold text-red-800">البطاقة غير موجودة</h1>
             <p className="text-sm text-slate-600">
-              لم يتم العثور على بطاقة بهذا الكود (<span className="font-mono font-semibold" dir="ltr">{code}</span>).
-              تأكد من كتابة الكود بشكل صحيح أو أعد مسح الكارنيه.
+              لم يتم العثور على بطاقة عامل أو معدة بهذا الكود (<span className="font-mono font-semibold" dir="ltr">{code}</span>).
+              تأكد من كتابة الكود بشكل صحيح أو أعد مسح الـ QR.
             </p>
             {perms.canSearchQr && (
               <div className="max-w-md mx-auto space-y-2.5">
@@ -442,7 +506,7 @@ export function QrProfileView({
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="مثال: RM-9751"
+                    placeholder="مثال: RM-9751 أو VE-2026-003"
                     dir="ltr"
                     className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
                   />
@@ -464,6 +528,96 @@ export function QrProfileView({
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Public Read-Only Vehicle / Heavy Equipment / Lifting Equipment Permit Card */}
+        {!loading && assetPermit && (
+          <div className="space-y-4">
+            <div className="no-print bg-slate-900/60 backdrop-blur-md border border-white/20 rounded-xl px-4 py-3 text-xs text-slate-100 flex items-start gap-2.5">
+              <Info className="w-4 h-4 text-[#f5d878] shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-extrabold text-[#f5d878]">تصريح سلامة للعرض فقط (Read-Only): </span>
+                تحقق سريع من بيانات المركبة / المعدة الأساسية وحالة التوعية والسريان (البيانات الحساسة مخفية عن الزوار).
+              </div>
+            </div>
+
+            <div className="bg-white text-[#0F2544] rounded-2xl overflow-hidden shadow-xl border border-slate-200" dir="ltr">
+              <div className="bg-[#0F2544] px-5 py-4 flex items-center justify-between gap-3 border-b-4 border-[#EAB308]">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-black tracking-wider text-[#FACC15] uppercase">
+                    {assetPermit.headerTitle}
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5 truncate" dir="rtl">
+                    {assetPermit.contractor || 'NEWKAIRO Project'}
+                  </div>
+                </div>
+                <RmedLogo variant="dark" size="sm" />
+              </div>
+
+              <div className="p-5 grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+                <div className="sm:col-span-4 flex flex-col items-center text-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded bg-[#0F2544] text-[#FACC15] font-mono text-[11px] font-bold">
+                    CODE: {assetPermit.code}
+                  </span>
+                  <WorkerPhoto
+                    src={assetPermit.personPhoto}
+                    alt={assetPermit.personName}
+                    className="w-24 h-28 rounded-xl border-2 border-[#EAB308]"
+                  />
+                  <div className="font-extrabold text-sm text-[#0F2544]" dir="rtl">
+                    {assetPermit.personName}
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-bold text-[#0F2544]" dir="rtl">
+                    {assetPermit.equipmentType}
+                  </span>
+                </div>
+
+                <div className="sm:col-span-5 space-y-3 text-right" dir="rtl">
+                  <div className="rounded-xl border-2 border-[#0F2544] bg-slate-50 px-4 py-2.5 text-center">
+                    <div className="text-[10px] font-bold text-slate-500">{assetPermit.plateOrAssetLabel}</div>
+                    <div className="text-lg font-black font-mono text-[#0F2544] mt-0.5" dir="ltr">
+                      {assetPermit.plateOrAssetCode || assetPermit.code}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    <div className="text-[10px] font-bold text-slate-500">الشركة / المقاول</div>
+                    <div className="text-xs font-bold text-[#0F2544] mt-0.5">{assetPermit.contractor || '—'}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-bold text-slate-500">محاضرة التوعية</div>
+                      <div className="text-xs font-mono font-bold text-[#0F2544]" dir="ltr">
+                        {assetPermit.inductionDate || '—'}
+                      </div>
+                    </div>
+                    {assetPermit.inductionAttended ? (
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold">
+                        تم الحضور / ATTENDED
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-extrabold">
+                        غير مسجلة
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-3 flex flex-col items-center gap-2">
+                  <div className="p-2 bg-white border border-slate-200 rounded-xl shadow-xs">
+                    <QRCodeSVG value={assetPermit.qrUrl} size={96} level="M" fgColor="#0F2544" />
+                  </div>
+                  <div className="font-mono text-[11px] font-bold text-[#0F2544]">{assetPermit.code}</div>
+                </div>
+              </div>
+
+              <div className="bg-[#FACC15] text-[#0F2544] px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+                <span>RMED HSE • READ-ONLY VERIFICATION</span>
+                <span className={`px-2.5 py-0.5 rounded ${assetPermit.approved ? 'bg-emerald-700 text-white' : 'bg-red-700 text-white'}`}>
+                  {assetPermit.statusLabelAr} / {assetPermit.statusLabelEn}
+                </span>
+              </div>
+            </div>
           </div>
         )}
 
@@ -503,7 +657,9 @@ export function QrProfileView({
               <Info className="w-4 h-4 text-[#f5d878] shrink-0 mt-0.5" />
               <div className="leading-relaxed">
                 <span className="font-extrabold text-[#f5d878]">ملف للعرض فقط (Read-Only): </span>
-                جميع بيانات هذا الملف تُجمع تلقائياً من الأقسام الأخرى (المخالفات، الملاحظات، الحوادث، التدريب، التوعية الأولية، التصاريح، المخزن/PPE، العيادة)، وأي إضافة أو تعديل يتم من القسم المختص فقط.
+                {isAdmin
+                  ? 'جميع بيانات هذا الملف تُجمع تلقائياً من الأقسام الأخرى (المخالفات، الملاحظات، الحوادث، التدريب، التوعية الأولية، التصاريح، المخزن/PPE، العيادة)، وأي إضافة أو تعديل يتم من القسم المختص فقط.'
+                  : 'بطاقة تحقق عامة تعرض البيانات الأساسية وحالة السريان فقط دون تسجيل دخول. البيانات الشخصية والطبية والسجلات مخفية عن الزوار.'}
               </div>
             </div>
 
@@ -696,10 +852,13 @@ export function QrProfileView({
 
               <div className="text-[11px] text-slate-500 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span>آخر تحديث: {formatTimestamp(card.updatedAt, true)}</span>
-                <span>{isAdmin ? 'عرض إشرافي كامل (Read-Only — التعديل من الأقسام المختصة)' : 'صفحة عرض عامة محمية (بدون بيانات شخصية حساسة)'}</span>
+                <span>{isAdmin ? 'عرض إشرافي كامل (Read-Only — التعديل من الأقسام المختصة)' : 'بطاقة تحقق عامة محمية — البيانات الحساسة مخفية عن الزوار'}</span>
               </div>
             </div>
 
+            {/* Admin-Only Detailed Sections (Hidden from unauthenticated visitors to protect privacy & quota) */}
+            {isAdmin && (
+            <>
             {/* Trainings & Induction Section (Read-Only Auto-Aggregated) */}
             <section className="no-print bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
               <div className="flex items-center justify-between gap-3 mb-4">
@@ -984,6 +1143,8 @@ export function QrProfileView({
                 </ul>
               </section>
             )}
+          </>
+        )}
           </>
         )}
 

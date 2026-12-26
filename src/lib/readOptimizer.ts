@@ -10,15 +10,15 @@ const SIXTY_MIN_MS = 60 * 60 * 1000;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
 export const CACHE_TTL = {
-  DASHBOARD_SUMMARY_MS: SIXTY_MIN_MS, // 60 min for aggregated counts
-  COLLECTION_PAGE_MS: SIXTY_MIN_MS, // 60 min for dashboard/collection snapshots
-  WORKER_PROFILE_MS: SIXTY_MIN_MS, // 60 min for individual QR/worker profile
-  SETTINGS_MS: SIXTY_MIN_MS, // 60 min for static QR/public/baseline settings
+  DASHBOARD_SUMMARY_MS: SIX_HOURS_MS, // 6 hours for aggregated counts
+  COLLECTION_PAGE_MS: SIX_HOURS_MS, // 6 hours for dashboard/collection snapshots
+  WORKER_PROFILE_MS: SIX_HOURS_MS, // 6 hours for individual QR/worker profile
+  SETTINGS_MS: SIX_HOURS_MS, // 6 hours for static QR/public/baseline settings
   SNAPSHOT_MS: SIX_HOURS_MS, // 6 hours for compact single-document Snapshot
-  PERMITS_BY_DATE_MS: SIXTY_MIN_MS, // 60 min for date-scoped permits
-  USERS_ROLES_MS: SIXTY_MIN_MS, // 60 min for Users & Roles list
-  LEADERBOARD_MS: SIXTY_MIN_MS, // 60 min for Users Leaderboard
-  ACTIVITY_TODAY_MS: SIXTY_MIN_MS, // 60 min for Supervisors Today Activity Log
+  PERMITS_BY_DATE_MS: SIX_HOURS_MS, // 6 hours for date-scoped permits
+  USERS_ROLES_MS: SIX_HOURS_MS, // 6 hours for Users & Roles list
+  LEADERBOARD_MS: SIX_HOURS_MS, // 6 hours for Users Leaderboard
+  ACTIVITY_TODAY_MS: SIX_HOURS_MS, // 6 hours for Supervisors Today Activity Log
 } as const;
 
 export const QUOTA_EXCEEDED_MESSAGE_AR =
@@ -96,12 +96,23 @@ const STORAGE_PREFIX = 'rmed_ro_cache_v2:';
 const QUOTA_FLAG_KEY = 'rmed_ro_quota_tripped_v1';
 const CACHE_RESET_MARKER_KEY = 'rmed_cache_reset_v3_done';
 
-// Always clear any previously persisted quota-circuit lock from storage on startup
-// so a past HTTP 429 in localStorage/sessionStorage can never silently freeze reads
-// across page refreshes. Live 429 protection remains active in memory per session.
+const QUOTA_COOLDOWN_MS = 30 * 60 * 1000; // 30-min cooldown after real HTTP 429
+
+// Restore recent real 429 cooldown across refreshes so F5 cannot re-hammer an exhausted DB.
+// Automatically expires after 30 minutes (never freezes reads permanently).
 try {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(QUOTA_FLAG_KEY);
+    const rawQuota = localStorage.getItem(QUOTA_FLAG_KEY);
+    if (rawQuota) {
+      const parsed = JSON.parse(rawQuota) as { at?: number; reason?: string };
+      if (parsed?.at && Date.now() - parsed.at < QUOTA_COOLDOWN_MS) {
+        quotaTripped = true;
+        quotaTrippedAt = parsed.at;
+        quotaReason = typeof parsed.reason === 'string' ? parsed.reason : 'Quota exceeded';
+      } else {
+        localStorage.removeItem(QUOTA_FLAG_KEY);
+      }
+    }
     if (!localStorage.getItem(CACHE_RESET_MARKER_KEY)) {
       const stalePrefixes = [
         'dashboard:initialSnapshot:v3',
@@ -117,7 +128,6 @@ try {
       ];
       const purgeStore = (store: Storage | undefined) => {
         if (!store) return;
-        store.removeItem(QUOTA_FLAG_KEY);
         for (let i = store.length - 1; i >= 0; i--) {
           const k = store.key(i);
           if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
@@ -131,9 +141,6 @@ try {
       purgeStore(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
       localStorage.setItem(CACHE_RESET_MARKER_KEY, String(Date.now()));
     }
-  }
-  if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.removeItem(QUOTA_FLAG_KEY);
   }
 } catch {
   // Ignore storage restrictions
@@ -159,21 +166,39 @@ export function isSessionQuotaExceeded(): boolean {
 }
 
 export function isQuotaCircuitOpen(): boolean {
-  // Never persisted in localStorage; only stops hammering Firestore during the SAME live session
-  // AFTER an actual HTTP 429 / resource-exhausted error was returned by Firebase.
+  if (quotaTripped && quotaTrippedAt && Date.now() - quotaTrippedAt >= QUOTA_COOLDOWN_MS) {
+    quotaTripped = false;
+    quotaReason = null;
+    quotaTrippedAt = null;
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(QUOTA_FLAG_KEY);
+    } catch {
+      // Ignore storage error
+    }
+  }
   return quotaTripped;
 }
 
 export function getQuotaTripInfo(): { tripped: boolean; reason: string | null; at: number | null } {
-  return { tripped: quotaTripped, reason: quotaReason, at: quotaTrippedAt };
+  return { tripped: isQuotaCircuitOpen(), reason: quotaReason, at: quotaTrippedAt };
 }
 
 export function tripQuotaCircuit(reason: string): void {
   quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        QUOTA_FLAG_KEY,
+        JSON.stringify({ at: quotaTrippedAt, reason: quotaReason }),
+      );
+    }
+  } catch {
+    // Ignore storage restriction
+  }
   if (typeof console !== 'undefined') {
-    console.warn('[RMED V3] Session quota guard activated (in-memory only, not saved to localStorage):', quotaReason);
+    console.warn('[RMED V3] Quota cooldown activated for 30 min after HTTP 429:', quotaReason);
   }
 }
 
@@ -299,7 +324,7 @@ export function invalidateCache(keyPrefix?: string): void {
 export function updateCacheEntry<T>(
   key: string,
   updater: (current: T) => T,
-  ttlMs: number = SIXTY_MIN_MS,
+  ttlMs: number = SIX_HOURS_MS,
   persistLocal = true,
 ): boolean {
   const lStore = typeof localStorage !== 'undefined' ? localStorage : undefined;
@@ -328,7 +353,7 @@ export function updateCacheEntry<T>(
 export function setCacheEntry<T>(
   key: string,
   value: T,
-  ttlMs: number = SIXTY_MIN_MS,
+  ttlMs: number = SIX_HOURS_MS,
   persistLocal = true,
 ): void {
   const now = Date.now();

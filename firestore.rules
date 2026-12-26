@@ -781,14 +781,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isPublicQrLegacyCol(col) {
+      return col in ['workers', 'vehicles', 'heavyEquipment', 'liftingEquipment'];
+    }
+
     match /migratedLegacy/{col}/docs/{docId} {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
-        col == 'workers' ||
+        isPublicQrLegacyCol(col) ||
         isAdmin() ||
         ((isSupervisor() || isEmployee()) && isOperationalLegacyCol(col))
       );
       allow list: if isValidLegacyCol(col) && (
-        (col == 'workers' && request.query.limit <= 1) ||
+        (isPublicQrLegacyCol(col) && request.query.limit <= 1) ||
         isAdmin() ||
         ((isSupervisor() || isEmployee()) && isOperationalLegacyCol(col))
       );

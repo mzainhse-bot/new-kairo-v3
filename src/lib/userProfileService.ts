@@ -14,7 +14,16 @@ import {
   type PortalEntry,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { isQuotaError, recordNetworkQuery, tripQuotaCircuit } from './readOptimizer';
+import {
+  CACHE_TTL,
+  cachedFetch,
+  isQuotaCircuitOpen,
+  isQuotaError,
+  peekCache,
+  recordNetworkQuery,
+  setCacheEntry,
+  tripQuotaCircuit,
+} from './readOptimizer';
 
 export interface UserProfileDoc {
   uid: string;
@@ -96,26 +105,42 @@ export function compressAvatarToDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function loadMyUserProfile(user: User): Promise<UserProfileDoc | null> {
+export async function loadMyUserProfile(user: User, forceRefresh = false): Promise<UserProfileDoc | null> {
+  const cacheKey = `userProfile:${user.uid}:v1`;
+  if (!forceRefresh && isQuotaCircuitOpen()) {
+    return peekCache<UserProfileDoc | null>(cacheKey);
+  }
   try {
-    const snap = await getDoc(doc(db, 'userProfiles', user.uid));
-    recordNetworkQuery(1, false);
-    if (!snap.exists()) return null;
-    const data = snap.data() as Partial<UserProfileDoc>;
-    return {
-      uid: user.uid,
-      displayName: typeof data.displayName === 'string' ? data.displayName : (user.displayName || ''),
-      email: typeof data.email === 'string' ? data.email : (user.email || ''),
-      phone: typeof data.phone === 'string' ? data.phone : '',
-      photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-      createdAt: data.createdAt ?? null,
-      updatedAt: data.updatedAt ?? null,
-    };
+    const res = await cachedFetch<UserProfileDoc | null>(
+      cacheKey,
+      CACHE_TTL.USERS_ROLES_MS,
+      async () => {
+        const snap = await getDoc(doc(db, 'userProfiles', user.uid));
+        recordNetworkQuery(1, false, `userProfiles/${user.uid}`, 'getDoc');
+        if (!snap.exists()) return null;
+        const data = snap.data() as Partial<UserProfileDoc>;
+        return {
+          uid: user.uid,
+          displayName: typeof data.displayName === 'string' ? data.displayName : (user.displayName || ''),
+          email: typeof data.email === 'string' ? data.email : (user.email || ''),
+          phone: typeof data.phone === 'string' ? data.phone : '',
+          photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        };
+      },
+      {
+        forceRefresh,
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
+    );
+    return res.data;
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
     }
-    return null;
+    return peekCache<UserProfileDoc | null>(cacheKey);
   }
 }
 
@@ -140,9 +165,10 @@ export async function saveMyUserProfile(
   }
 
   const ref = doc(db, 'userProfiles', user.uid);
+  const cacheKey = `userProfile:${user.uid}:v1`;
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
+    const cachedExisting = peekCache<UserProfileDoc | null>(cacheKey);
+    if (cachedExisting) {
       await updateDoc(ref, {
         displayName,
         email,
@@ -151,26 +177,30 @@ export async function saveMyUserProfile(
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(ref, {
-        uid: user.uid,
-        displayName,
-        email,
-        phone,
-        photoURL,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        ref,
+        {
+          uid: user.uid,
+          displayName,
+          email,
+          phone,
+          photoURL,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
     }
-    return {
+    const savedDoc: UserProfileDoc = {
       uid: user.uid,
       displayName,
       email,
       phone,
       photoURL,
-      createdAt: existing.exists()
-        ? ((existing.data() as Partial<UserProfileDoc>).createdAt ?? null)
-        : null,
+      createdAt: cachedExisting?.createdAt ?? null,
+      updatedAt: cachedExisting?.updatedAt ?? null,
     };
+    setCacheEntry(cacheKey, savedDoc, CACHE_TTL.USERS_ROLES_MS, true);
+    return savedDoc;
   } catch (err) {
     if (isQuotaError(err)) {
       tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
