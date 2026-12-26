@@ -52,30 +52,43 @@ import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
 import { syncWorkerToHseTeamIfSafety } from './hseTeamsService';
 import {
+  buildAndSaveCompactSnapshot,
+  compactSnapshotWorkerToWorker,
   computeNextSequentialWorkerCode,
   fetchMigratedDocById,
   fetchMigratedDocsSafe,
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
+  loadCompactSnapshot,
   loadMigratedDashboardBundle,
+  loadMyReportsLowRead,
   loadWorker360FromMigrated,
   mapMigratedPermit,
   mapMigratedPortalDoc,
   mapMigratedTrainingToRecord,
   mapMigratedWorker,
   MIGRATED_ROOT,
+  optimisticAddMyReportToCache,
   optimisticUpsertPermitInCache,
   optimisticUpsertPortalEntryInCache,
   optimisticUpsertRecordInCache,
   optimisticUpsertWorkerInCache,
+  peekCompactSnapshot,
   PORTAL_SOURCE_MAP,
+  searchWorkersInSnapshot,
 } from './v3MigratedAdapter';
 export {
+  buildAndSaveCompactSnapshot,
+  compactSnapshotWorkerToWorker,
   computeNextSequentialWorkerCode,
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
+  loadCompactSnapshot,
+  loadMyReportsLowRead,
   loadWorker360FromMigrated,
   MIGRATED_ROOT,
+  peekCompactSnapshot,
+  searchWorkersInSnapshot,
 };
 import type { AppUserRole } from './authErrors';
 import {
@@ -1257,12 +1270,14 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
         },
         { merge: true },
       );
-      optimisticUpsertPortalEntryInCache({
+      const savedPortalEntry: PortalEntry = {
         id: returnId,
         module: input.module,
         ...fields,
         createdBy: uid,
-      });
+      };
+      optimisticUpsertPortalEntryInCache(savedPortalEntry);
+      optimisticAddMyReportToCache(uid, savedPortalEntry);
       void logActivityEvent({
         action: editId ? 'update' : 'create',
         entityType: mapPortalModuleToActivityType(input.module),
@@ -2136,7 +2151,6 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
   const finalWorkerName = linked.workerName || workerName.trim() || code;
   const recordId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = serverTimestamp();
-  const counterKey = counterFieldForKind(input.kind);
 
   const publicRec = {
     workerCode: code,
@@ -2179,27 +2193,6 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
       { merge: true },
     );
 
-    const [rootWorkerSnap, cardSnap] = await Promise.all([
-      getDoc(doc(db, 'workers', code)).catch(() => null),
-      getDoc(doc(db, 'publicCards', code)).catch(() => null),
-    ]);
-    if (rootWorkerSnap?.exists()) {
-      batch.set(doc(db, 'records', recordId), {
-        ...publicRec,
-        workerName: finalWorkerName,
-      });
-      batch.update(doc(db, 'workers', code), {
-        [counterKey]: increment(1),
-        updatedAt: now,
-      });
-    }
-    if (cardSnap?.exists()) {
-      batch.set(doc(db, 'publicCards', code, 'records', recordId), publicRec);
-      batch.update(doc(db, 'publicCards', code), {
-        [counterKey]: increment(1),
-        updatedAt: now,
-      });
-    }
     await batch.commit();
 
     const finalId = `mig-${targetMigCol}-${recordId}`;

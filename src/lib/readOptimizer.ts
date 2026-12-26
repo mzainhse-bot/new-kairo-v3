@@ -7,12 +7,14 @@
  */
 
 const SIXTY_MIN_MS = 60 * 60 * 1000;
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
 export const CACHE_TTL = {
   DASHBOARD_SUMMARY_MS: SIXTY_MIN_MS, // 60 min for aggregated counts
   COLLECTION_PAGE_MS: SIXTY_MIN_MS, // 60 min for dashboard/collection snapshots
   WORKER_PROFILE_MS: SIXTY_MIN_MS, // 60 min for individual QR/worker profile
   SETTINGS_MS: SIXTY_MIN_MS, // 60 min for static QR/public/baseline settings
+  SNAPSHOT_MS: SIX_HOURS_MS, // 6 hours for compact single-document Snapshot
   PERMITS_BY_DATE_MS: SIXTY_MIN_MS, // 60 min for date-scoped permits
   USERS_ROLES_MS: SIXTY_MIN_MS, // 60 min for Users & Roles list
   LEADERBOARD_MS: SIXTY_MIN_MS, // 60 min for Users Leaderboard

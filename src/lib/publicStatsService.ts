@@ -34,7 +34,7 @@ export async function loadPublicPortalStats(forceRefresh = false): Promise<Publi
   try {
     const res = await cachedFetch<PublicPortalStats | null>(
       PORTAL_STATS_CACHE_KEY,
-      CACHE_TTL.SETTINGS_MS,
+      CACHE_TTL.SNAPSHOT_MS,
       async () => {
         const snap = await getDoc(PORTAL_STATS_REF());
         recordNetworkQuery(1, false, 'publicStats/portal', 'getDoc');

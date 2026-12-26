@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { CheckCircle2, Globe, History, Lock, Save } from 'lucide-react';
+import { CheckCircle2, Globe, History, Lock, Save, Zap } from 'lucide-react';
 import type { DashboardSummaryCounts } from '../lib/hseService';
 import {
   loadPublicPortalStats,
@@ -20,6 +20,9 @@ interface PublicStatsPublisherCardProps {
   summaryCounts?: DashboardSummaryCounts | null;
   fallbackTrainingCount: number;
   onBaselineUpdated?: (values: ProjectBaselineValues) => void;
+  onBuildSnapshot?: () => Promise<void>;
+  snapshotBusy?: boolean;
+  snapshotMetaText?: string | null;
 }
 
 export function PublicStatsPublisherCard({
@@ -27,6 +30,9 @@ export function PublicStatsPublisherCard({
   summaryCounts,
   fallbackTrainingCount,
   onBaselineUpdated,
+  onBuildSnapshot,
+  snapshotBusy = false,
+  snapshotMetaText = null,
 }: PublicStatsPublisherCardProps) {
   const perms = usePermissions();
 
@@ -191,6 +197,29 @@ export function PublicStatsPublisherCard({
 
   return (
     <div className="no-print space-y-4">
+      {perms.isOwner && onBuildSnapshot && (
+        <div className="bg-slate-900/75 backdrop-blur-md border border-emerald-400/35 shadow-xl rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
+              النسخة السريعة المجمّعة (Single-Document Snapshot)
+            </h2>
+            <p className="text-[11px] text-slate-300">
+              {snapshotMetaText ||
+                'تجمع بيانات العمال الأساسية للبحث والـ QR وإحصائيات لوحة التحكم في مستند واحد (أو مستندين إن تجاوز 820 KB) لخدمة الموظفين والزوار بقراءة واحدة كل 6 ساعات.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={snapshotBusy}
+            onClick={() => void onBuildSnapshot()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            {snapshotBusy ? 'جاري التحديث...' : 'تحديث النسخة السريعة (Snapshot)'}
+          </button>
+        </div>
+      )}
       {perms.isOwner && (
         <form
           onSubmit={(e) => void handleSaveBaseline(e)}

@@ -70,6 +70,7 @@ import {
 import {
   computeTrainingTotalHours,
   DEFAULT_TABLE_PAGE_SIZE,
+  peekCache,
   updateCacheEntry,
 } from '../lib/readOptimizer';
 import {
@@ -118,6 +119,7 @@ import { RolePermissionsView } from './RolePermissionsView';
 import { HseTeamsView } from './HseTeamsView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
+import { EmployeeLiteHome } from './EmployeeLiteHome';
 import { QrScannerModal } from './QrScannerModal';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
@@ -127,6 +129,15 @@ import {
   peekCachedBaselineValues,
   type ProjectBaselineValues,
 } from '../lib/baselineService';
+import {
+  buildAndSaveCompactSnapshot,
+  compactSnapshotWorkerToWorker,
+  loadCompactSnapshot,
+  loadMyReportsLowRead,
+  myReportsCacheKey,
+  peekCompactSnapshot,
+  type CompactPublicSnapshot,
+} from '../lib/v3MigratedAdapter';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -649,7 +660,7 @@ interface AdminDashboardProps {
 
 export function AdminDashboard({
   user,
-  userRole: _userRole,
+  userRole,
   onMatrixChanged,
   onOpenProfile,
   onQrSettingsChanged,
@@ -662,6 +673,7 @@ export function AdminDashboard({
       Boolean(user.emailVerified) &&
       user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
   );
+  const isEmployeeLiteMode = userRole === 'EMPLOYEE' && !isOwnerOrAdmin;
   useEffect(() => {
     let active = true;
     void checkIsAdmin(user.uid, user.email, user.emailVerified).then((ok) => {
@@ -676,6 +688,14 @@ export function AdminDashboard({
     peekCachedBaselineValues(),
   );
   const [showStatsPublisher, setShowStatsPublisher] = useState(false);
+  const [compactSnapshot, setCompactSnapshot] = useState<CompactPublicSnapshot | null>(() =>
+    peekCompactSnapshot(),
+  );
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [myReports, setMyReports] = useState<PortalEntry[]>(
+    () => peekCache<PortalEntry[]>(myReportsCacheKey(user.uid)) || [],
+  );
+  const [loadingMyReports, setLoadingMyReports] = useState(false);
 
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [records, setRecords] = useState<HseRecord[]>([]);
@@ -804,13 +824,115 @@ export function AdminDashboard({
     }
   }, [onQrSettingsChanged]);
 
+  const handleRefreshEmployeeLite = useCallback(
+    async (forceRefresh = false) => {
+      setLoadingMyReports(true);
+      setLoading(true);
+      try {
+        if (forceRefresh) {
+          const [snap, reports] = await Promise.all([
+            loadCompactSnapshot({ forceRefresh: true }),
+            loadMyReportsLowRead(user.uid, true),
+          ]);
+          if (snap) {
+            setCompactSnapshot(snap);
+            setWorkers(snap.workers.map(compactSnapshotWorkerToWorker));
+          }
+          setMyReports(reports);
+          setPortalEntries(reports);
+        } else {
+          // 0 Firestore reads after optimistic local write
+          const cachedReports = peekCache<PortalEntry[]>(myReportsCacheKey(user.uid)) || [];
+          setMyReports(cachedReports);
+          setPortalEntries(cachedReports);
+        }
+      } finally {
+        setLoadingMyReports(false);
+        setLoading(false);
+      }
+    },
+    [user.uid],
+  );
+
+  const handleBuildSnapshot = useCallback(async () => {
+    if (!isOwnerOrAdmin || snapshotBusy) return;
+    setSnapshotBusy(true);
+    setError(null);
+    try {
+      const res = await buildAndSaveCompactSnapshot({
+        workers,
+        stats: {
+          workersCount: workers.length,
+          permitsCount: permits.length,
+          trainingCount: records.filter((r) => r.kind === 'training').length,
+          observationsCount: portalEntries.filter((e) => e.module === 'observation').length,
+          violationsCount: portalEntries.filter(
+            (e) => e.module === 'employee_violation' || e.module === 'contractor_violation',
+          ).length,
+          incidentsCount: portalEntries.filter((e) => e.module === 'accident').length,
+          safeManHours: publishedSafeManHours ?? baselineValues?.initialSafeManHours ?? 0,
+          projectStatus: 'ACTIVE',
+        },
+        updatedBy: user.email || user.uid,
+      });
+      setCompactSnapshot(res.snapshot);
+      setNotice(
+        `تم تحديث النسخة السريعة (Snapshot): ${res.snapshot.totalWorkers} عامل · ${res.docsWritten} ${res.docsWritten === 1 ? 'مستند' : 'مستندات'} · ~${res.approxKb} KB`,
+      );
+      setTimeout(() => setNotice(null), 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تحديث النسخة السريعة (Snapshot).');
+    } finally {
+      setSnapshotBusy(false);
+    }
+  }, [
+    isOwnerOrAdmin,
+    snapshotBusy,
+    workers,
+    permits.length,
+    records,
+    portalEntries,
+    publishedSafeManHours,
+    baselineValues?.initialSafeManHours,
+    user.email,
+    user.uid,
+  ]);
+
   const didInitDashboardRef = useRef(false);
 
   useEffect(() => {
     if (didInitDashboardRef.current) return;
     didInitDashboardRef.current = true;
-    void refreshAll(false);
     let active = true;
+
+    if (isEmployeeLiteMode) {
+      // Ultra Low-Read Mode: NEVER auto-load all dashboard collections for employees.
+      setLoading(true);
+      setLoadingMyReports(true);
+      void Promise.all([
+        loadCompactSnapshot({ forceRefresh: false }),
+        loadMyReportsLowRead(user.uid, false),
+      ])
+        .then(([snap, reports]) => {
+          if (!active) return;
+          if (snap) {
+            setCompactSnapshot(snap);
+            setWorkers(snap.workers.map(compactSnapshotWorkerToWorker));
+          }
+          setMyReports(reports);
+          setPortalEntries(reports);
+        })
+        .finally(() => {
+          if (!active) return;
+          setLoadingMyReports(false);
+          setLoading(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    void refreshAll(false);
     void loadPublicPortalStats(false).then((stats) => {
       if (active && stats) {
         setPublishedSafeManHours(stats.safeManHours);
@@ -824,7 +946,7 @@ export function AdminDashboard({
     return () => {
       active = false;
     };
-  }, [refreshAll]);
+  }, [isEmployeeLiteMode, refreshAll, user.uid]);
 
   // Sync training Lightbox ESC & arrow navigation
   useEffect(() => {
@@ -2126,12 +2248,27 @@ export function AdminDashboard({
           dailyTotalHeadcount={qrSettings.dailyTotalHeadcount || 0}
           globalSearch={globalSearch}
           onSaveDailyHeadcount={handleSaveDailyHeadcount}
-          onRefresh={refreshAll}
+          onRefresh={isEmployeeLiteMode ? () => handleRefreshEmployeeLite(false) : refreshAll}
         />
       );
     }
 
     if (activeView === 'dashboard') {
+      if (isEmployeeLiteMode) {
+        return (
+          <EmployeeLiteHome
+            snapshot={compactSnapshot}
+            myReports={myReports}
+            loadingReports={loadingMyReports}
+            onRefreshMyReports={() => handleRefreshEmployeeLite(true)}
+            onNavigateModule={navigate}
+            onOpenProfile={onOpenProfile}
+          />
+        );
+      }
+      const snapshotMetaText = compactSnapshot
+        ? `آخر نسخة: ${compactSnapshot.totalWorkers} عامل · ${compactSnapshot.partCount} ${compactSnapshot.partCount === 1 ? 'مستند' : 'مستندات'} · ~${Math.max(1, Math.round(compactSnapshot.approxBytes / 1024))} KB`
+        : null;
       return (
         <div className="space-y-5">
           <ExecutiveDashboardView
@@ -2148,21 +2285,42 @@ export function AdminDashboard({
             onNavigate={navigate}
           />
           <div className="no-print space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowStatsPublisher((v) => !v)}
-              className="text-xs font-bold text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900/80 border border-white/10 rounded-xl px-4 py-2 transition-colors cursor-pointer"
-            >
-              {showStatsPublisher
-                ? 'إخفاء إدارة الأرصدة الافتتاحية وأرقام البوابة'
-                : 'إدارة الأرصدة الافتتاحية وأرقام البوابة (Safe Man Hours)'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowStatsPublisher((v) => !v)}
+                className="text-xs font-bold text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900/80 border border-white/10 rounded-xl px-4 py-2 transition-colors cursor-pointer"
+              >
+                {showStatsPublisher
+                  ? 'إخفاء إدارة الأرصدة الافتتاحية وأرقام البوابة'
+                  : 'إدارة الأرصدة الافتتاحية وأرقام البوابة (Safe Man Hours)'}
+              </button>
+              {isOwnerOrAdmin && (
+                <button
+                  type="button"
+                  disabled={snapshotBusy}
+                  onClick={() => void handleBuildSnapshot()}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 rounded-xl px-4 py-2 transition-colors cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {snapshotBusy ? 'جاري التحديث...' : 'تحديث النسخة السريعة (Snapshot)'}
+                </button>
+              )}
+              {isOwnerOrAdmin && snapshotMetaText && (
+                <span className="text-[11px] text-emerald-200/90 font-semibold">
+                  {snapshotMetaText}
+                </span>
+              )}
+            </div>
             {showStatsPublisher && (
               <PublicStatsPublisherCard
                 currentAdmin={user}
                 summaryCounts={summaryCounts}
                 fallbackTrainingCount={mergedRecords.filter((r) => r.kind === 'training').length}
                 onBaselineUpdated={setBaselineValues}
+                onBuildSnapshot={isOwnerOrAdmin ? handleBuildSnapshot : undefined}
+                snapshotBusy={snapshotBusy}
+                snapshotMetaText={snapshotMetaText}
               />
             )}
           </div>
@@ -2291,7 +2449,7 @@ export function AdminDashboard({
           permits={permits}
           globalSearch={globalSearch}
           onOpenProfile={onOpenProfile}
-          onRefresh={refreshAll}
+          onRefresh={isEmployeeLiteMode ? () => handleRefreshEmployeeLite(false) : refreshAll}
         />
       );
     }
@@ -4311,45 +4469,57 @@ export function AdminDashboard({
 
         {/* Scrollable grouped navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
-          {SIDEBAR_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-1">
-              <div className="px-3 text-[10px] font-bold tracking-wider text-slate-400 uppercase mb-1">
-                {group.title}
-              </div>
-              {group.items
-                .filter((item) => {
-                  if (item.id === 'roles_permissions') return isOwnerOrAdmin;
-                  if (
-                    item.id === 'users_roles' ||
-                    item.id === 'legacy_migration' ||
-                    item.id === 'legacy_explorer' ||
-                    item.id === 'import'
-                  ) {
-                    return isOwnerOrAdmin;
-                  }
-                  return true;
-                })
-                .map((item) => {
-                const Icon = item.icon;
-                const isActive = activeView === item.id;
+          {SIDEBAR_GROUPS.map((group) => {
+            const visibleItems = group.items.filter((item) => {
+              if (isEmployeeLiteMode) {
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors text-right cursor-pointer ${
-                      isActive
-                        ? 'bg-[#f97316] text-white'
-                        : 'text-slate-200 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
+                  item.id === 'dashboard' ||
+                  item.id === 'observation' ||
+                  item.id === 'employee_violation' ||
+                  item.id === 'accident' ||
+                  item.id === 'permits' ||
+                  item.id === 'profile'
                 );
-              })}
-            </div>
-          ))}
+              }
+              if (item.id === 'roles_permissions') return isOwnerOrAdmin;
+              if (
+                item.id === 'users_roles' ||
+                item.id === 'legacy_migration' ||
+                item.id === 'legacy_explorer' ||
+                item.id === 'import'
+              ) {
+                return isOwnerOrAdmin;
+              }
+              return true;
+            });
+            if (visibleItems.length === 0) return null;
+            return (
+              <div key={group.title} className="space-y-1">
+                <div className="px-3 text-[10px] font-bold tracking-wider text-slate-400 uppercase mb-1">
+                  {group.title}
+                </div>
+                {visibleItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeView === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.id)}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors text-right cursor-pointer ${
+                        isActive
+                          ? 'bg-[#f97316] text-white'
+                          : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
 
         {/* Bottom user profile & logout */}
@@ -4515,7 +4685,9 @@ export function AdminDashboard({
             </button>
             <button
               type="button"
-              onClick={() => void refreshAll(true)}
+              onClick={() =>
+                void (isEmployeeLiteMode ? handleRefreshEmployeeLite(true) : refreshAll(true))
+              }
               className="p-2 rounded-lg cursor-pointer text-slate-200 hover:bg-white/10"
               title="تحديث البيانات"
             >

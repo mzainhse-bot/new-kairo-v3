@@ -95,6 +95,12 @@ service cloud.firestore {
         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.role == 'SUPERVISOR' &&
         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.active == true;
     }
+    function isEmployee() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.role == 'EMPLOYEE' &&
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.active == true;
+    }
     function isAdminOrSupervisor() {
       return isAdmin() || isSupervisor();
     }
@@ -749,28 +755,48 @@ service cloud.firestore {
         docId != 'permissions-matrix';
     }
 
-    // ---- Project Baseline Values (RMED V3) ----
-    // Baseline document readable by authenticated users (for Dashboard Safe Man-Hours math);
+    // ---- Project Baseline Values & Compact Public Snapshot (RMED V3) ----
+    // Baseline + compact snapshot docs readable by authenticated users (low-read Spark free tier);
     // writes strictly restricted to ADMIN (Owner). Never touches rmed-c2cbd.
     match /migratedLegacy/settings/docs/{docId} {
-      allow get: if isSignedIn() && isValidLegacyDocId(docId) && (docId == 'baseline' || isAdmin());
+      allow get: if isSignedIn() && isValidLegacyDocId(docId) && (
+        docId in ['baseline', 'publicSnapshot', 'publicSnapshot_2'] || isAdmin()
+      );
       allow list: if isAdmin();
-      allow create, update: if isAdmin() && docId == 'baseline' &&
-        hasNoForbiddenSecrets(incoming()) &&
-        incoming().initialSafeManHours is number &&
-        incoming().initialSafeManHours >= 0 &&
-        incoming().initialSafeManHours <= 500000000;
+      allow create, update: if isAdmin() && isValidLegacyDocId(docId) &&
+        hasNoForbiddenSecrets(incoming()) && (
+          (docId == 'baseline' &&
+            incoming().initialSafeManHours is number &&
+            incoming().initialSafeManHours >= 0 &&
+            incoming().initialSafeManHours <= 500000000) ||
+          docId in ['publicSnapshot', 'publicSnapshot_2']
+        );
       allow delete: if false;
     }
 
     match /migratedLegacy/{col}/docs/{docId} {
       allow get: if isValidLegacyCol(col) && isValidLegacyDocId(docId) && (
-        isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))
+        isAdmin() ||
+        (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
+        (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
       );
       allow list: if isValidLegacyCol(col) && (
-        isAdmin() || (isSupervisor() && !(col in ['clinicTransactions', 'users']))
+        isAdmin() ||
+        (isSupervisor() && !(col in ['clinicTransactions', 'users'])) ||
+        (isEmployee() && !(col in ['clinicTransactions', 'users']) && resource.data.createdBy == request.auth.uid)
       );
-      allow create, update: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
+      allow create: if isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
+        hasNoForbiddenSecrets(incoming()) &&
+        incoming()._sourceProject == 'rmed-c2cbd' &&
+        incoming()._sourceDatabase == '(default)' &&
+        incoming()._migratedBy == request.auth.uid &&
+        incoming()._migratedAt == request.time && (
+          (isAdmin() && (col != 'users' || isValidMigratedUserDoc(incoming()))) ||
+          (isEmployee() &&
+            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction'] &&
+            incoming().createdBy == request.auth.uid)
+        );
+      allow update: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
         hasNoForbiddenSecrets(incoming()) &&
         incoming()._sourceProject == 'rmed-c2cbd' &&
         incoming()._sourceDatabase == '(default)' &&

@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  setDoc,
   Timestamp,
   where,
 } from 'firebase/firestore';
@@ -500,7 +501,13 @@ export function findCachedWorkerByAnyId(rawId: string): Worker | null {
   const needle = normalizeMatchKey(token || rawId);
   if (!needle) return null;
 
+  const snapCache = peekCache<CompactPublicSnapshot>('v3:compactSnapshot:v1');
+  const snapWorkers = snapCache?.workers?.length
+    ? snapCache.workers.map((cw) => compactSnapshotWorkerToWorker(cw))
+    : undefined;
+
   const listBuckets = [
+    snapWorkers,
     peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3')?.workers,
     peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2')?.workers,
     peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers,
@@ -1569,6 +1576,33 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
   } catch {
     // Ignore restricted localStorage
   }
+  // Also update compact snapshot cache optimistically (0 Reads)
+  try {
+    const snap = peekCache<CompactPublicSnapshot>(PUBLIC_SNAPSHOT_CACHE_KEY);
+    if (snap && Array.isArray(snap.workers)) {
+      const compactItem = workerToCompactSnapshotWorker(worker);
+      const nextWorkers = [...snap.workers];
+      const idx = nextWorkers.findIndex(
+        (w) =>
+          (compactItem.id && w.id === compactItem.id) ||
+          normalizeMatchKey(w.code) === normalizeMatchKey(compactItem.code),
+      );
+      if (idx >= 0) nextWorkers[idx] = { ...nextWorkers[idx], ...compactItem };
+      else nextWorkers.unshift(compactItem);
+      const nextSnap: CompactPublicSnapshot = {
+        ...snap,
+        workers: nextWorkers,
+        totalWorkers: nextWorkers.length,
+        stats: {
+          ...snap.stats,
+          workersCount: nextWorkers.length,
+        },
+      };
+      setCacheEntry(PUBLIC_SNAPSHOT_CACHE_KEY, nextSnap, CACHE_TTL.SNAPSHOT_MS, true);
+    }
+  } catch {
+    // Ignore storage issues
+  }
 }
 
 export interface NextWorkerCodeResult {
@@ -1656,7 +1690,13 @@ function collectLocalWorkerCodeEntries(inMemoryWorkers?: Worker[]): LocalCodeEnt
     for (const w of inMemoryWorkers) addWorkerObj(w);
   }
 
+  const snapForCodes = peekCache<CompactPublicSnapshot>(PUBLIC_SNAPSHOT_CACHE_KEY);
+  const snapWorkersForCodes = snapForCodes?.workers?.length
+    ? snapForCodes.workers.map((cw) => compactSnapshotWorkerToWorker(cw))
+    : undefined;
+
   const listBuckets = [
+    snapWorkersForCodes,
     peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3')?.workers,
     peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2')?.workers,
     peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers,
@@ -1866,4 +1906,418 @@ export function optimisticUpsertPermitInCache(permit: Permit): void {
     }
   }
   invalidateWorker360CachesForWorker([permit.workerCode, permit.workerId, permit.nationalId, permit.legacyId]);
+}
+
+// ============================================================================
+// Single-Document Compact Snapshot Architecture (Spark Free-Tier Optimization)
+// Stores minimal worker index + dashboard stats in ONE doc (or 2 if > 820 KB):
+//   migratedLegacy/settings/docs/publicSnapshot (+ publicSnapshot_2 if split)
+// ============================================================================
+
+export const PUBLIC_SNAPSHOT_DOC_ID = 'publicSnapshot';
+export const PUBLIC_SNAPSHOT_PART2_DOC_ID = 'publicSnapshot_2';
+export const PUBLIC_SNAPSHOT_CACHE_KEY = 'v3:compactSnapshot:v1';
+const SNAPSHOT_MAX_BYTES = 820_000; // safe ceiling below Firestore's 1 MiB doc limit
+
+export interface CompactSnapshotWorker {
+  id: string;
+  workerId: string;
+  code: string;
+  qrCode: string;
+  name: string;
+  company: string;
+  trade: string;
+  nationalId: string;
+  status: WorkerStatus;
+}
+
+export interface CompactSnapshotStats {
+  workersCount: number;
+  permitsCount: number;
+  trainingCount: number;
+  observationsCount: number;
+  violationsCount: number;
+  incidentsCount: number;
+  safeManHours: number;
+  projectStatus: 'ACTIVE' | 'PAUSED';
+}
+
+export interface CompactPublicSnapshot {
+  version: number;
+  updatedAt: string;
+  updatedBy: string;
+  partCount: 1 | 2;
+  totalWorkers: number;
+  approxBytes: number;
+  stats: CompactSnapshotStats;
+  workers: CompactSnapshotWorker[];
+}
+
+export function workerToCompactSnapshotWorker(w: Worker): CompactSnapshotWorker {
+  const realId = String(w.docId || w.workerId || w.code || '').trim();
+  const code = String(w.code || realId).trim();
+  return {
+    id: realId,
+    workerId: String(w.workerId || realId).trim(),
+    code,
+    qrCode: String(w.qrCode || realId).trim(),
+    name: String(w.name || w.nameEn || code).trim().slice(0, 120),
+    company: String(w.company || '').trim().slice(0, 100),
+    trade: String(w.job || '').trim().slice(0, 80),
+    nationalId: String(w.nationalId || '').trim().slice(0, 20),
+    status: (w.status === 'Resigned' || w.status === 'Excluded' ? w.status : 'Active') as WorkerStatus,
+  };
+}
+
+export function compactSnapshotWorkerToWorker(cw: CompactSnapshotWorker): Worker {
+  return {
+    docId: cw.id || cw.code,
+    workerId: cw.workerId || cw.id || cw.code,
+    code: cw.code || cw.id,
+    qrCode: cw.qrCode || cw.id || cw.code,
+    name: cw.name || cw.code,
+    company: cw.company || '',
+    job: cw.trade || '',
+    nationalId: cw.nationalId || '',
+    status: (cw.status === 'Resigned' || cw.status === 'Excluded' ? cw.status : 'Active') as WorkerStatus,
+    isRehab: false,
+    trainingCount: 0,
+    incidentCount: 0,
+    ppeCount: 0,
+    createdBy: '',
+  };
+}
+
+function measureUtf8Bytes(obj: unknown): number {
+  const str = JSON.stringify(obj);
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str).length;
+  }
+  return str.length * 2;
+}
+
+export function peekCompactSnapshot(): CompactPublicSnapshot | null {
+  return peekCache<CompactPublicSnapshot>(PUBLIC_SNAPSHOT_CACHE_KEY);
+}
+
+/**
+ * Search workers strictly inside the local 6-hour Compact Snapshot (0 Firestore reads).
+ */
+export function searchWorkersInSnapshot(
+  rawQuery: string,
+  maxResults = 12,
+): CompactSnapshotWorker[] {
+  const snap = peekCompactSnapshot();
+  if (!snap?.workers?.length) return [];
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return snap.workers.slice(0, maxResults);
+  const token = extractQrLookupToken(rawQuery).toLowerCase();
+  const out: CompactSnapshotWorker[] = [];
+  for (const w of snap.workers) {
+    const fields = [w.id, w.workerId, w.code, w.qrCode, w.name, w.company, w.trade, w.nationalId];
+    if (
+      fields.some((f) => {
+        const s = String(f || '').toLowerCase();
+        return s && (s.includes(q) || (token && s.includes(token)));
+      })
+    ) {
+      out.push(w);
+      if (out.length >= maxResults) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Reads the single Compact Snapshot document (`1 Read`, or `2 Reads` if split)
+ * and caches it in localStorage for 6 hours (`CACHE_TTL.SNAPSHOT_MS`).
+ * Refreshes automatically when TTL expires or when `forceRefresh = true`.
+ */
+export async function loadCompactSnapshot(options?: {
+  forceRefresh?: boolean;
+}): Promise<CompactPublicSnapshot | null> {
+  if (isQuotaCircuitOpen()) {
+    return peekCompactSnapshot();
+  }
+  try {
+    const res = await cachedFetch<CompactPublicSnapshot | null>(
+      PUBLIC_SNAPSHOT_CACHE_KEY,
+      CACHE_TTL.SNAPSHOT_MS,
+      async () => {
+        const part1Snap = await getDoc(
+          doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID),
+        );
+        recordNetworkQuery(
+          1,
+          false,
+          `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_DOC_ID}`,
+          'getDoc',
+        );
+        if (!part1Snap.exists()) return null;
+        const data1 = part1Snap.data() as Partial<CompactPublicSnapshot>;
+        let workers: CompactSnapshotWorker[] = Array.isArray(data1.workers)
+          ? data1.workers
+          : [];
+
+        const partCount: 1 | 2 = data1.partCount === 2 ? 2 : 1;
+        if (partCount === 2) {
+          try {
+            const part2Snap = await getDoc(
+              doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID),
+            );
+            recordNetworkQuery(
+              1,
+              false,
+              `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_PART2_DOC_ID}`,
+              'getDoc',
+            );
+            if (part2Snap.exists()) {
+              const data2 = part2Snap.data() as { workers?: CompactSnapshotWorker[] };
+              if (Array.isArray(data2.workers)) {
+                workers = [...workers, ...data2.workers];
+              }
+            }
+          } catch {
+            // Keep part 1 workers if part 2 fails
+          }
+        }
+
+        const stats: CompactSnapshotStats = {
+          workersCount: Number(data1.stats?.workersCount) || workers.length,
+          permitsCount: Number(data1.stats?.permitsCount) || 0,
+          trainingCount: Number(data1.stats?.trainingCount) || 0,
+          observationsCount: Number(data1.stats?.observationsCount) || 0,
+          violationsCount: Number(data1.stats?.violationsCount) || 0,
+          incidentsCount: Number(data1.stats?.incidentsCount) || 0,
+          safeManHours: Number(data1.stats?.safeManHours) || 0,
+          projectStatus: data1.stats?.projectStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+        };
+
+        return {
+          version: Number(data1.version) || 1,
+          updatedAt: typeof data1.updatedAt === 'string' ? data1.updatedAt : new Date().toISOString(),
+          updatedBy: typeof data1.updatedBy === 'string' ? data1.updatedBy : '',
+          partCount,
+          totalWorkers: workers.length,
+          approxBytes: Number(data1.approxBytes) || measureUtf8Bytes({ workers, stats }),
+          stats,
+          workers,
+        };
+      },
+      {
+        forceRefresh: options?.forceRefresh,
+        persistLocal: true,
+        shouldCache: (val) => val !== null,
+      },
+    );
+    return res.data;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    }
+    return peekCompactSnapshot();
+  }
+}
+
+export interface BuildSnapshotInput {
+  workers?: Worker[];
+  stats?: Partial<CompactSnapshotStats>;
+  updatedBy: string;
+}
+
+export interface BuildSnapshotResult {
+  snapshot: CompactPublicSnapshot;
+  docsWritten: 1 | 2;
+  approxBytes: number;
+  approxKb: number;
+}
+
+/**
+ * Owner-only write helper: builds the compact worker snapshot from current
+ * in-memory / local cache (0 extra reads when data is already loaded) and
+ * writes it in ONE `setDoc` call (or 2 if payload exceeds 820 KB).
+ */
+export async function buildAndSaveCompactSnapshot(
+  input: BuildSnapshotInput,
+): Promise<BuildSnapshotResult> {
+  // Gather workers from passed list -> local cache (0 reads) -> bounded fallback only if completely empty
+  let sourceWorkers: Worker[] = Array.isArray(input.workers) && input.workers.length > 0
+    ? input.workers
+    : [];
+
+  if (sourceWorkers.length === 0) {
+    const dash = peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3');
+    const bundleClinic = peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2');
+    const bundleNoClinic = peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2');
+    sourceWorkers =
+      (dash?.workers?.length ? dash.workers : null) ||
+      (bundleClinic?.workers?.length ? bundleClinic.workers : null) ||
+      (bundleNoClinic?.workers?.length ? bundleNoClinic.workers : null) ||
+      [];
+  }
+
+  if (sourceWorkers.length === 0) {
+    const rawRows = await fetchMigratedDocsSafe('workers', 3000, false);
+    sourceWorkers = rawRows.map((r) => mapMigratedWorker(r.id, r.data));
+  }
+
+  // Deduplicate by id/code and strip down to minimal compact fields
+  const seen = new Map<string, CompactSnapshotWorker>();
+  for (const w of sourceWorkers) {
+    const cw = workerToCompactSnapshotWorker(w);
+    const key = normalizeMatchKey(cw.id || cw.code);
+    if (!key || seen.has(key)) continue;
+    seen.set(key, cw);
+  }
+  const compactWorkers = Array.from(seen.values());
+
+  const dashCache = peekCache<{
+    permits?: Permit[];
+    records?: HseRecord[];
+    portalEntries?: PortalEntry[];
+  }>('dashboard:initialSnapshot:v3');
+
+  const stats: CompactSnapshotStats = {
+    workersCount: input.stats?.workersCount ?? compactWorkers.length,
+    permitsCount: input.stats?.permitsCount ?? (dashCache?.permits?.length || 0),
+    trainingCount:
+      input.stats?.trainingCount ??
+      (dashCache?.records?.filter((r) => r.kind === 'training').length || 0),
+    observationsCount:
+      input.stats?.observationsCount ??
+      (dashCache?.portalEntries?.filter((e) => e.module === 'observation').length || 0),
+    violationsCount:
+      input.stats?.violationsCount ??
+      (dashCache?.portalEntries?.filter(
+        (e) => e.module === 'employee_violation' || e.module === 'contractor_violation',
+      ).length || 0),
+    incidentsCount:
+      input.stats?.incidentsCount ??
+      (dashCache?.portalEntries?.filter((e) => e.module === 'accident').length || 0),
+    safeManHours: Math.max(0, Math.floor(Number(input.stats?.safeManHours) || 0)),
+    projectStatus: input.stats?.projectStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+  };
+
+  const updatedAt = new Date().toISOString();
+  const fullPayload = {
+    version: 1,
+    updatedAt,
+    updatedBy: input.updatedBy,
+    partCount: 1 as 1 | 2,
+    totalWorkers: compactWorkers.length,
+    stats,
+    workers: compactWorkers,
+  };
+
+  const totalBytes = measureUtf8Bytes(fullPayload);
+  let docsWritten: 1 | 2 = 1;
+
+  if (totalBytes <= SNAPSHOT_MAX_BYTES) {
+    await setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), {
+      ...fullPayload,
+      approxBytes: totalBytes,
+    });
+  } else {
+    docsWritten = 2;
+    const mid = Math.ceil(compactWorkers.length / 2);
+    const part1Workers = compactWorkers.slice(0, mid);
+    const part2Workers = compactWorkers.slice(mid);
+    await Promise.all([
+      setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), {
+        version: 1,
+        updatedAt,
+        updatedBy: input.updatedBy,
+        partCount: 2,
+        totalWorkers: compactWorkers.length,
+        approxBytes: totalBytes,
+        stats,
+        workers: part1Workers,
+      }),
+      setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID), {
+        version: 1,
+        updatedAt,
+        updatedBy: input.updatedBy,
+        partIndex: 2,
+        workers: part2Workers,
+      }),
+    ]);
+  }
+
+  const savedSnapshot: CompactPublicSnapshot = {
+    ...fullPayload,
+    partCount: docsWritten,
+    approxBytes: totalBytes,
+  };
+
+  // Refresh local 6-hour cache immediately (0 Reads)
+  setCacheEntry(PUBLIC_SNAPSHOT_CACHE_KEY, savedSnapshot, CACHE_TTL.SNAPSHOT_MS, true);
+
+  return {
+    snapshot: savedSnapshot,
+    docsWritten,
+    approxBytes: totalBytes,
+    approxKb: Math.max(1, Math.round(totalBytes / 1024)),
+  };
+}
+
+// ============================================================================
+// Ultra Low-Read "My Reports" Query for Employee / Visitor Mode
+// Single bounded query: where('createdBy', '==', uid) + limit(20), 60-min cache
+// ============================================================================
+
+export function myReportsCacheKey(uid: string): string {
+  return `v3:myReports:${uid}:v1`;
+}
+
+export async function loadMyReportsLowRead(
+  uid: string,
+  forceRefresh = false,
+): Promise<PortalEntry[]> {
+  if (!uid) return [];
+  if (isQuotaCircuitOpen()) {
+    return peekCache<PortalEntry[]>(myReportsCacheKey(uid)) || [];
+  }
+  try {
+    const res = await cachedFetch<PortalEntry[]>(
+      myReportsCacheKey(uid),
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      async () => {
+        const snap = await getDocs(
+          query(
+            collection(db, MIGRATED_ROOT, 'observations', 'docs'),
+            where('createdBy', '==', uid),
+            limit(20),
+          ),
+        );
+        recordNetworkQuery(
+          Math.max(1, snap.size),
+          false,
+          `${MIGRATED_ROOT}/observations/docs (myReports)`,
+          'getDocs(where createdBy, limit 20)',
+        );
+        return snap.docs.map((d) =>
+          mapMigratedPortalDoc('observation', 'observations', d.id, d.data() as Record<string, unknown>),
+        );
+      },
+      {
+        forceRefresh,
+        persistLocal: true,
+        shouldCache: () => !isQuotaCircuitOpen(),
+      },
+    );
+    return res.data || [];
+  } catch (err) {
+    if (isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    }
+    return peekCache<PortalEntry[]>(myReportsCacheKey(uid)) || [];
+  }
+}
+
+export function optimisticAddMyReportToCache(uid: string, entry: PortalEntry): void {
+  if (!uid) return;
+  const key = myReportsCacheKey(uid);
+  const existing = peekCache<PortalEntry[]>(key) || [];
+  const next = [entry, ...existing.filter((e) => e.id !== entry.id)].slice(0, 40);
+  setCacheEntry(key, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
 }

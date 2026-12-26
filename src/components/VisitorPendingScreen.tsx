@@ -1,12 +1,24 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { Activity, Clock, LogOut, QrCode, RefreshCw, Search, ShieldCheck, User as UserIcon } from 'lucide-react';
+import {
+  Activity,
+  Camera,
+  Clock,
+  LogOut,
+  QrCode,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  User as UserIcon,
+} from 'lucide-react';
 import type { AppUserRole } from '../lib/authErrors';
 import { usePermissions } from '../lib/permissionsService';
+import { loadCompactSnapshot } from '../lib/v3MigratedAdapter';
 import { RmedLogo } from './RmedLogo';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { MyProfileView } from './MyProfileView';
 import { TodayActivityView } from './TodayActivityView';
+import { QrScannerModal } from './QrScannerModal';
 
 interface VisitorPendingScreenProps {
   user: User;
@@ -28,6 +40,12 @@ export function VisitorPendingScreen({
   const [checking, setChecking] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showActivityToday, setShowActivityToday] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Hydrate the 1-read / 6-hour Compact Snapshot so visitor QR lookups take 0 extra reads.
+  useEffect(() => {
+    void loadCompactSnapshot({ forceRefresh: false });
+  }, []);
 
   const handleRecheck = async () => {
     setChecking(true);
@@ -186,7 +204,7 @@ export function VisitorPendingScreen({
               <QrCode className="w-4 h-4 text-[#0f223d]" />
               صلاحيتك الحالية تتيح لك البحث العام عن بطاقة QR لكود العامل
             </div>
-            <form onSubmit={handleLookup} className="flex gap-2">
+            <form onSubmit={handleLookup} className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 dir="ltr"
@@ -197,10 +215,18 @@ export function VisitorPendingScreen({
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-sm font-bold text-white bg-[#0f223d] rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
               >
                 <Search className="w-4 h-4" />
                 عرض الملف
+              </button>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] rounded-lg cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+                مسح QR
               </button>
             </form>
           </section>
@@ -211,6 +237,12 @@ export function VisitorPendingScreen({
         <RmedLogo variant="dark" size="sm" />
         <span>RMED • NEWKAIRO (G Developments)</span>
       </footer>
+
+      <QrScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={(token) => onLookupCode(token)}
+      />
     </div>
   );
 }
