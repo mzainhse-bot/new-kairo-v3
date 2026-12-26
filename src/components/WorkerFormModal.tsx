@@ -15,6 +15,7 @@ import { parseEgyptianNationalId } from '../lib/egyptianId';
 import {
   computeNextSequentialWorkerCode,
   findDuplicateWorkerCodeLocal,
+  formatFirestoreSaveError,
   type SaveWorkerResult,
 } from '../lib/hseService';
 import type { NextWorkerCodeResult } from '../lib/v3MigratedAdapter';
@@ -235,8 +236,6 @@ export function WorkerFormModal({
       setError('هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف');
       return;
     }
-    // Save admin-only ID card front image locally (supports READ_ONLY_RECONNECTION_MODE)
-    writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
     setSaving(true);
     try {
       await onSave(
@@ -249,9 +248,12 @@ export function WorkerFormModal({
         isEdit,
         originalCode,
       );
+      // Only persist local ID card image AFTER Firestore save succeeds
+      writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر حفظ بيانات العامل.');
+      console.error('[SAVE ERROR]', err);
+      setError(formatFirestoreSaveError(err, `migratedLegacy/workers/docs/${normalizedCode}`));
     } finally {
       setSaving(false);
     }
@@ -287,9 +289,15 @@ export function WorkerFormModal({
 
         <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
           {error && (
-            <div className="px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div
+              role="alert"
+              className="px-4 py-3 text-sm font-bold text-red-900 bg-red-100 border-2 border-red-400 rounded-lg flex items-start gap-2 shadow-sm"
+            >
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div>لم يتم حفظ العامل في قاعدة البيانات!</div>
+                <div className="text-xs font-semibold text-red-800">{error}</div>
+              </div>
             </div>
           )}
 

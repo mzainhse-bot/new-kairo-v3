@@ -792,17 +792,26 @@ service cloud.firestore {
         incoming()._migratedBy == request.auth.uid &&
         incoming()._migratedAt == request.time && (
           (isAdmin() && (col != 'users' || isValidMigratedUserDoc(incoming()))) ||
+          (isSupervisor() &&
+            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction', 'train']) ||
           (isEmployee() &&
             col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction'] &&
             incoming().createdBy == request.auth.uid)
         );
-      allow update: if isAdmin() && isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
+      allow update: if isValidLegacyCol(col) && isValidLegacyDocId(docId) &&
         hasNoForbiddenSecrets(incoming()) &&
         incoming()._sourceProject == 'rmed-c2cbd' &&
         incoming()._sourceDatabase == '(default)' &&
         incoming()._migratedBy == request.auth.uid &&
-        incoming()._migratedAt == request.time &&
-        (col != 'users' || isValidMigratedUserDoc(incoming()));
+        incoming()._migratedAt == request.time && (
+          (isAdmin() && (col != 'users' || isValidMigratedUserDoc(incoming()))) ||
+          (isSupervisor() &&
+            col in ['observations', 'employeeViolations', 'violations', 'nearMiss', 'ncr', 'permits', 'workers', 'induction', 'train']) ||
+          (isEmployee() &&
+            col in ['workers', 'induction'] &&
+            existing().createdBy == request.auth.uid &&
+            incoming().createdBy == request.auth.uid)
+        );
       allow delete: if false;
     }
   }

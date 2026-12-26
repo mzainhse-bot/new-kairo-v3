@@ -1064,7 +1064,13 @@ export function AdminDashboard({
     isEdit: boolean,
     originalCode?: string,
   ): Promise<SaveWorkerResult> => {
-    const result = await saveWorkerAtomic(input, isEdit, originalCode);
+    let result: SaveWorkerResult;
+    try {
+      result = await saveWorkerAtomic(input, isEdit, originalCode);
+    } catch (err) {
+      console.error('[SAVE ERROR]', err);
+      throw err;
+    }
     const updatedWorker: Worker = {
       docId: result.code,
       workerId: result.code,
@@ -1085,7 +1091,7 @@ export function AdminDashboard({
       isRehab: input.isRehab,
       photoUrl: input.photoUrl || undefined,
       idCardFrontImage: input.idCardFrontImage || undefined,
-      trainingCount: 0,
+      trainingCount: result.status === 'created' ? 1 : 0,
       incidentCount: 0,
       ppeCount: 0,
       createdBy: user.uid,

@@ -1682,6 +1682,55 @@ export interface SaveWorkerResult {
   code: string;
   workerName: string;
   message: string;
+  inductionSaved?: boolean;
+}
+
+/**
+ * Extracts a clear, user-facing Arabic error message from raw Firebase/Firestore errors
+ * (including code + raw message) so permission denials, quota exhaustion, and network
+ * failures are never masked or silently swallowed.
+ */
+export function formatFirestoreSaveError(error: unknown, path?: string): string {
+  const errObj = error as { code?: string; message?: string } | null;
+  let code = typeof errObj?.code === 'string' ? errObj.code : '';
+  let rawMsg = error instanceof Error ? error.message : String(error || '');
+
+  // Unwrap JSON produced by handleFirestoreError if present
+  if (rawMsg.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMsg) as { error?: string; path?: string };
+      if (parsed?.error) rawMsg = parsed.error;
+    } catch {
+      // Keep rawMsg
+    }
+  }
+
+  const lower = `${code} ${rawMsg}`.toLowerCase();
+  const pathSuffix = path ? ` [المسار: ${path}]` : '';
+
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return `رفض صلاحية الحفظ في Firestore (permission-denied): تأكد من أن حسابك موثّق ومفعّل بصلاحية مالك أو مشرف أو موظف.${pathSuffix}`;
+  }
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('free daily')
+  ) {
+    return `تم استنفاد حصة الكتابة/القراءة اليومية في Firebase (resource-exhausted / Quota exceeded). لم يتم حفظ العامل في قاعدة البيانات.${pathSuffix}`;
+  }
+  if (lower.includes('unauthenticated')) {
+    return `انتهت جلسة تسجيل الدخول (unauthenticated). يرجى تسجيل الخروج والدخول مرة أخرى ثم إعادة المحاولة.${pathSuffix}`;
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return `تعذّر الاتصال بقاعدة البيانات Firestore (خطأ شبكة / offline). تحقق من الإنترنت وأعد المحاولة.${pathSuffix}`;
+  }
+  if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum allowed size')) {
+    return `بيانات العامل غير صالحة أو حجم الصورة أكبر من الحد المسموح (invalid-argument): ${rawMsg}${pathSuffix}`;
+  }
+  if (code) {
+    return `فشل الحفظ في Firestore (${code}): ${rawMsg}${pathSuffix}`;
+  }
+  return rawMsg || `تعذّر حفظ بيانات العامل في Firestore.${pathSuffix}`;
 }
 
 export async function saveWorkerAtomic(
@@ -1691,7 +1740,7 @@ export async function saveWorkerAtomic(
 ): Promise<SaveWorkerResult> {
   assertWritesAllowed(isEdit ? 'update worker' : 'create worker');
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مالك أو مشرف أو موظف أولاً.');
 
   const newCode = normalizeWorkerCode(input.code);
   const oldCode = normalizeWorkerCode(originalCode || '');
@@ -1799,6 +1848,8 @@ export async function saveWorkerAtomic(
         { merge: true },
       );
       await batch.commit();
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${existingCode} (duplicate_rehab)`);
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${reinductId}`);
       optimisticUpsertWorkerInCache({
         ...existingWorker,
         docId: existingWorker.docId || existingCode,
@@ -1873,6 +1924,7 @@ export async function saveWorkerAtomic(
         },
         { merge: true },
       );
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (renamed from ${oldCode})`);
 
       void syncWorkerToHseTeamIfSafety(
         {
@@ -1945,6 +1997,7 @@ export async function saveWorkerAtomic(
         },
         { merge: true },
       );
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (updated)`);
       void syncWorkerToHseTeamIfSafety(
         {
           code: newCode,
@@ -2019,7 +2072,7 @@ export async function saveWorkerAtomic(
       workerId: newCode,
       qrCode: newCode,
       qrUrl: liveQrUrlNew,
-      trainingCount: 0,
+      trainingCount: 1,
       incidentCount: 0,
       ppeCount: 0,
       ...extractedFields,
@@ -2033,7 +2086,52 @@ export async function saveWorkerAtomic(
       createdAt: now,
       ...migratedMeta(uid),
     };
+
+    // 1) Primary awaited write directly into migratedLegacy/workers/docs/{newCode}
     await setDoc(migWorkerRef, newWorkerDoc, { merge: true });
+    console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode}`);
+
+    // 2) Mirror initial Induction lecture doc directly into migratedLegacy/induction/docs/{inductionDocId}
+    let inductionSaved = false;
+    const inductionDocId = `ind-${newCode}`;
+    const inductionRef = doc(db, MIGRATED_ROOT, 'induction', 'docs', inductionDocId);
+    try {
+      await setDoc(
+        inductionRef,
+        {
+          code: newCode,
+          workerCode: newCode,
+          workerId: newCode,
+          qrCode: newCode,
+          qrUrl: liveQrUrlNew,
+          workerName: input.name.trim(),
+          name: input.name.trim(),
+          nationalId: normalizedNid,
+          company: input.company.trim(),
+          job: input.job.trim(),
+          kind: 'training' as RecordKind,
+          title: 'محاضرة التوعية الأولية (Induction)',
+          subtitle: 'توعية أولية لعامل جديد',
+          location: 'مكتب السلامة / البوابة',
+          quantity: 1,
+          durationHours: 0.25,
+          date: input.hireDate.trim() || getTodayIso(),
+          notes: input.notes.trim(),
+          createdBy: uid,
+          createdAt: now,
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      inductionSaved = true;
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`);
+    } catch (indErr) {
+      console.error(`[SAVE ERROR] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`, indErr);
+      throw new Error(
+        `تم حفظ العامل في workers لكن تعذّر حفظ سجل التوعية الأولية في induction: ${formatFirestoreSaveError(indErr, `${MIGRATED_ROOT}/induction/docs/${inductionDocId}`)}`,
+      );
+    }
+
     void logActivityEvent({
       action: 'create',
       entityType: 'worker',
@@ -2057,6 +2155,7 @@ export async function saveWorkerAtomic(
       uid,
     );
 
+    // 3) Update local cache strictly AFTER Firestore write succeeded
     optimisticUpsertWorkerInCache({
       ...commonProfile,
       updatedAt: undefined,
@@ -2064,7 +2163,7 @@ export async function saveWorkerAtomic(
       workerId: newCode,
       qrCode: newCode,
       code: newCode,
-      trainingCount: 0,
+      trainingCount: 1,
       incidentCount: 0,
       ppeCount: 0,
       ...extractedFields,
@@ -2082,23 +2181,22 @@ export async function saveWorkerAtomic(
       status: 'created',
       code: newCode,
       workerName: input.name.trim(),
-      message: `تم تسجيل العامل "${input.name.trim()}" (${newCode}) وتوليد كود الـ QR الخاص به.`,
+      inductionSaved,
+      message: `تم حفظ العامل "${input.name.trim()}" (${newCode}) بنجاح في Firestore (workers + induction) وتوليد كود الـ QR.`,
     };
   } catch (error) {
+    console.error('[SAVE ERROR]', error);
     if (
       error instanceof Error &&
       (error.message.includes('مستخدم بالفعل') ||
         error.message.includes('غير صحيح') ||
         error.message.includes('مسموح به') ||
-        error.message.includes('لم يتم العثور'))
+        error.message.includes('لم يتم العثور') ||
+        error.message.includes('تم حفظ العامل في workers لكن تعذّر'))
     ) {
       throw error;
     }
-    handleFirestoreError(
-      error,
-      isEdit ? OperationType.UPDATE : OperationType.CREATE,
-      `${MIGRATED_ROOT}/workers/docs/${newCode}`,
-    );
+    throw new Error(formatFirestoreSaveError(error, `${MIGRATED_ROOT}/workers/docs/${newCode}`));
   }
 }
 
