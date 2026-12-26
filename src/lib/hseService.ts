@@ -52,9 +52,11 @@ import { READ_ONLY_RECONNECTION_MODE } from './legacyFirebase';
 import { logActivityEvent, mapPortalModuleToActivityType } from './activityLogService';
 import { syncWorkerToHseTeamIfSafety } from './hseTeamsService';
 import {
+  computeNextSequentialWorkerCode,
   fetchMigratedDocById,
   fetchMigratedDocsSafe,
   findCachedWorkerByAnyId,
+  findDuplicateWorkerCodeLocal,
   loadMigratedDashboardBundle,
   loadWorker360FromMigrated,
   mapMigratedPermit,
@@ -68,7 +70,13 @@ import {
   optimisticUpsertWorkerInCache,
   PORTAL_SOURCE_MAP,
 } from './v3MigratedAdapter';
-export { findCachedWorkerByAnyId, loadWorker360FromMigrated, MIGRATED_ROOT };
+export {
+  computeNextSequentialWorkerCode,
+  findCachedWorkerByAnyId,
+  findDuplicateWorkerCodeLocal,
+  loadWorker360FromMigrated,
+  MIGRATED_ROOT,
+};
 import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
@@ -121,6 +129,26 @@ function getCachedWorkersList(): Worker[] {
   addList(peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers);
   addList(peekCache<Worker[]>('v3:migPage:workers:15:v1'));
   addList(peekCache<Worker[]>('v3:migPage:workers:25:v1'));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+        if (!inner.startsWith('v3:migCol:workers:')) continue;
+        const rows = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+        if (!Array.isArray(rows)) continue;
+        for (const r of rows) {
+          if (!r?.id || !r?.data) continue;
+          const mapped = mapMigratedWorker(r.id, r.data);
+          if (mapped.code && !seen.has(mapped.code)) seen.set(mapped.code, mapped);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage
+  }
   return Array.from(seen.values());
 }
 
@@ -1802,6 +1830,10 @@ export async function saveWorkerAtomic(
         throw new Error(`لم يتم العثور على العامل الأصلي (${oldCode}).`);
       }
 
+      const liveQrOrigin =
+        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const liveQrUrl = buildQrUrl(liveQrOrigin, newCode);
+
       await setDoc(
         targetMigRef,
         {
@@ -1811,6 +1843,9 @@ export async function saveWorkerAtomic(
           incidentCount: oldData.incidentCount || 0,
           ppeCount: oldData.ppeCount || 0,
           code: newCode,
+          workerId: newCode,
+          qrCode: newCode,
+          qrUrl: liveQrUrl,
           health: input.health.trim(),
           phone: input.phone.trim(),
           emergency: input.emergency.trim(),
@@ -1843,6 +1878,8 @@ export async function saveWorkerAtomic(
         ...extractedFields,
         gender: extractedFields.gender as Worker['gender'],
         docId: newCode,
+        workerId: newCode,
+        qrCode: newCode,
         code: newCode,
         legacyId: oldData.legacyId || oldData.docId || oldCode,
         trainingCount: oldData.trainingCount || 0,
@@ -1877,12 +1914,18 @@ export async function saveWorkerAtomic(
         notes: input.notes.trim(),
         ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
       };
+      const liveQrOriginEdit =
+        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const liveQrUrlEdit = buildQrUrl(liveQrOriginEdit, newCode);
       // Write directly to primary migratedLegacy/workers/docs/{code}
       await setDoc(
         migWorkerRef,
         {
           ...workerDetails,
           code: newCode,
+          workerId: newCode,
+          qrCode: newCode,
+          qrUrl: liveQrUrlEdit,
           ...migratedMeta(uid),
         },
         { merge: true },
@@ -1925,10 +1968,10 @@ export async function saveWorkerAtomic(
     }
 
     // 3) Create new worker directly in migratedLegacy/workers/docs/{newCode}
-    //    (duplicate code check uses 30-min cache first, non-blocking remote read fallback)
-    const cachedDupCode = cachedWorkers.some((w) => normalizeWorkerCode(w.code) === newCode);
+    //    (duplicate code check uses 60-min cache first matching id/workerId/code/qrCode, non-blocking remote read fallback)
+    const cachedDupCode = findDuplicateWorkerCodeLocal(newCode, cachedWorkers);
     if (cachedDupCode) {
-      throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+      throw new Error('هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف');
     }
     try {
       const migExistsSnap = await getDoc(migWorkerRef);
@@ -1951,9 +1994,16 @@ export async function saveWorkerAtomic(
       }
     }
 
+    const liveQrOriginNew =
+      typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+    const liveQrUrlNew = buildQrUrl(liveQrOriginNew, newCode);
+
     const newWorkerDoc = {
       ...commonProfile,
       code: newCode,
+      workerId: newCode,
+      qrCode: newCode,
+      qrUrl: liveQrUrlNew,
       trainingCount: 0,
       incidentCount: 0,
       ppeCount: 0,
@@ -1996,6 +2046,8 @@ export async function saveWorkerAtomic(
       ...commonProfile,
       updatedAt: undefined,
       docId: newCode,
+      workerId: newCode,
+      qrCode: newCode,
       code: newCode,
       trainingCount: 0,
       incidentCount: 0,

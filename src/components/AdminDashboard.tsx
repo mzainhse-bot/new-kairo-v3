@@ -944,6 +944,9 @@ export function AdminDashboard({
   ): Promise<SaveWorkerResult> => {
     const result = await saveWorkerAtomic(input, isEdit, originalCode);
     const updatedWorker: Worker = {
+      docId: result.code,
+      workerId: result.code,
+      qrCode: result.code,
       code: result.code,
       name: input.name,
       nameEn: input.nameEn || undefined,
@@ -4603,6 +4606,7 @@ export function AdminDashboard({
       <WorkerFormModal
         open={workerModalOpen}
         editingWorker={editingWorker}
+        workers={workers}
         onClose={() => {
           setWorkerModalOpen(false);
           setEditingWorker(null);

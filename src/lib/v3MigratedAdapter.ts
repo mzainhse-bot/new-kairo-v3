@@ -1512,6 +1512,282 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
       setCacheEntry(key, { ...b, workers: updateList(b.workers) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
     }
   }
+  // Keep unified collection cache (v3:migCol:workers:*) synchronized immediately (0 Reads)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      const docKey = String(worker.docId || worker.workerId || worker.code || '').trim();
+      const normalizedCode = normalizeMatchKey(worker.code);
+      if (docKey) {
+        const rawPatch: Record<string, unknown> = {
+          id: docKey,
+          docId: docKey,
+          workerId: worker.workerId || docKey,
+          code: worker.code || docKey,
+          qrCode: worker.qrCode || docKey,
+          name: worker.name,
+          nameEn: worker.nameEn || '',
+          nationalId: worker.nationalId || '',
+          job: worker.job || '',
+          company: worker.company || '',
+          hireDate: worker.hireDate || '',
+          health: worker.health || '',
+          phone: worker.phone || '',
+          emergency: worker.emergency || '',
+          kin: worker.kin || '',
+          status: worker.status || 'Active',
+          notes: worker.notes || '',
+          isRehab: Boolean(worker.isRehab),
+          photoUrl: worker.photoUrl || '',
+          trainingCount: worker.trainingCount ?? 0,
+          incidentCount: worker.incidentCount ?? 0,
+          ppeCount: worker.ppeCount ?? 0,
+        };
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith(prefix)) continue;
+          const inner = k.slice(prefix.length);
+          if (!inner.startsWith('v3:migCol:workers:')) continue;
+          const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+          if (!Array.isArray(arr)) continue;
+          const idx = arr.findIndex(
+            (row) =>
+              row.id === docKey ||
+              normalizeMatchKey(row.data?.code) === normalizedCode ||
+              normalizeMatchKey(row.data?.workerId) === normalizedCode,
+          );
+          const next = [...arr];
+          if (idx >= 0) {
+            next[idx] = { id: next[idx].id, data: { ...next[idx].data, ...rawPatch } };
+          } else {
+            next.unshift({ id: docKey, data: rawPatch });
+          }
+          setCacheEntry(inner, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage
+  }
+}
+
+export interface NextWorkerCodeResult {
+  nextCode: string;
+  lastCode: string | null;
+  lastNumber: number;
+  prefix: string;
+  scannedCount: number;
+}
+
+interface ParsedCodeToken {
+  prefix: string;
+  num: number;
+  padLen: number;
+  raw: string;
+}
+
+const PURE_SEQ_RE = /^(\d{1,9})$/;
+const PREFIXED_SEQ_RE = /^([A-Za-z]{1,8}[-_])(\d{1,9})$/;
+const COMPACT_PREFIX_SEQ_RE = /^([A-Za-z]{1,6})(\d{2,9})$/;
+
+function parseSequentialCodeToken(rawVal: unknown): ParsedCodeToken | null {
+  const raw = String(rawVal || '').trim();
+  if (!raw || raw.length > 32) return null;
+  // Exclude 14-digit Egyptian National IDs or long timestamp/numeric strings
+  if (/^\d{10,}$/.test(raw)) return null;
+
+  const mPref = raw.match(PREFIXED_SEQ_RE);
+  if (mPref) {
+    const num = Number.parseInt(mPref[2], 10);
+    if (Number.isFinite(num) && num >= 0 && num < 999_999_999) {
+      return { prefix: mPref[1].toUpperCase(), num, padLen: mPref[2].length, raw };
+    }
+  }
+
+  const mPure = raw.match(PURE_SEQ_RE);
+  if (mPure) {
+    const num = Number.parseInt(mPure[1], 10);
+    if (Number.isFinite(num) && num >= 0 && num < 999_999_999) {
+      return { prefix: '', num, padLen: mPure[1].length, raw };
+    }
+  }
+
+  const mCompact = raw.match(COMPACT_PREFIX_SEQ_RE);
+  if (mCompact) {
+    const prefix = mCompact[1].toUpperCase();
+    // Skip common non-worker auto-ID prefixes
+    if (prefix === 'REIND' || prefix === 'MIG' || prefix === 'PRM' || prefix === 'TRN' || prefix === 'OBS') {
+      return null;
+    }
+    const num = Number.parseInt(mCompact[2], 10);
+    if (Number.isFinite(num) && num >= 0 && num < 999_999_999) {
+      return { prefix, num, padLen: mCompact[2].length, raw };
+    }
+  }
+
+  return null;
+}
+
+interface LocalCodeEntry {
+  tokens: Set<string>;
+  code: string;
+  name: string;
+  candidateStrings: string[];
+}
+
+function collectLocalWorkerCodeEntries(inMemoryWorkers?: Worker[]): LocalCodeEntry[] {
+  const entries: LocalCodeEntry[] = [];
+  const addWorkerObj = (w: Worker | null | undefined) => {
+    if (!w) return;
+    const rawIds = [w.docId, w.workerId, w.code, w.qrCode]
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    if (rawIds.length === 0) return;
+    const tokens = new Set(rawIds.map((x) => normalizeMatchKey(x)).filter(Boolean));
+    entries.push({
+      tokens,
+      code: String(w.code || w.workerId || w.docId || '').trim(),
+      name: String(w.name || w.nameEn || '').trim(),
+      candidateStrings: rawIds,
+    });
+  };
+
+  if (Array.isArray(inMemoryWorkers)) {
+    for (const w of inMemoryWorkers) addWorkerObj(w);
+  }
+
+  const listBuckets = [
+    peekCache<{ workers?: Worker[] }>('dashboard:initialSnapshot:v3')?.workers,
+    peekCache<{ workers?: Worker[] }>('v3:migratedBundle:clinic:v2')?.workers,
+    peekCache<{ workers?: Worker[] }>('v3:migratedBundle:noclinic:v2')?.workers,
+    peekCache<Worker[]>('v3:migPage:workers:15:v1'),
+    peekCache<Worker[]>('v3:migPage:workers:25:v1'),
+  ];
+  for (const list of listBuckets) {
+    if (!Array.isArray(list)) continue;
+    for (const w of list) addWorkerObj(w);
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+        if (
+          !inner.startsWith('v3:migCol:workers:') &&
+          !inner.startsWith('v3:migCol:induction:')
+        ) {
+          continue;
+        }
+        const arr = peekCache<Array<{ id?: string; data?: Record<string, unknown> }>>(inner);
+        if (!Array.isArray(arr)) continue;
+        for (const row of arr) {
+          const d = row?.data || {};
+          const rawIds = [
+            row?.id,
+            d.id,
+            d.docId,
+            d.workerId,
+            d.code,
+            d.workerCode,
+            d.qrCode,
+          ]
+            .map((x) => String(x || '').trim())
+            .filter(Boolean);
+          if (rawIds.length === 0) continue;
+          const tokens = new Set(rawIds.map((x) => normalizeMatchKey(x)).filter(Boolean));
+          entries.push({
+            tokens,
+            code: String(d.code || d.workerCode || d.workerId || row?.id || '').trim(),
+            name: String(d.name || d.workerName || d.fullName || '').trim(),
+            candidateStrings: rawIds,
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage
+  }
+
+  return entries;
+}
+
+/**
+ * 0-Read local duplicate check against in-memory workers and 60-min cached
+ * `v3:migCol:workers:*` / `v3:migCol:induction:*` docs matching id, workerId, code, and qrCode.
+ */
+export function findDuplicateWorkerCodeLocal(
+  candidateCode: string,
+  inMemoryWorkers?: Worker[],
+  excludeCode?: string,
+): { code: string; name: string } | null {
+  const needle = normalizeMatchKey(candidateCode);
+  if (!needle) return null;
+  const excludeNeedle = excludeCode ? normalizeMatchKey(excludeCode) : '';
+
+  const entries = collectLocalWorkerCodeEntries(inMemoryWorkers);
+  for (const entry of entries) {
+    if (excludeNeedle && entry.tokens.has(excludeNeedle)) continue;
+    if (entry.tokens.has(needle)) {
+      return {
+        code: entry.code || candidateCode,
+        name: entry.name || 'عامل مسجّل',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * 0-Read sequential code generator: inspects all workers in memory and the
+ * 60-min local cache (`v3:migCol:workers:*` + `induction`), extracts the highest
+ * numeric sequence (preserving its prefix/format like `RM-10685` or `10685`),
+ * and returns `max + 1` guaranteed free from collisions.
+ */
+export function computeNextSequentialWorkerCode(
+  inMemoryWorkers?: Worker[],
+): NextWorkerCodeResult {
+  const entries = collectLocalWorkerCodeEntries(inMemoryWorkers);
+  const usedTokens = new Set<string>();
+  let best: ParsedCodeToken | null = null;
+
+  for (const entry of entries) {
+    for (const tok of entry.tokens) usedTokens.add(tok);
+    for (const raw of entry.candidateStrings) {
+      const parsed = parseSequentialCodeToken(raw);
+      if (!parsed) continue;
+      if (!best || parsed.num > best.num) {
+        best = parsed;
+      }
+    }
+  }
+
+  const basePrefix = best ? best.prefix : 'RM-';
+  const basePad = best ? best.padLen : 4;
+  let nextNum = best ? best.num + 1 : 1001;
+
+  const formatCandidate = (n: number) => {
+    const numStr = basePad > 0 ? String(n).padStart(basePad, '0') : String(n);
+    return `${basePrefix}${numStr}`;
+  };
+
+  let candidate = formatCandidate(nextNum);
+  let guard = 0;
+  while (usedTokens.has(normalizeMatchKey(candidate)) && guard < 1000) {
+    nextNum += 1;
+    candidate = formatCandidate(nextNum);
+    guard += 1;
+  }
+
+  return {
+    nextCode: candidate,
+    lastCode: best ? best.raw : null,
+    lastNumber: best ? best.num : 0,
+    prefix: basePrefix,
+    scannedCount: entries.length,
+  };
 }
 
 export function optimisticUpsertRecordInCache(record: HseRecord): void {

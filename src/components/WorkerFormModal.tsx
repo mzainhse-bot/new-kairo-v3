@@ -1,9 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { AlertCircle, Camera, CheckCircle2, CreditCard, Info, ShieldCheck, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  CreditCard,
+  Info,
+  RotateCcw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
 import { COMMON_HEALTH, COMMON_JOBS, COMMON_KIN, type Worker, type WorkerStatus } from '../types';
 import { parseEgyptianNationalId } from '../lib/egyptianId';
-import type { SaveWorkerResult } from '../lib/hseService';
 import {
+  computeNextSequentialWorkerCode,
+  findDuplicateWorkerCodeLocal,
+  type SaveWorkerResult,
+} from '../lib/hseService';
+import type { NextWorkerCodeResult } from '../lib/v3MigratedAdapter';
+import {
+  buildQrUrl,
   getTodayIso,
   normalizeWorkerCode,
   readLocalWorkerIdCardFront,
@@ -59,6 +75,7 @@ async function compressIdCardFrontImage(file: File): Promise<string> {
 interface WorkerFormModalProps {
   open: boolean;
   editingWorker?: Worker | null;
+  workers?: Worker[];
   onClose: () => void;
   onSave: (
     input: WorkerFormInput,
@@ -86,8 +103,15 @@ const EMPTY_FORM: WorkerFormInput = {
   idCardFrontImage: '',
 };
 
-export function WorkerFormModal({ open, editingWorker, onClose, onSave }: WorkerFormModalProps) {
+export function WorkerFormModal({
+  open,
+  editingWorker,
+  workers = [],
+  onClose,
+  onSave,
+}: WorkerFormModalProps) {
   const [form, setForm] = useState<WorkerFormInput>(EMPTY_FORM);
+  const [seqInfo, setSeqInfo] = useState<NextWorkerCodeResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [idCardProcessing, setIdCardProcessing] = useState(false);
@@ -103,6 +127,7 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
     setError(null);
     setIdCardError(null);
     if (editingWorker) {
+      setSeqInfo(null);
       const localIdCard = readLocalWorkerIdCardFront(editingWorker.code);
       setForm({
         code: editingWorker.code,
@@ -123,8 +148,17 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
         idCardFrontImage: editingWorker.idCardFrontImage || localIdCard || '',
       });
     } else {
-      setForm({ ...EMPTY_FORM, hireDate: getTodayIso(), idCardFrontImage: '' });
+      const nextSeq = computeNextSequentialWorkerCode(workers);
+      setSeqInfo(nextSeq);
+      setForm({
+        ...EMPTY_FORM,
+        code: nextSeq.nextCode,
+        hireDate: getTodayIso(),
+        idCardFrontImage: '',
+      });
     }
+    // Intentionally compute sequence on modal open/switch only so typing doesn't reset the field.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingWorker]);
 
   const nidAnalysis = useMemo(() => {
@@ -133,10 +167,26 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
     return parseEgyptianNationalId(cleaned);
   }, [form.nationalId]);
 
+  const normalizedCodeValue = normalizeWorkerCode(form.code);
+
+  const duplicateCodeMatch = useMemo(() => {
+    if (!normalizedCodeValue) return null;
+    return findDuplicateWorkerCodeLocal(
+      normalizedCodeValue,
+      workers,
+      isEdit ? originalCode : undefined,
+    );
+  }, [normalizedCodeValue, workers, isEdit, originalCode]);
+
+  const liveQrPreviewUrl = useMemo(() => {
+    if (!normalizedCodeValue || typeof window === 'undefined') return '';
+    return buildQrUrl(window.location.origin, normalizedCodeValue);
+  }, [normalizedCodeValue]);
+
   const isCodeChanged =
     isEdit &&
     Boolean(originalCode) &&
-    normalizeWorkerCode(form.code) !== normalizeWorkerCode(originalCode || '');
+    normalizedCodeValue !== normalizeWorkerCode(originalCode || '');
 
   if (!open) return null;
 
@@ -160,6 +210,13 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
     }
   };
 
+  const handleRegenerateCode = () => {
+    const nextSeq = computeNextSequentialWorkerCode(workers);
+    setSeqInfo(nextSeq);
+    updateField('code', nextSeq.nextCode);
+    setError(null);
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -169,6 +226,15 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
       return;
     }
     const normalizedCode = normalizeWorkerCode(form.code);
+    const dup = findDuplicateWorkerCodeLocal(
+      normalizedCode,
+      workers,
+      isEdit ? originalCode : undefined,
+    );
+    if (dup) {
+      setError('هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف');
+      return;
+    }
     // Save admin-only ID card front image locally (supports READ_ONLY_RECONNECTION_MODE)
     writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
     setSaving(true);
@@ -342,18 +408,65 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                كود العامل (غير مكرر — قابل للتعديل) *
+                كود العامل (تسلسلي تلقائي — قابل للتعديل) *
               </label>
-              <input
-                type="text"
-                required
-                value={form.code}
-                onChange={(e) => updateField('code', e.target.value.toUpperCase())}
-                placeholder="RM-9754"
-                dir="ltr"
-                className="w-full px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
-              />
-              {isCodeChanged && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  required
+                  value={form.code}
+                  onChange={(e) => updateField('code', e.target.value.toUpperCase())}
+                  placeholder={seqInfo?.nextCode || 'RM-1001'}
+                  dir="ltr"
+                  className={`flex-1 px-3.5 py-2.5 text-sm font-mono border rounded-lg focus:outline-none focus:ring-2 ${
+                    duplicateCodeMatch
+                      ? 'border-red-500 bg-red-50/40 text-red-900 focus:ring-red-600'
+                      : 'border-slate-300 focus:ring-[#0f2a4d]'
+                  }`}
+                />
+                {!isEdit && (
+                  <button
+                    type="button"
+                    onClick={handleRegenerateCode}
+                    title="إعادة التوليد التلقائي لآخر رقم + 1"
+                    aria-label="إعادة توليد الكود تلقائياً"
+                    className="inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[#0f2a4d] cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {duplicateCodeMatch && (
+                <p className="mt-1.5 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف
+                    {duplicateCodeMatch.name ? ` (${duplicateCodeMatch.name})` : ''}
+                  </span>
+                </p>
+              )}
+
+              {!duplicateCodeMatch && !isEdit && seqInfo?.lastCode && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  آخر كود مسجّل بالكاش:{' '}
+                  <span className="font-mono font-bold text-slate-700" dir="ltr">
+                    {seqInfo.lastCode}
+                  </span>{' '}
+                  ← المقترح:{' '}
+                  <span className="font-mono font-bold text-emerald-700" dir="ltr">
+                    {seqInfo.nextCode}
+                  </span>
+                </p>
+              )}
+
+              {!duplicateCodeMatch && liveQrPreviewUrl && (
+                <p className="mt-1 text-[10px] text-slate-500 font-mono truncate" dir="ltr" title={liveQrPreviewUrl}>
+                  QR: {liveQrPreviewUrl}
+                </p>
+              )}
+
+              {isCodeChanged && !duplicateCodeMatch && (
                 <p className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 flex items-start gap-1.5">
                   <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>
@@ -363,7 +476,7 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
                     </span>{' '}
                     إلى{' '}
                     <span className="font-mono font-bold" dir="ltr">
-                      {normalizeWorkerCode(form.code)}
+                      {normalizedCodeValue}
                     </span>
                     .
                   </span>
@@ -650,8 +763,8 @@ export function WorkerFormModal({ open, editingWorker, onClose, onSave }: Worker
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-sm font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-60 cursor-pointer"
+              disabled={saving || Boolean(duplicateCodeMatch)}
+              className="px-5 py-2 text-sm font-bold text-white bg-[#0f2a4d] rounded-lg hover:bg-[#0a1f3a] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {saving
                 ? 'جاري الحفظ...'
