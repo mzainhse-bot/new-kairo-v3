@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  Camera,
   ClipboardCheck,
   CreditCard,
   Eye,
@@ -40,6 +41,7 @@ import {
   extractQrLookupToken,
   formatTimestamp,
   readLocalWorkerIdCardFront,
+  resolveWorkerQrId,
 } from '../lib/validation';
 import { WorkerPhoto } from './WorkerPhoto';
 import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
@@ -51,6 +53,7 @@ import {
   QuotaExceededError,
 } from '../lib/readOptimizer';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
+import { QrScannerModal } from './QrScannerModal';
 
 interface QrProfileViewProps {
   code: string;
@@ -84,6 +87,7 @@ export function QrProfileView({
   const [loading360, setLoading360] = useState(false);
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const lastLoadedTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -289,7 +293,9 @@ export function QrProfileView({
   })();
 
   const badgeWorker = privateWorker || card;
-  const qrUrl = card ? buildQrUrl(qrBaseUrl, card.docId || card.code) : '';
+  const liveQrOrigin =
+    (typeof window !== 'undefined' && window.location?.origin) || qrBaseUrl;
+  const qrUrl = badgeWorker ? buildQrUrl(liveQrOrigin, resolveWorkerQrId(badgeWorker)) : '';
 
   return (
     <div className="rmed-glass-theme relative isolate min-h-screen text-white print:bg-white print:text-slate-900">
@@ -307,32 +313,44 @@ export function QrProfileView({
             {isAdmin ? 'العودة إلى لوحة الإدارة' : 'الصفحة الرئيسية'}
           </button>
 
-          {card && badgeWorker && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <BadgeDownloadButton
-                worker={badgeWorker}
-                qrBaseUrl={qrBaseUrl}
-                companyLabel={companyLabel}
-                align="left"
-              />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {perms.canSearchQr && (
               <button
                 type="button"
-                onClick={() => void loadData(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] rounded-lg cursor-pointer whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading360 ? 'animate-spin' : ''}`} />
-                تحديث
+                <Camera className="w-3.5 h-3.5" />
+                مسح QR
               </button>
-              <button
-                type="button"
-                onClick={() => setShowBadgePreview((p) => !p)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0f2a4d] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {showBadgePreview ? 'إخفاء الكارنيه' : 'عرض الكارنيه'}
-              </button>
-            </div>
-          )}
+            )}
+            {card && badgeWorker && (
+              <>
+                <BadgeDownloadButton
+                  worker={badgeWorker}
+                  qrBaseUrl={liveQrOrigin}
+                  companyLabel={companyLabel}
+                  align="left"
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadData(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading360 ? 'animate-spin' : ''}`} />
+                  تحديث
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBadgePreview((p) => !p)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0f2a4d] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  {showBadgePreview ? 'إخفاء الكارنيه' : 'عرض الكارنيه'}
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Header Banner */}
@@ -396,23 +414,33 @@ export function QrProfileView({
               تأكد من كتابة الكود بشكل صحيح أو أعد مسح الكارنيه.
             </p>
             {perms.canSearchQr && (
-              <form onSubmit={handleSearchSubmit} className="max-w-md mx-auto flex gap-2">
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="مثال: RM-9751"
-                  dir="ltr"
-                  className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
-                />
+              <div className="max-w-md mx-auto space-y-2.5">
+                <form onSubmit={handleSearchSubmit} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="مثال: RM-9751"
+                    dir="ltr"
+                    className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0f2a4d] text-white text-sm font-bold rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+                  >
+                    <Search className="w-4 h-4" />
+                    بحث
+                  </button>
+                </form>
                 <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0f2a4d] text-white text-sm font-bold rounded-lg hover:bg-[#0a1f3a] cursor-pointer"
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg cursor-pointer"
                 >
-                  <Search className="w-4 h-4" />
-                  بحث
+                  <Camera className="w-4 h-4" />
+                  مسح كود QR بالكاميرا أو الصورة
                 </button>
-              </form>
+              </div>
             )}
           </div>
         )}
@@ -424,7 +452,7 @@ export function QrProfileView({
                 <div className="print-grid-single flex flex-col items-center gap-3 w-full overflow-x-auto print:overflow-visible">
                   <BadgeCard
                     worker={badgeWorker}
-                    qrBaseUrl={qrBaseUrl}
+                    qrBaseUrl={liveQrOrigin}
                     companyLabel={companyLabel}
                   />
                   <BadgeBackCard companyLabel={companyLabel} />
@@ -432,7 +460,7 @@ export function QrProfileView({
                 <div className="no-print flex flex-wrap items-center justify-center gap-2">
                   <BadgeDownloadButton
                     worker={badgeWorker}
-                    qrBaseUrl={qrBaseUrl}
+                    qrBaseUrl={liveQrOrigin}
                     companyLabel={companyLabel}
                     align="right"
                   />
@@ -1000,6 +1028,14 @@ export function QrProfileView({
           </div>
         );
       })()}
+      <QrScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={(token) => {
+          lastLoadedTokenRef.current = null;
+          onSearchCode(token);
+        }}
+      />
     </div>
   );
 }

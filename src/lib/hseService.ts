@@ -39,9 +39,11 @@ import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, handleFirestoreError, OperationType
 import { parseEgyptianNationalId } from './egyptianId';
 import {
   buildCodeCandidates,
+  buildQrUrl,
   extractQrLookupToken,
   getTodayIso,
   normalizeWorkerCode,
+  resolveWorkerQrId,
   safePhotoSrc,
   type RecordFormInput,
   type WorkerFormInput,
@@ -2426,4 +2428,135 @@ export async function seedSamplePermits(date: string): Promise<void> {
     });
   }
   await batch.commit();
+}
+
+const VALID_LEGACY_DOC_ID_RE = /^[a-zA-Z0-9_:\-\.]{1,128}$/;
+
+export interface BatchQrUpdateResult {
+  updatedCount: number;
+  skippedCount: number;
+  origin: string;
+  batchesCommitted: number;
+}
+
+/**
+ * Write-Only (0 extra Firestore reads): updates `qrUrl` and `qrCode` inside
+ * `migratedLegacy/workers/docs/{docId}` using chunked `writeBatch`, reading
+ * worker targets strictly from memory / 60-min local cache, then refreshes
+ * the local cache immediately. Never touches `rmed-c2cbd`.
+ */
+export async function batchUpdateMigratedWorkerQrUrls(
+  workersInput?: Worker[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<BatchQrUpdateResult> {
+  assertWritesAllowed('batch update worker QR URLs');
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    throw new Error('يجب تسجيل الدخول بحساب المالك (Owner) لتحديث روابط الـ QR.');
+  }
+  const adminOk = await checkIsAdmin(currentUser.uid, currentUser.email, currentUser.emailVerified);
+  if (!adminOk) {
+    throw new Error('تحديث روابط الـ QR متاح للمالك (Owner) فقط.');
+  }
+
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  if (!origin) {
+    throw new Error('تعذّر تحديد رابط النطاق الحالي للموقع.');
+  }
+
+  // Merge provided workers with local cached workers (0 extra reads)
+  const seen = new Map<string, Worker>();
+  const addWorker = (w: Worker | undefined | null) => {
+    if (!w) return;
+    const targetDocId = resolveWorkerQrId(w);
+    if (!targetDocId || !seen.has(targetDocId)) {
+      seen.set(targetDocId, w);
+    }
+  };
+  if (Array.isArray(workersInput)) {
+    for (const w of workersInput) addWorker(w);
+  }
+  for (const w of getCachedWorkersList()) addWorker(w);
+
+  const validTargets: Array<{ worker: Worker; docId: string; qrUrl: string }> = [];
+  let skippedCount = 0;
+
+  for (const worker of seen.values()) {
+    const docId = String(worker.docId || worker.workerId || worker.code || '').trim();
+    if (!docId || !VALID_LEGACY_DOC_ID_RE.test(docId)) {
+      skippedCount += 1;
+      continue;
+    }
+    validTargets.push({
+      worker,
+      docId,
+      qrUrl: buildQrUrl(origin, docId),
+    });
+  }
+
+  if (validTargets.length === 0) {
+    return { updatedCount: 0, skippedCount, origin, batchesCommitted: 0 };
+  }
+
+  const CHUNK_SIZE = 400;
+  let updatedCount = 0;
+  let batchesCommitted = 0;
+  const meta = migratedMeta(currentUser.uid);
+
+  for (let i = 0; i < validTargets.length; i += CHUNK_SIZE) {
+    const slice = validTargets.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of slice) {
+      const ref = doc(db, MIGRATED_ROOT, 'workers', 'docs', item.docId);
+      batch.set(
+        ref,
+        {
+          qrUrl: item.qrUrl,
+          qrCode: item.docId,
+          ...meta,
+        },
+        { merge: true },
+      );
+    }
+    await batch.commit();
+    batchesCommitted += 1;
+    updatedCount += slice.length;
+    onProgress?.(updatedCount, validTargets.length);
+  }
+
+  // Update local cache optimistically (0 reads)
+  const updatedByDocId = new Map<string, { qrUrl: string; qrCode: string }>();
+  for (const item of validTargets) {
+    const patch = { qrUrl: item.qrUrl, qrCode: item.docId };
+    updatedByDocId.set(item.docId, patch);
+    optimisticUpsertWorkerInCache({
+      ...item.worker,
+      docId: item.worker.docId || item.docId,
+      qrCode: item.docId,
+    });
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+        if (!inner.startsWith('v3:migCol:workers:')) continue;
+        const raw = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+        if (!Array.isArray(raw)) continue;
+        const patched = raw.map((row) => {
+          const hit = updatedByDocId.get(row.id);
+          if (!hit) return row;
+          return { ...row, data: { ...row.data, ...hit } };
+        });
+        setCacheEntry(inner, patched, CACHE_TTL.COLLECTION_PAGE_MS, true);
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage
+  }
+
+  return { updatedCount, skippedCount, origin, batchesCommitted };
 }

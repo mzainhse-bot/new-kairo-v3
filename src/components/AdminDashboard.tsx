@@ -118,6 +118,7 @@ import { RolePermissionsView } from './RolePermissionsView';
 import { HseTeamsView } from './HseTeamsView';
 import { MyProfileView } from './MyProfileView';
 import { ExecutiveDashboardView } from './ExecutiveDashboardView';
+import { QrScannerModal } from './QrScannerModal';
 import { NewKairoBackdrop } from './NewKairoBackdrop';
 import { PublicStatsPublisherCard } from './PublicStatsPublisherCard';
 import { loadPublicPortalStats } from '../lib/publicStatsService';
@@ -699,6 +700,7 @@ export function AdminDashboard({
   } | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [systemUserStatusFilter, setSystemUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [systemUserSearchLocal, setSystemUserSearchLocal] = useState('');
   const [systemUsersVisibleLimit, setSystemUsersVisibleLimit] = useState<number>(DEFAULT_TABLE_PAGE_SIZE);
@@ -2189,7 +2191,7 @@ export function AdminDashboard({
           workers={workers}
           records={mergedRecords}
           portalEntries={portalEntries}
-          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          qrBaseUrl={(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}
           companyLabel={qrSettings.companyLabel}
           onOpenProfile={onOpenProfile}
           canViewMedical={true}
@@ -2256,7 +2258,7 @@ export function AdminDashboard({
         <InductionView
           workers={workers}
           globalSearch={globalSearch}
-          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          qrBaseUrl={(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}
           companyLabel={qrSettings.companyLabel}
           onAddWorker={() => {
             setEditingWorker(null);
@@ -3890,7 +3892,7 @@ export function AdminDashboard({
                   <div className="bg-slate-950/45 border border-white/20 rounded-2xl p-4 flex items-center gap-3">
                     <div ref={trainingQrWrapRef} className="bg-white p-2 rounded-xl shrink-0">
                       <QRCodeSVG
-                        value={`${qrSettings.baseUrl || window.location.origin}/?training=${encodeURIComponent(viewingTrainingSession.trainingCode)}`}
+                        value={`${(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}/?training=${encodeURIComponent(viewingTrainingSession.trainingCode)}`}
                         size={74}
                       />
                     </div>
@@ -4492,6 +4494,15 @@ export function AdminDashboard({
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => setQrScannerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer bg-amber-400/20 text-amber-200 border-amber-300/40 hover:bg-amber-400/30 whitespace-nowrap"
+              title="مسح كود QR لفتح ملف العامل"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">مسح QR</span>
+            </button>
+            <button
+              type="button"
               onClick={() => navigate('profile')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer bg-white/10 text-white border-white/20 hover:bg-white/20"
               title="الملف الشخصي"
@@ -4888,6 +4899,12 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onScan={(token) => onOpenProfile(token)}
+      />
     </div>
   );
 }

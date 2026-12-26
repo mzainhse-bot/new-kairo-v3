@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
+  Camera,
   Globe,
   HardHat,
   KeyRound,
@@ -36,6 +37,7 @@ import { VisitorPendingScreen } from './components/VisitorPendingScreen';
 import { NewKairoBackdrop } from './components/NewKairoBackdrop';
 import { RmedLogo } from './components/RmedLogo';
 import { PortalModuleView } from './components/PortalModuleView';
+import { QrScannerModal } from './components/QrScannerModal';
 
 type PortalLang = 'ar' | 'en';
 
@@ -150,6 +152,7 @@ function AppContent() {
   const [activeWorker, setActiveWorker] = useState<Worker | null>(null);
   const [isPublicObs, setIsPublicObs] = useState<boolean>(() => readIsPublicObsMode());
   const [lookupInput, setLookupInput] = useState('');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [publicStats, setPublicStats] = useState<PublicPortalStats | null>(null);
   const [permissionsMatrix, setPermissionsMatrix] = useState<PermissionsMatrix>(DEFAULT_PERMISSIONS_MATRIX);
   const [qrSettings, setQrSettings] = useState<QrSettings>({
@@ -266,7 +269,7 @@ function AppContent() {
         <QrProfileView
           code={activeCode}
           isAdmin={isAdmin}
-          qrBaseUrl={qrSettings.baseUrl || window.location.origin}
+          qrBaseUrl={(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}
           companyLabel={qrSettings.companyLabel}
           initialWorker={activeWorker}
           onSearchCode={(nextCode) => navigateToCode(nextCode)}
@@ -471,6 +474,14 @@ function AppContent() {
                   <Search className="w-4 h-4" />
                   {t.qrSubmit}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] rounded-xl whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <Camera className="w-4 h-4" />
+                  {lang === 'ar' ? 'مسح بالكاميرا' : 'Scan QR'}
+                </button>
               </form>
             </div>
             )}
@@ -566,6 +577,12 @@ function AppContent() {
           onClose={() => setAuthModalOpen(false)}
         />
       )}
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onScan={(token) => navigateToCode(token)}
+      />
     </div>
     </PermissionsContext.Provider>
   );

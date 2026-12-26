@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileDown, ImageDown, Loader2 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { HSE_INSTRUCTIONS_BILINGUAL, type PublicCard, type Worker } from '../types';
-import { buildQrUrl } from '../lib/validation';
+import { buildQrUrl, resolveWorkerQrId } from '../lib/validation';
 import { downloadWorkerBadgePdf, downloadWorkerBadgePng } from '../lib/badgeExport';
 import { WorkerPhoto } from './WorkerPhoto';
 import { RmedLogo } from './RmedLogo';
@@ -34,7 +34,9 @@ export function BadgeCard({
   qrBaseUrl,
   companyLabel = 'HSE MANAGEMENT SYSTEM',
 }: BadgeCardProps) {
-  const qrUrl = buildQrUrl(qrBaseUrl, worker.docId || worker.code);
+  const liveOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : qrBaseUrl;
+  const qrUrl = buildQrUrl(liveOrigin, resolveWorkerQrId(worker));
   const displayName = worker.nameEn?.trim() || worker.name;
   const phone = getPrivateField(worker, 'phone');
   const nationalId = getPrivateField(worker, 'nationalId');

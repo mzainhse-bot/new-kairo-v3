@@ -69,7 +69,8 @@ export function InductionView({
   const [rowPngBusy, setRowPngBusy] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const liveQrBaseUrl = qrBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const liveQrBaseUrl =
+    (typeof window !== 'undefined' && window.location?.origin) || qrBaseUrl || '';
 
   const today = getTodayIso();
   const totalLectures = workers.length;

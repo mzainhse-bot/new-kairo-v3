@@ -165,18 +165,28 @@ export function formatTimestamp(value?: Timestamp | string | null, withTime = fa
   }
 }
 
+export function resolveWorkerQrId(worker: {
+  docId?: string;
+  workerId?: string;
+  code: string;
+}): string {
+  return String(worker.docId || worker.workerId || worker.code || '').trim();
+}
+
 export function buildQrUrl(baseUrl: string, workerCode: string): string {
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const currentOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const candidate = safeHttpUrl(baseUrl);
-  // Always prefer the current live domain over legacy rmed-c2cbd archive domains
   const isLegacyArchiveHost = candidate && /rmed-c2cbd/i.test(candidate);
-  const cleanBase = !candidate || isLegacyArchiveHost ? currentOrigin : candidate;
+  // Always build dynamically from the live domain so stale settings/qr URLs or old stored qrUrl never leak into QR codes.
+  const cleanBase = currentOrigin || (!isLegacyArchiveHost ? candidate : '');
   const trimmed = cleanBase.replace(/\/+$/, '');
+  const token = String(workerCode || '').trim();
   const sep = trimmed.includes('?') ? '&' : '/?';
   if (trimmed.endsWith('.html')) {
-    return `${trimmed}?code=${encodeURIComponent(workerCode)}`;
+    return `${trimmed}?code=${encodeURIComponent(token)}`;
   }
-  return `${trimmed}${sep}code=${encodeURIComponent(workerCode)}`;
+  return `${trimmed}${sep}code=${encodeURIComponent(token)}`;
 }
 
 export interface WorkerFormInput {

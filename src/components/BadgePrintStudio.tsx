@@ -1,8 +1,10 @@
 import { useState, useEffect, type FormEvent } from 'react';
-import { Check, Copy, ExternalLink, FileDown, Loader2, Printer, Save } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileDown, Loader2, Printer, RefreshCw, Save } from 'lucide-react';
 import type { QrSettings, Worker } from '../types';
-import { buildQrUrl, validateQrSettings } from '../lib/validation';
+import { buildQrUrl, resolveWorkerQrId, validateQrSettings } from '../lib/validation';
 import { downloadBulkBadgesA4Pdf } from '../lib/badgeExport';
+import { batchUpdateMigratedWorkerQrUrls } from '../lib/hseService';
+import { usePermissions } from '../lib/permissionsService';
 import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
 
 interface BadgePrintStudioProps {
@@ -20,7 +22,9 @@ export function BadgePrintStudio({
   onSaveSettings,
   onOpenProfile,
 }: BadgePrintStudioProps) {
-  const [baseUrl, setBaseUrl] = useState(qrSettings.baseUrl || window.location.origin);
+  const perms = usePermissions();
+  const liveOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const [baseUrl, setBaseUrl] = useState(liveOrigin || qrSettings.baseUrl || '');
   const [companyLabel, setCompanyLabel] = useState(qrSettings.companyLabel || 'RMED HSE MANAGEMENT');
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -28,12 +32,14 @@ export function BadgePrintStudio({
   const [sideMode, setSideMode] = useState<'front' | 'back' | 'both'>('both');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkProgress, setBulkProgress] = useState('');
+  const [batchQrBusy, setBatchQrBusy] = useState(false);
+  const [batchQrProgress, setBatchQrProgress] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    setBaseUrl(qrSettings.baseUrl || window.location.origin);
+    setBaseUrl(liveOrigin || qrSettings.baseUrl || '');
     setCompanyLabel(qrSettings.companyLabel || 'RMED HSE MANAGEMENT');
-  }, [qrSettings]);
+  }, [qrSettings, liveOrigin]);
 
   useEffect(() => {
     if (focusedWorkerCode) {
@@ -76,7 +82,7 @@ export function BadgePrintStudio({
   };
 
   const handleCopy = async (code: string) => {
-    const url = buildQrUrl(baseUrl, code);
+    const url = buildQrUrl(liveOrigin || baseUrl, code);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedCode(code);
@@ -91,6 +97,30 @@ export function BadgePrintStudio({
       ? workers.filter((w) => selectedCodes.includes(w.code))
       : workers;
 
+  const handleBatchQrUpdate = async () => {
+    if (!perms.isOwner) return;
+    setBatchQrBusy(true);
+    setStatusMsg(null);
+    setBatchQrProgress('0 / ...');
+    try {
+      const res = await batchUpdateMigratedWorkerQrUrls(workers, (done, total) => {
+        setBatchQrProgress(`${done} / ${total}`);
+      });
+      setStatusMsg({
+        type: 'ok',
+        text: `تم تحديث روابط QR للعمال المرحّلين بنجاح (${res.updatedCount} عامل عبر ${res.batchesCommitted} دفعة · 0 قراءات إضافية)${res.skippedCount > 0 ? ` — تم تخطي ${res.skippedCount}` : ''}. النطاق: ${res.origin}`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذّر تحديث روابط QR للعمال المرحّلين.',
+      });
+    } finally {
+      setBatchQrBusy(false);
+      setBatchQrProgress('');
+    }
+  };
+
   const handleBulkPdf = async () => {
     if (printableWorkers.length === 0) return;
     setBulkBusy(true);
@@ -98,7 +128,7 @@ export function BadgePrintStudio({
     setBulkProgress(`0 / ${printableWorkers.length}`);
     try {
       const fileName = await downloadBulkBadgesA4Pdf(printableWorkers, {
-        qrBaseUrl: baseUrl,
+        qrBaseUrl: liveOrigin || baseUrl,
         companyLabel,
         sideMode,
         onProgress: (cur, total, name) => setBulkProgress(`${cur}/${total} · ${name}`),
@@ -174,7 +204,7 @@ export function BadgePrintStudio({
               className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
             />
             <p className="text-[11px] text-slate-500 mt-1" dir="ltr">
-              مثال الرابط الناتج: {buildQrUrl(baseUrl, workers[0]?.docId || workers[0]?.code || 'RM-9751')}
+              الرابط الفعلي المولّد دائماً من النطاق الحالي: {buildQrUrl(liveOrigin || baseUrl, workers[0] ? resolveWorkerQrId(workers[0]) : 'RM-9751')}
             </p>
           </div>
 
@@ -240,14 +270,34 @@ export function BadgePrintStudio({
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] border border-[#d4af37] rounded-lg hover:bg-[#ecdca9] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5" />
-            {saving ? 'جاري الحفظ...' : 'حفظ رابط الـ QR'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {perms.isOwner && (
+              <button
+                type="button"
+                onClick={() => void handleBatchQrUpdate()}
+                disabled={batchQrBusy || workers.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                title="تحديث حقول qrUrl و qrCode داخل migratedLegacy/workers/docs عبر writeBatch بدون أي قراءات إضافية"
+              >
+                {batchQrBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-300" />
+                )}
+                {batchQrBusy
+                  ? `جاري تحديث الروابط (${batchQrProgress})`
+                  : 'تحديث روابط QR للعمال المرحّلين'}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0f2a4d] bg-[#f5ecd0] border border-[#d4af37] rounded-lg hover:bg-[#ecdca9] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? 'جاري الحفظ...' : 'حفظ رابط الـ QR'}
+            </button>
+          </div>
         </div>
 
         {statusMsg && (
@@ -281,7 +331,7 @@ export function BadgePrintStudio({
                   {(sideMode === 'front' || sideMode === 'both') && (
                     <BadgeCard
                       worker={worker}
-                      qrBaseUrl={baseUrl}
+                      qrBaseUrl={liveOrigin || baseUrl}
                       companyLabel={companyLabel}
                     />
                   )}
@@ -304,7 +354,7 @@ export function BadgePrintStudio({
                   <div className="flex flex-wrap items-center gap-2">
                     <BadgeDownloadButton
                       worker={worker}
-                      qrBaseUrl={baseUrl}
+                      qrBaseUrl={liveOrigin || baseUrl}
                       companyLabel={companyLabel}
                       label="تحميل PNG/PDF"
                       align="left"
@@ -312,11 +362,11 @@ export function BadgePrintStudio({
                     />
                     <button
                       type="button"
-                      onClick={() => handleCopy(worker.docId || worker.code)}
+                      onClick={() => handleCopy(resolveWorkerQrId(worker))}
                       className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0f2a4d] cursor-pointer"
                       title="نسخ رابط QR"
                     >
-                      {copiedCode === (worker.docId || worker.code) ? (
+                      {copiedCode === resolveWorkerQrId(worker) ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-emerald-700" />
                           <span className="text-emerald-700">تم النسخ</span>
@@ -330,7 +380,7 @@ export function BadgePrintStudio({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onOpenProfile(worker.docId || worker.code, worker)}
+                      onClick={() => onOpenProfile(resolveWorkerQrId(worker), worker)}
                       className="inline-flex items-center gap-1 text-[#0f2a4d] font-semibold hover:underline cursor-pointer"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />

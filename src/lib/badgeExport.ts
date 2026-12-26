@@ -4,7 +4,7 @@ import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { QRCodeSVG } from 'qrcode.react';
 import { HSE_INSTRUCTIONS_BILINGUAL, type PublicCard, type Worker } from '../types';
-import { buildQrUrl, safePhotoSrc } from './validation';
+import { buildQrUrl, resolveWorkerQrId, safePhotoSrc } from './validation';
 import { RMED_LOGO_SRC } from '../components/RmedLogo';
 
 /** Standard ISO/IEC 7810 ID-1 (CR80) card physical dimensions */
@@ -924,7 +924,9 @@ export async function renderWorkerCr80FrontPng(
   qrBaseUrl: string,
   companyLabel = 'RMED HSE MANAGEMENT',
 ): Promise<string> {
-  const qrUrl = buildQrUrl(qrBaseUrl, worker.docId || worker.code);
+  const liveOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : qrBaseUrl;
+  const qrUrl = buildQrUrl(liveOrigin, resolveWorkerQrId(worker));
   const [logoDataUrl, photoDataUrl] = await Promise.all([
     resolveImageAsDataUrl(RMED_LOGO_SRC),
     resolveImageAsDataUrl(safePhotoSrc(worker.photoUrl)),

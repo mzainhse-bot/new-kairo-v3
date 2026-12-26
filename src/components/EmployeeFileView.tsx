@@ -77,7 +77,8 @@ export function EmployeeFileView({
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
 
-  const liveQrBaseUrl = qrBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const liveQrBaseUrl =
+    (typeof window !== 'undefined' && window.location?.origin) || qrBaseUrl || '';
 
   useEffect(() => {
     if (!idCardLightboxOpen) return;
