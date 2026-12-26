@@ -244,6 +244,20 @@ export interface PortalEntry {
   avatar?: string;
   workerPhoto?: string;
   idCardPhoto?: string;
+  plateNumber?: string;
+  vehicleNumber?: string;
+  plateNo?: string;
+  carNumber?: string;
+  equipmentNumber?: string;
+  assetCode?: string;
+  serialNumber?: string;
+  plate?: string;
+  phone?: string;
+  driverPhone?: string;
+  operatorPhone?: string;
+  mobile?: string;
+  contactNumber?: string;
+  inductionDate?: string;
   createdBy: string;
   createdAt?: Timestamp | null;
 }

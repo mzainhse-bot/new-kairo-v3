@@ -15,6 +15,7 @@ import {
   HardHat,
   Image as ImageIcon,
   Pencil,
+  Phone,
   Plus,
   Printer,
   QrCode,
@@ -66,11 +67,16 @@ import {
   savePortalEntry,
   type PortalEntryInput,
 } from '../lib/hseService';
-import { loadMigratedDashboardBundle, resolveOperatorPhoto } from '../lib/v3MigratedAdapter';
+import {
+  loadMigratedDashboardBundle,
+  resolveOperatorPhoto,
+  resolveSafetyPermitCardData,
+  type SafetyPermitCardData,
+} from '../lib/v3MigratedAdapter';
 import { DEFAULT_TABLE_PAGE_SIZE } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
 import { usePermissions } from '../lib/permissionsService';
-import { RmedLogo } from './RmedLogo';
+import { RmedLogo, RMED_LOGO_SRC } from './RmedLogo';
 
 interface PortalModuleViewProps {
   moduleId: PortalModuleId;
@@ -261,6 +267,505 @@ function drawRoundedPortrait(
   ctx.closePath();
   ctx.stroke();
   ctx.restore();
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function drawFitText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+): void {
+  const safe = String(text || '').trim();
+  if (!safe) return;
+  if (ctx.measureText(safe).width <= maxWidth) {
+    ctx.fillText(safe, x, y);
+    return;
+  }
+  let cut = safe;
+  while (cut.length > 3 && ctx.measureText(`${cut}…`).width > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  ctx.fillText(`${cut}…`, x, y);
+}
+
+/**
+ * Single unified Canvas PNG exporter (1050×630 print-ready CR80 horizontal card)
+ * shared across `vehicles`, `heavy_equipment`, and `lifting_equipment`.
+ */
+async function downloadSafetyPermitCardPng(
+  data: SafetyPermitCardData,
+  qrWrapEl: HTMLElement | null,
+): Promise<void> {
+  const svgEl = qrWrapEl?.querySelector('svg');
+  if (!svgEl) return;
+
+  const svgXml = new XMLSerializer().serializeToString(svgEl);
+  const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+
+  try {
+    const [qrImg, logoImg, personImg] = await Promise.all([
+      loadCanvasImageSafe(svgUrl),
+      loadCanvasImageSafe(RMED_LOGO_SRC),
+      data.personPhoto ? loadCanvasImageSafe(data.personPhoto) : Promise.resolve(null),
+    ]);
+    if (!qrImg) return;
+
+    const W = 1050;
+    const H = 630;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Pure white print-friendly card background + crisp border
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#0F2544';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, W - 8, H - 8);
+
+    // Header (#0F2544) + gold divider line (#EAB308)
+    const HEADER_H = 108;
+    ctx.fillStyle = '#0F2544';
+    ctx.fillRect(8, 8, W - 16, HEADER_H);
+    ctx.fillStyle = '#EAB308';
+    ctx.fillRect(8, 8 + HEADER_H, W - 16, 10);
+
+    // Header Title (left-aligned LTR)
+    ctx.fillStyle = '#FACC15';
+    ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.direction = 'ltr';
+    ctx.fillText(data.headerTitle, 38, 56);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(`CODE: ${data.code}`, 38, 89);
+
+    // Actual RMED Logo in top-right of Header inside crisp white box
+    const logoBoxW = 196;
+    const logoBoxH = 74;
+    const logoBoxX = W - 36 - logoBoxW;
+    const logoBoxY = 25;
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRectPath(ctx, logoBoxX, logoBoxY, logoBoxW, logoBoxH, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#EAB308';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    if (logoImg) {
+      const iw = logoImg.naturalWidth || logoImg.width || 1;
+      const ih = logoImg.naturalHeight || logoImg.height || 1;
+      const pad = 8;
+      const scale = Math.min((logoBoxW - pad * 2) / iw, (logoBoxH - pad * 2) / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(
+        logoImg,
+        logoBoxX + (logoBoxW - dw) / 2,
+        logoBoxY + (logoBoxH - dh) / 2,
+        dw,
+        dh,
+      );
+    } else {
+      ctx.fillStyle = '#0F2544';
+      ctx.font = 'bold 24px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('RMED V3', logoBoxX + logoBoxW / 2, logoBoxY + 46);
+    }
+
+    // LEFT COLUMN: CODE pill, gold-framed portrait, driver/operator name, vehicle/equip type
+    const leftX = 36;
+    const leftW = 280;
+    const leftCenter = leftX + leftW / 2;
+
+    // CODE badge above portrait
+    ctx.fillStyle = '#0F2544';
+    drawRoundedRectPath(ctx, leftCenter - 118, 146, 236, 38, 10);
+    ctx.fill();
+    ctx.fillStyle = '#FACC15';
+    ctx.font = 'bold 19px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    ctx.direction = 'ltr';
+    drawFitText(ctx, `CODE: ${data.code}`, leftCenter, 172, 214);
+
+    // Portrait frame (210×210)
+    const pSize = 204;
+    const pX = leftCenter - pSize / 2;
+    const pY = 198;
+    if (personImg) {
+      drawRoundedPortrait(ctx, personImg, pX, pY, pSize, 18, '#EAB308');
+    } else {
+      ctx.fillStyle = '#F1F5F9';
+      drawRoundedRectPath(ctx, pX, pY, pSize, pSize, 18);
+      ctx.fill();
+      ctx.strokeStyle = '#EAB308';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      // Simple clean person silhouette
+      ctx.fillStyle = '#94A3B8';
+      ctx.beginPath();
+      ctx.arc(leftCenter, pY + 78, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(leftCenter, pY + 178, 62, Math.PI, 0);
+      ctx.fill();
+    }
+
+    // Person Name
+    ctx.fillStyle = '#0F2544';
+    ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.direction = 'rtl';
+    drawFitText(ctx, data.personName, leftCenter, 442, leftW + 10);
+
+    // Vehicle / Equipment Type pill
+    ctx.fillStyle = '#FEF9C3';
+    drawRoundedRectPath(ctx, leftCenter - 128, 460, 256, 44, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#EAB308';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.fillStyle = '#0F2544';
+    ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
+    drawFitText(ctx, data.equipmentType, leftCenter, 489, 232);
+
+    // Subtle vertical separator
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(342, 146, 2, 376);
+
+    // CENTER COLUMN: Plate/Asset box, Phone, Induction Date + ATTENDED badge
+    const midX = 368;
+    const midW = 412;
+
+    // Prominent Plate / Equipment Code Box
+    ctx.fillStyle = '#FFFBEB';
+    drawRoundedRectPath(ctx, midX, 150, midW, 114, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#EAB308';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#92400E';
+    ctx.font = 'bold 17px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.direction = 'rtl';
+    ctx.fillText(data.plateOrAssetLabel, midX + midW - 20, 184);
+    ctx.fillStyle = '#0F2544';
+    ctx.font = '800 36px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    ctx.direction = 'ltr';
+    drawFitText(ctx, data.plateOrAssetCode || data.code, midX + midW / 2, 238, midW - 32);
+
+    // Phone Number Row
+    ctx.fillStyle = '#F8FAFC';
+    drawRoundedRectPath(ctx, midX, 286, midW, 88, 14);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.direction = 'rtl';
+    ctx.fillText('رقم الهاتف / Phone Number', midX + midW - 20, 318);
+    ctx.fillStyle = '#0F2544';
+    ctx.font = 'bold 26px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'right';
+    ctx.direction = 'ltr';
+    drawFitText(ctx, data.phone || '—', midX + midW - 20, 356, midW - 40);
+
+    // Induction Date Row + Green ATTENDED Badge
+    ctx.fillStyle = '#F8FAFC';
+    drawRoundedRectPath(ctx, midX, 396, midW, 118, 14);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.direction = 'rtl';
+    ctx.fillText('تاريخ محاضرة التوعية / Induction Date', midX + midW - 20, 428);
+
+    ctx.fillStyle = '#0F2544';
+    ctx.font = 'bold 24px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'right';
+    ctx.direction = 'ltr';
+    ctx.fillText(data.inductionDate || '—', midX + midW - 20, 476);
+
+    // Attendance badge on left side of Induction row
+    const badgeW = 198;
+    const badgeH = 38;
+    const badgeX = midX + 18;
+    const badgeY = 448;
+    ctx.fillStyle = data.inductionAttended ? '#16A34A' : '#D97706';
+    drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 10);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 15px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.direction = 'rtl';
+    ctx.fillText(
+      data.inductionAttended ? 'تم الحضور / ATTENDED' : 'غير مسجل / PENDING',
+      badgeX + badgeW / 2,
+      badgeY + 25,
+    );
+
+    // RIGHT COLUMN: Live QR Code + code below
+    const qrBoxSize = 212;
+    const qrBoxX = W - 36 - qrBoxSize;
+    const qrBoxY = 178;
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRectPath(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize + 44, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#0F2544';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.drawImage(qrImg, qrBoxX + 14, qrBoxY + 14, qrBoxSize - 28, qrBoxSize - 28);
+    ctx.fillStyle = '#0F2544';
+    ctx.font = '800 18px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    ctx.direction = 'ltr';
+    drawFitText(ctx, data.code, qrBoxX + qrBoxSize / 2, qrBoxY + qrBoxSize + 28, qrBoxSize - 16);
+
+    if (data.contractor) {
+      ctx.fillStyle = '#475569';
+      ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
+      ctx.direction = 'rtl';
+      drawFitText(ctx, data.contractor, qrBoxX + qrBoxSize / 2, 476, qrBoxSize + 10);
+    }
+
+    // FOOTER (#FACC15) with #0F2544 text + APPROVED green badge
+    const FOOTER_H = 66;
+    const footerY = H - 8 - FOOTER_H;
+    ctx.fillStyle = '#FACC15';
+    ctx.fillRect(8, footerY, W - 16, FOOTER_H);
+
+    ctx.fillStyle = '#0F2544';
+    ctx.font = '800 19px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.direction = 'ltr';
+    ctx.fillText('RMED V3 HSE MANAGEMENT SYSTEM • NEWKAIRO PROJECT', 34, footerY + 41);
+
+    const stW = 290;
+    const stH = 42;
+    const stX = W - 34 - stW;
+    const stY = footerY + 12;
+    ctx.fillStyle = data.approved
+      ? '#15803D'
+      : data.statusLabelEn === 'MAINTENANCE'
+        ? '#B45309'
+        : '#BE123C';
+    drawRoundedRectPath(ctx, stX, stY, stW, stH, 10);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.direction = 'rtl';
+    ctx.fillText(`${data.statusLabelAr} / ${data.statusLabelEn}`, stX + stW / 2, stY + 27);
+
+    const pngUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = pngUrl;
+    const safeFileCode = data.code.replace(/[^a-zA-Z0-9-_]/g, '_') || 'permit';
+    a.download = `rmed-${data.moduleKey}-permit-${safeFileCode}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
+/**
+ * Single unified Print-Friendly Safety Permit Card component shared across
+ * `vehicles`, `heavy_equipment`, and `lifting_equipment`.
+ */
+function UnifiedSafetyPermitCard({
+  data,
+  qrWrapRef,
+  onPhotoClick,
+}: {
+  data: SafetyPermitCardData;
+  qrWrapRef: { current: HTMLDivElement | null };
+  onPhotoClick?: () => void;
+}) {
+  return (
+    <div
+      className="rmed-keep-light badge-print-card w-full rounded-2xl overflow-hidden border-[3px] border-[#0F2544] bg-[#FFFFFF] text-[#0F2544] shadow-xl print:shadow-none print:border-2"
+      dir="ltr"
+    >
+      {/* Header (#0F2544) with gold divider (#EAB308) */}
+      <div className="bg-[#0F2544] border-b-[5px] border-[#EAB308] px-4 py-3 flex items-center justify-between gap-3">
+        <div className="min-w-0 text-left" dir="ltr">
+          <div className="text-[11px] sm:text-xs font-extrabold tracking-[0.12em] text-[#FACC15] uppercase truncate">
+            {data.headerTitle}
+          </div>
+          <div className="text-[11px] font-mono font-bold text-slate-100 mt-0.5">
+            CODE: {data.code}
+          </div>
+        </div>
+        <div className="bg-white border-2 border-[#EAB308] rounded-lg px-2.5 py-1 shrink-0">
+          <RmedLogo variant="light" size="badgeSm" />
+        </div>
+      </div>
+
+      {/* Main Print-Friendly Pure White Body */}
+      <div className="p-4 bg-[#FFFFFF] grid grid-cols-1 md:grid-cols-[160px_1fr_132px] gap-4 items-center">
+        {/* Left Column: CODE badge + Portrait + Name + Type */}
+        <div className="flex flex-col items-center text-center gap-2 md:border-r md:border-slate-200 md:pr-4">
+          <span
+            className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#0F2544] text-[#FACC15] font-mono text-[10px] font-extrabold tracking-wider"
+            dir="ltr"
+          >
+            CODE: {data.code}
+          </span>
+          <button
+            type="button"
+            onClick={() => data.personPhoto && onPhotoClick?.()}
+            className={`w-28 h-28 rounded-xl overflow-hidden border-[3px] border-[#EAB308] bg-slate-100 flex items-center justify-center shrink-0 ${
+              data.personPhoto && onPhotoClick ? 'cursor-pointer hover:scale-[1.03] transition-transform' : ''
+            }`}
+          >
+            {data.personPhoto ? (
+              <SafePortraitImg
+                src={data.personPhoto}
+                alt={data.personName}
+                className="w-full h-full object-cover"
+                fallbackClassName="w-12 h-12 text-slate-400"
+              />
+            ) : (
+              <UserCheck className="w-12 h-12 text-slate-400" />
+            )}
+          </button>
+          <div className="w-full" dir="rtl">
+            <div className="text-sm font-extrabold text-[#0F2544] leading-snug truncate" title={data.personName}>
+              {data.personName}
+            </div>
+            <div className="mt-1 inline-flex items-center justify-center gap-1 max-w-full px-2.5 py-0.5 rounded-lg bg-[#FEF9C3] border border-[#EAB308] text-[#0F2544] text-[11px] font-extrabold">
+              <span className="truncate">{data.equipmentType}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Center Column: Plate/Asset Box + Phone + Induction Date */}
+        <div className="flex flex-col gap-2.5 min-w-0" dir="rtl">
+          <div className="rounded-xl border-2 border-[#EAB308] bg-[#FFFBEB] px-3.5 py-2.5 text-center">
+            <div className="text-[10px] font-extrabold text-amber-800">{data.plateOrAssetLabel}</div>
+            <div
+              className="text-lg sm:text-xl font-black font-mono text-[#0F2544] tracking-wide mt-0.5 break-all"
+              dir="ltr"
+            >
+              {data.plateOrAssetCode || data.code}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 shrink-0">
+              <Phone className="w-3.5 h-3.5 text-[#0F2544]" />
+              <span>رقم الهاتف</span>
+            </div>
+            <span className="font-mono text-sm font-extrabold text-[#0F2544]" dir="ltr">
+              {data.phone || '—'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 shrink-0">
+                <Calendar className="w-3.5 h-3.5 text-[#0F2544]" />
+                <span>تاريخ التوعية</span>
+              </div>
+              <span className="font-mono text-xs font-extrabold text-[#0F2544]" dir="ltr">
+                {data.inductionDate || '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              {data.inductionAttended ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold">
+                  <ShieldCheck className="w-3 h-3" />
+                  تم الحضور / ATTENDED
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-extrabold">
+                  <ShieldAlert className="w-3 h-3" />
+                  غير مسجل / PENDING
+                </span>
+              )}
+              {data.contractor && (
+                <span className="text-[10px] font-bold text-slate-600 truncate max-w-[140px]">
+                  {data.contractor}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Live QR Code */}
+        <div className="flex flex-col items-center justify-center">
+          <div
+            ref={qrWrapRef}
+            className="bg-white rounded-xl p-2 border-2 border-[#0F2544] flex flex-col items-center justify-center shadow-xs"
+          >
+            <QRCodeSVG
+              value={data.qrUrl}
+              size={104}
+              level="M"
+              includeMargin={false}
+              bgColor="#FFFFFF"
+              fgColor="#0F2544"
+            />
+            <span className="text-[10px] font-mono font-extrabold text-[#0F2544] mt-1" dir="ltr">
+              {data.code}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Footer (#FACC15) with #0F2544 text + APPROVED green badge */}
+      <div className="bg-[#FACC15] px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] sm:text-[11px] font-extrabold tracking-wider text-[#0F2544] uppercase" dir="ltr">
+          RMED V3 HSE MANAGEMENT SYSTEM • NEWKAIRO PROJECT
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-extrabold text-white ${
+            data.approved
+              ? 'bg-emerald-700'
+              : data.statusLabelEn === 'MAINTENANCE'
+                ? 'bg-amber-700'
+                : 'bg-rose-700'
+          }`}
+        >
+          {data.approved ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+          {data.statusLabelAr} / {data.statusLabelEn}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function readLocalVehicleMediaMap(): Record<string, Partial<VehicleExtraData>> {
@@ -11292,90 +11797,9 @@ export function PortalModuleView({
   };
 
   const handleDownloadLiftingEquipQrPng = (
-    entry: PortalEntry,
-    leData: LiftingEquipmentExtraData,
+    permitData: SafetyPermitCardData,
   ) => {
-    const svgEl = liftingEquipQrWrapRef.current?.querySelector('svg');
-    if (!svgEl) return;
-    const svgXml = new XMLSerializer().serializeToString(svgEl);
-    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-    const svgUrl = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = async () => {
-      const opImg = leData.operatorPhoto ? await loadCanvasImageSafe(leData.operatorPhoto) : null;
-      const canvas = document.createElement('canvas');
-      canvas.width = opImg ? 640 : 480;
-      canvas.height = opImg ? 420 : 560;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        URL.revokeObjectURL(svgUrl);
-        return;
-      }
-      ctx.fillStyle = '#0c2342';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      if (opImg) {
-        ctx.strokeStyle = '#e2bc4b';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('NEWKAIRO • LIFTING EQUIPMENT SAFETY PERMIT', canvas.width / 2, 42);
-
-        drawRoundedPortrait(ctx, opImg, 48, 80, 180, 18, '#e2bc4b');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(390, 80, 198, 198);
-        ctx.drawImage(img, 400, 90, 178, 178);
-
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 22px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(leData.equipmentCode || entry.reference || '#LE', canvas.width / 2, 326);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '15px sans-serif';
-        ctx.fillText(
-          `${leData.equipmentType}${leData.companyName ? ` · ${leData.companyName}` : ''}`,
-          canvas.width / 2,
-          358,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO LIFTING EQUIPMENT QR', canvas.width / 2, 388);
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(40, 40, 400, 400);
-        ctx.drawImage(img, 58, 58, 364, 364);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 20px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(leData.equipmentCode || entry.reference || '#LE', 240, 478);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '14px sans-serif';
-        ctx.fillText(
-          `${leData.equipmentType}${leData.companyName ? ` · ${leData.companyName}` : ''}`,
-          240,
-          510,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO LIFTING EQUIPMENT QR', 240, 538);
-      }
-
-      const pngUrl = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = pngUrl;
-      const fileCode = (leData.equipmentCode || entry.reference || 'lifting-equipment').replace(
-        /[^a-zA-Z0-9-_]/g,
-        '_',
-      );
-      a.download = `rmed-lifting-equipment-qr-${fileCode}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(svgUrl);
-    };
-    img.src = svgUrl;
+    void downloadSafetyPermitCardPng(permitData, liftingEquipQrWrapRef.current);
   };
 
   const handleHeavyEquipMultiFiles = async (
@@ -11584,90 +12008,9 @@ export function PortalModuleView({
   };
 
   const handleDownloadHeavyEquipQrPng = (
-    entry: PortalEntry,
-    heData: HeavyEquipmentExtraData,
+    permitData: SafetyPermitCardData,
   ) => {
-    const svgEl = heavyEquipQrWrapRef.current?.querySelector('svg');
-    if (!svgEl) return;
-    const svgXml = new XMLSerializer().serializeToString(svgEl);
-    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-    const svgUrl = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = async () => {
-      const opImg = heData.operatorPhoto ? await loadCanvasImageSafe(heData.operatorPhoto) : null;
-      const canvas = document.createElement('canvas');
-      canvas.width = opImg ? 640 : 480;
-      canvas.height = opImg ? 420 : 560;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        URL.revokeObjectURL(svgUrl);
-        return;
-      }
-      ctx.fillStyle = '#0c2342';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      if (opImg) {
-        ctx.strokeStyle = '#e2bc4b';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('NEWKAIRO • HEAVY EQUIPMENT SAFETY PERMIT', canvas.width / 2, 42);
-
-        drawRoundedPortrait(ctx, opImg, 48, 80, 180, 18, '#e2bc4b');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(390, 80, 198, 198);
-        ctx.drawImage(img, 400, 90, 178, 178);
-
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 22px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(heData.equipmentCode || entry.reference || '#HE', canvas.width / 2, 326);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '15px sans-serif';
-        ctx.fillText(
-          `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
-          canvas.width / 2,
-          358,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', canvas.width / 2, 388);
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(40, 40, 400, 400);
-        ctx.drawImage(img, 58, 58, 364, 364);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 20px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(heData.equipmentCode || entry.reference || '#HE', 240, 478);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '14px sans-serif';
-        ctx.fillText(
-          `${heData.equipmentType}${heData.companyName ? ` · ${heData.companyName}` : ''}`,
-          240,
-          510,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO HEAVY EQUIPMENT QR', 240, 538);
-      }
-
-      const pngUrl = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = pngUrl;
-      const fileCode = (heData.equipmentCode || entry.reference || 'heavy-equipment').replace(
-        /[^a-zA-Z0-9-_]/g,
-        '_',
-      );
-      a.download = `rmed-heavy-equipment-qr-${fileCode}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(svgUrl);
-    };
-    img.src = svgUrl;
+    void downloadSafetyPermitCardPng(permitData, heavyEquipQrWrapRef.current);
   };
 
   const handleOpenHarnessProfile = (entry: PortalEntry) => {
@@ -12193,85 +12536,8 @@ export function PortalModuleView({
     void handleChecklistFiles(e.dataTransfer.files);
   };
 
-  const handleDownloadVehicleQrPng = (entry: PortalEntry, vData: VehicleExtraData) => {
-    const svgEl = vehicleQrWrapRef.current?.querySelector('svg');
-    if (!svgEl) return;
-    const svgXml = new XMLSerializer().serializeToString(svgEl);
-    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-    const svgUrl = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = async () => {
-      const driverImg = vData.driverPhoto ? await loadCanvasImageSafe(vData.driverPhoto) : null;
-      const canvas = document.createElement('canvas');
-      canvas.width = driverImg ? 640 : 480;
-      canvas.height = driverImg ? 420 : 560;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        URL.revokeObjectURL(svgUrl);
-        return;
-      }
-      ctx.fillStyle = '#0c2342';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      if (driverImg) {
-        ctx.strokeStyle = '#e2bc4b';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('NEWKAIRO • VEHICLE SAFETY PERMIT', canvas.width / 2, 42);
-
-        drawRoundedPortrait(ctx, driverImg, 48, 76, 184, 18, '#e2bc4b');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(390, 76, 198, 198);
-        ctx.drawImage(img, 400, 86, 178, 178);
-
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 22px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', canvas.width / 2, 322);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '15px monospace';
-        ctx.fillText(
-          `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
-          canvas.width / 2,
-          354,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', canvas.width / 2, 386);
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(40, 40, 400, 400);
-        ctx.drawImage(img, 58, 58, 364, 364);
-        ctx.fillStyle = '#e8c65c';
-        ctx.font = 'bold 20px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(vData.driverName || entry.operator || 'RMED Vehicle Permit', 240, 478);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '15px monospace';
-        ctx.fillText(
-          `${entry.reference || entry.itemCode || entry.id.slice(0, 10)} · ${vData.vehicleType || 'Vehicle'}`,
-          240,
-          510,
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '12px sans-serif';
-        ctx.fillText('RMED V3 • NEWKAIRO HSE SYSTEM', 240, 538);
-      }
-
-      const pngUrl = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = pngUrl;
-      const fileCode = (entry.reference || entry.itemCode || 'vehicle').replace(/[^a-zA-Z0-9-_]/g, '_');
-      a.download = `rmed-vehicle-qr-${fileCode}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(svgUrl);
-    };
-    img.src = svgUrl;
+  const handleDownloadVehicleQrPng = (permitData: SafetyPermitCardData) => {
+    void downloadSafetyPermitCardPng(permitData, vehicleQrWrapRef.current);
   };
 
   const openVehicleLightbox = (
@@ -17933,10 +18199,25 @@ export function PortalModuleView({
       {qrVehicleEntry && (() => {
         const vd = extractVehicleData(qrVehicleEntry);
         const displayCode = qrVehicleEntry.reference || qrVehicleEntry.itemCode || qrVehicleEntry.id.slice(0, 10);
-        const driverBadge = getLicenseExpiryBadge(vd.driverLicenseExpiry, true);
-        const vehicleBadge = getLicenseExpiryBadge(vd.vehicleLicenseExpiry, true);
         const induction = checkDriverInduction(vd.driverName, qrVehicleEntry.workerCode);
-        const qrPayload = `${window.location.origin}/?vehicle=${encodeURIComponent(displayCode)}&driver=${encodeURIComponent(vd.driverName || '')}&type=${encodeURIComponent(vd.vehicleType || '')}&dlExp=${encodeURIComponent(vd.driverLicenseExpiry || '')}&vlExp=${encodeURIComponent(vd.vehicleLicenseExpiry || '')}`;
+        const permitData = resolveSafetyPermitCardData(
+          'vehicles',
+          {
+            ...(qrVehicleEntry as unknown as Record<string, unknown>),
+            driverName: vd.driverName,
+            driverPhoto: vd.driverPhoto,
+          },
+          {
+            code: displayCode,
+            personName: vd.driverName || qrVehicleEntry.operator || qrVehicleEntry.workerName || '',
+            equipmentType: vd.vehicleType || qrVehicleEntry.subType || 'مركبة',
+            contractor: qrVehicleEntry.contractor,
+            status: qrVehicleEntry.status,
+            inductionAttended: induction.checked && induction.attended,
+            inductionDetail: induction.detail,
+            extraWorkers: workers,
+          },
+        );
 
         return (
           <div
@@ -17944,7 +18225,7 @@ export function PortalModuleView({
             onClick={() => setQrVehicleEntry(null)}
           >
             <div
-              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-2xl w-full p-5 space-y-4 text-white shadow-2xl my-auto"
+              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full p-5 space-y-4 text-white shadow-2xl my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="no-print flex items-center justify-between border-b border-white/15 pb-3">
@@ -17953,7 +18234,7 @@ export function PortalModuleView({
                     بطاقة تصريح المركبة والسائق الرقمية (QR)
                   </h3>
                   <p className="text-[11px] text-slate-300">
-                    {displayCode} · {vd.driverName || 'سائق'} · {vd.vehicleType || 'مركبة'}
+                    {displayCode} · {permitData.personName} · {permitData.equipmentType}
                   </p>
                 </div>
                 <button
@@ -17965,142 +18246,18 @@ export function PortalModuleView({
                 </button>
               </div>
 
-              {/* Horizontal Digital Permit Card */}
-              <div
-                className="rmed-keep-light badge-print-card w-full rounded-2xl overflow-hidden border-2 border-[#e2bc4b] bg-[#0c2342] text-white shadow-xl"
-                style={{
-                  backgroundImage: 'linear-gradient(145deg, #102d54 0%, #0a1e39 60%, #08182e 100%)',
-                }}
-              >
-                <div className="px-4 py-2.5 flex items-center justify-between border-b border-[#e2bc4b]/35">
-                  <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
-                    <RmedLogo variant="light" size="badgeSm" />
-                  </div>
-                  <div className="text-left" dir="ltr">
-                    <div className="text-[10px] font-extrabold tracking-[0.18em] text-[#e8c65c] uppercase">
-                      NEWKAIRO • VEHICLE SAFETY PERMIT
-                    </div>
-                    <div className="text-[11px] font-mono font-bold text-white">
-                      CODE: {displayCode}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-4 flex flex-col sm:flex-row items-stretch gap-4">
-                  {/* Driver Photo + Scannable QR */}
-                  <div className="flex sm:flex-col items-center justify-center gap-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => vd.driverPhoto && openVehicleLightbox(qrVehicleEntry, vd, vd.driverPhoto)}
-                      className={`w-24 h-24 rounded-xl overflow-hidden border-2 border-[#e2bc4b] bg-[#123057] flex items-center justify-center ${
-                        vd.driverPhoto ? 'cursor-pointer hover:scale-105 transition-transform' : ''
-                      }`}
-                    >
-                      {vd.driverPhoto ? (
-                        <SafePortraitImg
-                          src={vd.driverPhoto}
-                          alt={vd.driverName || 'صورة السائق'}
-                          className="w-full h-full object-cover"
-                          fallbackClassName="w-10 h-10 text-[#e8c65c]"
-                        />
-                      ) : (
-                        <UserCheck className="w-10 h-10 text-[#e8c65c]" />
-                      )}
-                    </button>
-
-                    <div
-                      ref={vehicleQrWrapRef}
-                      className="bg-white rounded-xl p-2 flex flex-col items-center justify-center border border-[#e2bc4b]"
-                    >
-                      <QRCodeSVG
-                        value={qrPayload}
-                        size={96}
-                        level="M"
-                        includeMargin={false}
-                        bgColor="#ffffff"
-                        fgColor="#0b1f3b"
-                      />
-                      <span className="text-[9px] font-mono font-extrabold text-[#0b1f3b] mt-1">
-                        {displayCode}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Separated Vehicle & License Details */}
-                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2.5">
-                    <div>
-                      <div className="text-[11px] text-[#e8c65c] font-bold">اسم السائق</div>
-                      <div className="text-lg font-extrabold text-white truncate">
-                        {vd.driverName || 'غير محدد'}
-                      </div>
-                      <div className="mt-1 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 bg-[#e5be49] text-[#0a1f3c] text-xs font-extrabold">
-                        <Car className="w-3.5 h-3.5" />
-                        <span>{vd.vehicleType || 'غير محدد'}</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="rounded-xl border border-[#e2bc4b]/45 bg-[#123057]/75 p-2.5">
-                        <div className="text-[10px] text-[#e8c65c] font-bold">انتهاء رخصة القيادة</div>
-                        <div className="flex items-center justify-between gap-2 mt-1">
-                          <span className="font-mono text-xs font-extrabold text-white" dir="ltr">
-                            {vd.driverLicenseExpiry || '—'}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${driverBadge.cls}`}>
-                            {driverBadge.label}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="rounded-xl border border-[#e2bc4b]/45 bg-[#123057]/75 p-2.5">
-                        <div className="text-[10px] text-[#e8c65c] font-bold">انتهاء رخصة المركبة</div>
-                        <div className="flex items-center justify-between gap-2 mt-1">
-                          <span className="font-mono text-xs font-extrabold text-white" dir="ltr">
-                            {vd.vehicleLicenseExpiry || '—'}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${vehicleBadge.cls}`}>
-                            {vehicleBadge.label}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {induction.checked && induction.attended ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          تم حضور محاضرة التوعية
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
-                          <ShieldAlert className="w-3.5 h-3.5" />
-                          السائق غير مسجل في محاضرة التوعية والسلامة
-                        </span>
-                      )}
-                      {qrVehicleEntry.contractor && (
-                        <span className="px-2.5 py-1 rounded-xl bg-white/10 border border-white/15 text-xs text-slate-100">
-                          {qrVehicleEntry.contractor}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  className="px-3 py-1.5 text-center text-[9px] font-extrabold tracking-wider text-[#0a1f3c] uppercase"
-                  style={{
-                    background: 'linear-gradient(90deg, #d8ab2f 0%, #f5d878 50%, #d8ab2f 100%)',
-                  }}
-                  dir="ltr"
-                >
-                  RMED V3 HSE MANAGEMENT SYSTEM • NEWKAIRO PROJECT
-                </div>
-              </div>
+              <UnifiedSafetyPermitCard
+                data={permitData}
+                qrWrapRef={vehicleQrWrapRef}
+                onPhotoClick={() =>
+                  permitData.personPhoto && openVehicleLightbox(qrVehicleEntry, vd, permitData.personPhoto)
+                }
+              />
 
               <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => handleDownloadVehicleQrPng(qrVehicleEntry, vd)}
+                  onClick={() => handleDownloadVehicleQrPng(permitData)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
@@ -18969,7 +19126,32 @@ export function PortalModuleView({
         const eqStatus = ld.equipStatus || normalizeLiftingEquipStatus(viewingLiftingEquipEntry.status);
         const calDays = daysUntil(ld.calibrationExpiryDate);
         const opDays = daysUntil(ld.operatorLicenseExpiry);
-        const qrPayload = `${window.location.origin}/?equipment=${encodeURIComponent(ld.equipmentCode)}&type=${encodeURIComponent(ld.equipmentType)}&comp=${encodeURIComponent(ld.companyName)}&ton=${encodeURIComponent(ld.tonnage)}&mfg=${encodeURIComponent(ld.manufacturer)}&model=${encodeURIComponent(ld.model)}&brand=${encodeURIComponent(ld.brand)}&opLic=${encodeURIComponent(ld.operatorLicenseNumber)}&calCert=${encodeURIComponent(ld.calibrationCertNumber)}&calExp=${encodeURIComponent(ld.calibrationExpiryDate)}&insp=${encodeURIComponent(ld.inspectorName)}&status=${eqStatus}`;
+        const leInduction = checkDriverInduction(
+          viewingLiftingEquipEntry.operatorName || viewingLiftingEquipEntry.workerName,
+          viewingLiftingEquipEntry.workerCode,
+        );
+        const permitData = resolveSafetyPermitCardData(
+          'lifting_equipment',
+          {
+            ...(viewingLiftingEquipEntry as unknown as Record<string, unknown>),
+            equipmentCode: ld.equipmentCode,
+            operatorPhoto: ld.operatorPhoto,
+          },
+          {
+            code: ld.equipmentCode,
+            personName:
+              viewingLiftingEquipEntry.operatorName ||
+              viewingLiftingEquipEntry.workerName ||
+              viewingLiftingEquipEntry.operator ||
+              '',
+            equipmentType: ld.equipmentType,
+            contractor: ld.companyName || viewingLiftingEquipEntry.contractor,
+            status: eqStatus,
+            inductionAttended: leInduction.checked && leInduction.attended,
+            inductionDetail: leInduction.detail,
+            extraWorkers: workers,
+          },
+        );
 
         return (
           <div
@@ -18981,7 +19163,7 @@ export function PortalModuleView({
               onClick={(e) => e.stopPropagation()}
             >
               {/* Top Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+              <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
                 <div className="flex items-center gap-3">
                   <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
                     <RmedLogo variant="light" size="badgeSm" />
@@ -19002,7 +19184,7 @@ export function PortalModuleView({
                 <div className="no-print flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleDownloadLiftingEquipQrPng(viewingLiftingEquipEntry, ld)}
+                    onClick={() => handleDownloadLiftingEquipQrPng(permitData)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
@@ -19027,88 +19209,75 @@ export function PortalModuleView({
               </div>
 
               <div className="p-6 space-y-5 overflow-y-auto">
-                {/* Summary Specs + QR Card */}
-                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
-                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">كود المعدة والنوع</div>
-                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
-                        {ld.equipmentCode}
-                      </div>
-                      <div className="text-xs font-bold text-sky-200 mt-1">{ld.equipmentType}</div>
-                      <div className="text-xs font-mono text-amber-200 mt-1">
-                        الحمولة: {ld.tonnage ? `${ld.tonnage} طن` : '—'}
-                      </div>
-                    </div>
+                {/* Unified Print-Friendly Safety Permit Card */}
+                <UnifiedSafetyPermitCard
+                  data={permitData}
+                  qrWrapRef={liftingEquipQrWrapRef}
+                  onPhotoClick={() =>
+                    permitData.personPhoto &&
+                    openLiftingEquipLightbox(viewingLiftingEquipEntry, ld, permitData.personPhoto)
+                  }
+                />
 
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">الشركة والفاحص والمصنّع</div>
-                      <div className="text-xs font-extrabold text-white mt-1">
-                        الشركة: {ld.companyName || 'غير محدد'}
-                      </div>
-                      <div className="text-xs text-slate-200 mt-1">
-                        الفاحص: {ld.inspectorName || 'غير محدد'}
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-1">
-                        {[ld.manufacturer, ld.brand, ld.model].filter(Boolean).join(' · ') || '—'}
-                      </div>
+                {/* Summary Specs */}
+                <div className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">كود المعدة والنوع</div>
+                    <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                      {ld.equipmentCode}
                     </div>
-
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">الحالة والتراخيص</div>
-                      <div className="mt-1.5">
-                        {eqStatus === 'Fail' ? (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
-                            مرفوض
-                          </span>
-                        ) : eqStatus === 'InProgress' ? (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
-                            صيانة
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
-                            مقبول
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-300 font-mono mt-2" dir="ltr">
-                        رخصة المشغل: {ld.operatorLicenseNumber || '—'}{' '}
-                        {ld.operatorLicenseExpiry ? (
-                          <span className={opDays !== null && opDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
-                            ({ld.operatorLicenseExpiry})
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="text-[11px] text-slate-300 font-mono mt-1" dir="ltr">
-                        المعايرة: {ld.calibrationCertNumber || '—'}{' '}
-                        {ld.calibrationExpiryDate ? (
-                          <span className={calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
-                            ({ld.calibrationDate || '—'} → {ld.calibrationExpiryDate})
-                          </span>
-                        ) : null}
-                      </div>
+                    <div className="text-xs font-bold text-sky-200 mt-1">{ld.equipmentType}</div>
+                    <div className="text-xs font-mono text-amber-200 mt-1">
+                      الحمولة: {ld.tonnage ? `${ld.tonnage} طن` : '—'}
                     </div>
                   </div>
 
-                  {/* Scannable QR Card */}
-                  <div
-                    ref={liftingEquipQrWrapRef}
-                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
-                  >
-                    <QRCodeSVG
-                      value={qrPayload}
-                      size={92}
-                      level="M"
-                      includeMargin={false}
-                      bgColor="#ffffff"
-                      fgColor="#0b1f3b"
-                    />
-                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
-                      {ld.equipmentCode}
-                    </span>
-                    <span className="text-[9px] font-bold text-slate-600 text-center">
-                      NEWKAIRO · {ld.equipmentType.split('(')[0].trim()}
-                    </span>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الشركة والفاحص والمصنّع</div>
+                    <div className="text-xs font-extrabold text-white mt-1">
+                      الشركة: {ld.companyName || 'غير محدد'}
+                    </div>
+                    <div className="text-xs text-slate-200 mt-1">
+                      الفاحص: {ld.inspectorName || 'غير محدد'}
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-1">
+                      {[ld.manufacturer, ld.brand, ld.model].filter(Boolean).join(' · ') || '—'}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الحالة والتراخيص</div>
+                    <div className="mt-1.5">
+                      {eqStatus === 'Fail' ? (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                          مرفوض
+                        </span>
+                      ) : eqStatus === 'InProgress' ? (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                          صيانة
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                          مقبول
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono mt-2" dir="ltr">
+                      رخصة المشغل: {ld.operatorLicenseNumber || '—'}{' '}
+                      {ld.operatorLicenseExpiry ? (
+                        <span className={opDays !== null && opDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                          ({ld.operatorLicenseExpiry})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono mt-1" dir="ltr">
+                      المعايرة: {ld.calibrationCertNumber || '—'}{' '}
+                      {ld.calibrationExpiryDate ? (
+                        <span className={calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                          ({ld.calibrationDate || '—'} → {ld.calibrationExpiryDate})
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -19461,7 +19630,29 @@ export function PortalModuleView({
           viewingHeavyEquipEntry.workerCode,
           viewingHeavyEquipEntry.workerName,
         );
-        const qrPayload = `${window.location.origin}/?heavy=${encodeURIComponent(hd.equipmentCode)}&serial=${encodeURIComponent(hd.serialNumber)}&type=${encodeURIComponent(hd.equipmentType)}&comp=${encodeURIComponent(hd.companyName)}&mfg=${encodeURIComponent(hd.manufacturer)}&model=${encodeURIComponent(hd.model)}&brand=${encodeURIComponent(hd.brand)}&opLic=${encodeURIComponent(hd.operatorLicenseNumber)}&calCert=${encodeURIComponent(hd.calibrationCertNumber)}&calExp=${encodeURIComponent(hd.calibrationExpiryDate)}&insp=${encodeURIComponent(hd.inspectorName)}&status=${eqStatus}`;
+        const permitData = resolveSafetyPermitCardData(
+          'heavy_equipment',
+          {
+            ...(viewingHeavyEquipEntry as unknown as Record<string, unknown>),
+            equipmentCode: hd.equipmentCode,
+            serialNumber: hd.serialNumber,
+            operatorPhoto: hd.operatorPhoto,
+          },
+          {
+            code: hd.equipmentCode,
+            personName:
+              viewingHeavyEquipEntry.operatorName ||
+              viewingHeavyEquipEntry.workerName ||
+              viewingHeavyEquipEntry.operator ||
+              '',
+            equipmentType: hd.equipmentType,
+            contractor: hd.companyName || viewingHeavyEquipEntry.contractor,
+            status: eqStatus,
+            inductionAttended: opInduction.attended,
+            inductionDetail: opInduction.detail,
+            extraWorkers: workers,
+          },
+        );
 
         return (
           <div
@@ -19473,7 +19664,7 @@ export function PortalModuleView({
               onClick={(e) => e.stopPropagation()}
             >
               {/* Top Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
+              <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/15 bg-slate-950/40">
                 <div className="flex items-center gap-3">
                   <div className="bg-white border border-[#e2bc4b] rounded-lg px-2.5 py-1 shrink-0">
                     <RmedLogo variant="light" size="badgeSm" />
@@ -19494,7 +19685,7 @@ export function PortalModuleView({
                 <div className="no-print flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleDownloadHeavyEquipQrPng(viewingHeavyEquipEntry, hd)}
+                    onClick={() => handleDownloadHeavyEquipQrPng(permitData)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
@@ -19519,9 +19710,19 @@ export function PortalModuleView({
               </div>
 
               <div className="p-6 space-y-5 overflow-y-auto">
+                {/* Unified Print-Friendly Safety Permit Card */}
+                <UnifiedSafetyPermitCard
+                  data={permitData}
+                  qrWrapRef={heavyEquipQrWrapRef}
+                  onPhotoClick={() =>
+                    permitData.personPhoto &&
+                    openHeavyEquipLightbox(viewingHeavyEquipEntry, hd, permitData.personPhoto)
+                  }
+                />
+
                 {/* Operator Induction Status Banner */}
                 {opInduction.attended ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-xs font-extrabold">
+                  <div className="no-print flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-xs font-extrabold">
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-300" />
                       <span>تم حضور محاضرة التوعية</span>
@@ -19531,94 +19732,71 @@ export function PortalModuleView({
                     )}
                   </div>
                 ) : (
-                  <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-rose-500/25 border border-rose-400/65 text-rose-100 text-xs font-extrabold">
+                  <div className="no-print flex items-center gap-2 px-4 py-3 rounded-2xl bg-rose-500/25 border border-rose-400/65 text-rose-100 text-xs font-extrabold">
                     <ShieldAlert className="w-4 h-4 shrink-0 text-rose-300" />
                     <span>تنبيه: المشغل غير مسجل في محاضرة التوعية والسلامة</span>
                   </div>
                 )}
 
-                {/* Summary Specs + QR Card */}
-                <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 items-stretch">
-                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">كود المعدة والسيريال والنوع</div>
-                      <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
-                        {hd.equipmentCode}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-300 mt-0.5" dir="ltr">
-                        SN: {hd.serialNumber || '—'}
-                      </div>
-                      <div className="text-xs font-bold text-sky-200 mt-1">{hd.equipmentType}</div>
+                {/* Summary Specs */}
+                <div className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">كود المعدة والسيريال والنوع</div>
+                    <div className="text-base font-extrabold font-mono text-white mt-1" dir="ltr">
+                      {hd.equipmentCode}
                     </div>
-
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">الشركة والفاحص والمصنّع</div>
-                      <div className="text-xs font-extrabold text-white mt-1">
-                        الشركة: {hd.companyName || 'غير محدد'}
-                      </div>
-                      <div className="text-xs text-slate-200 mt-1">
-                        الفاحص: {hd.inspectorName || 'غير محدد'}
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-1">
-                        {[hd.manufacturer, hd.brand, hd.model].filter(Boolean).join(' · ') || '—'}
-                      </div>
+                    <div className="text-[11px] font-mono text-slate-300 mt-0.5" dir="ltr">
+                      SN: {hd.serialNumber || '—'}
                     </div>
+                    <div className="text-xs font-bold text-sky-200 mt-1">{hd.equipmentType}</div>
+                  </div>
 
-                    <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
-                      <div className="text-[11px] text-amber-300 font-bold">الحالة والتراخيص</div>
-                      <div className="mt-1.5">
-                        {eqStatus === 'Fail' ? (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
-                            مرفوض
-                          </span>
-                        ) : eqStatus === 'InProgress' ? (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
-                            صيانة
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
-                            مقبول
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-300 font-mono mt-2" dir="ltr">
-                        رخصة المشغل: {hd.operatorLicenseNumber || '—'}{' '}
-                        {hd.operatorLicenseExpiry ? (
-                          <span className={opDays !== null && opDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
-                            ({hd.operatorLicenseExpiry})
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="text-[11px] text-slate-300 font-mono mt-1" dir="ltr">
-                        المعايرة: {hd.calibrationCertNumber || '—'}{' '}
-                        {hd.calibrationExpiryDate ? (
-                          <span className={calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
-                            ({hd.calibrationDate || '—'} → {hd.calibrationExpiryDate})
-                          </span>
-                        ) : null}
-                      </div>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الشركة والفاحص والمصنّع</div>
+                    <div className="text-xs font-extrabold text-white mt-1">
+                      الشركة: {hd.companyName || 'غير محدد'}
+                    </div>
+                    <div className="text-xs text-slate-200 mt-1">
+                      الفاحص: {hd.inspectorName || 'غير محدد'}
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-1">
+                      {[hd.manufacturer, hd.brand, hd.model].filter(Boolean).join(' · ') || '—'}
                     </div>
                   </div>
 
-                  {/* Scannable QR Card */}
-                  <div
-                    ref={heavyEquipQrWrapRef}
-                    className="bg-white rounded-2xl p-3 flex flex-col items-center justify-center border-2 border-[#e2bc4b] text-[#0b1f3b]"
-                  >
-                    <QRCodeSVG
-                      value={qrPayload}
-                      size={92}
-                      level="M"
-                      includeMargin={false}
-                      bgColor="#ffffff"
-                      fgColor="#0b1f3b"
-                    />
-                    <span className="text-[11px] font-mono font-extrabold mt-1.5" dir="ltr">
-                      {hd.equipmentCode}
-                    </span>
-                    <span className="text-[9px] font-bold text-slate-600 text-center">
-                      NEWKAIRO · {hd.equipmentType}
-                    </span>
+                  <div className="bg-slate-950/50 border border-white/15 rounded-2xl p-4">
+                    <div className="text-[11px] text-amber-300 font-bold">الحالة والتراخيص</div>
+                    <div className="mt-1.5">
+                      {eqStatus === 'Fail' ? (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-rose-500/25 border border-rose-400/55 text-rose-100 text-xs font-bold">
+                          مرفوض
+                        </span>
+                      ) : eqStatus === 'InProgress' ? (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-amber-500/25 border border-amber-400/55 text-amber-200 text-xs font-bold">
+                          صيانة
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-3 py-1 rounded-xl bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-xs font-bold">
+                          مقبول
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono mt-2" dir="ltr">
+                      رخصة المشغل: {hd.operatorLicenseNumber || '—'}{' '}
+                      {hd.operatorLicenseExpiry ? (
+                        <span className={opDays !== null && opDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                          ({hd.operatorLicenseExpiry})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono mt-1" dir="ltr">
+                      المعايرة: {hd.calibrationCertNumber || '—'}{' '}
+                      {hd.calibrationExpiryDate ? (
+                        <span className={calDays !== null && calDays <= 30 ? 'text-rose-300' : 'text-emerald-200'}>
+                          ({hd.calibrationDate || '—'} → {hd.calibrationExpiryDate})
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 

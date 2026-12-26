@@ -1028,6 +1028,304 @@ export function resolveOperatorPhoto(
   return '';
 }
 
+export interface SafetyPermitCardData {
+  moduleKey: 'vehicles' | 'heavy_equipment' | 'lifting_equipment';
+  headerTitle: string;
+  code: string;
+  personName: string;
+  personPhoto: string;
+  equipmentType: string;
+  plateOrAssetLabel: string;
+  plateOrAssetCode: string;
+  phone: string;
+  inductionDate: string;
+  inductionAttended: boolean;
+  contractor: string;
+  approved: boolean;
+  statusLabelAr: string;
+  statusLabelEn: string;
+  qrUrl: string;
+}
+
+const PERMIT_HEADER_TITLES: Record<'vehicles' | 'heavy_equipment' | 'lifting_equipment', string> = {
+  vehicles: 'NEWKAIRO • VEHICLE SAFETY PERMIT',
+  heavy_equipment: 'NEWKAIRO • HEAVY EQUIPMENT PERMIT',
+  lifting_equipment: 'NEWKAIRO • LIFTING EQUIPMENT PERMIT',
+};
+
+function getCachedRowsByPrefix(
+  innerPrefix: string,
+): Array<{ id: string; data: Record<string, unknown> }> {
+  if (typeof localStorage === 'undefined') return [];
+  const rows: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const seen = new Set<string>();
+  try {
+    const prefix = 'rmed_ro_cache_v2:';
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const inner = k.slice(prefix.length);
+      if (!inner.startsWith(innerPrefix)) continue;
+      const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+      if (!Array.isArray(cached)) continue;
+      for (const item of cached) {
+        if (!item || !item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        rows.push(item);
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage safely
+  }
+  return rows;
+}
+
+function findCachedWorkerForPermit(
+  record: Record<string, unknown>,
+  parsedExtra: Record<string, unknown>,
+  extraWorkers?: Array<{
+    id?: string;
+    code?: string;
+    workerId?: string;
+    nationalId?: string;
+    legacyId?: string;
+    name?: string;
+    nameEn?: string;
+    phone?: string;
+    hireDate?: string;
+    photoUrl?: string;
+  }>,
+): { phone: string; inductionDate: string; found: boolean } {
+  const pickList = (keys: string[]): string[] => {
+    const out: string[] = [];
+    for (const k of keys) {
+      const a = String(record[k] ?? '').trim();
+      const b = String(parsedExtra[k] ?? '').trim();
+      if (a && !out.includes(a)) out.push(a);
+      if (b && !out.includes(b)) out.push(b);
+    }
+    return out;
+  };
+  const idSet = new Set(
+    pickList(['workerId', 'driverId', 'workerCode', 'employeeCode', 'empCode', 'nationalId', 'nid', 'legacyId'])
+      .map((s) => s.toLowerCase())
+      .filter(Boolean),
+  );
+  const nameSet = new Set(
+    pickList(['driverName', 'operatorName', 'operator', 'workerName', 'employeeName'])
+      .map(normPhotoLookupText)
+      .filter((s) => s.length >= 2),
+  );
+  if (idSet.size === 0 && nameSet.size === 0) return { phone: '', inductionDate: '', found: false };
+
+  let phone = '';
+  let inductionDate = '';
+  let found = false;
+
+  const takeDate = (raw: unknown): string => {
+    const d = normalizeDateStr(raw);
+    return d || '';
+  };
+
+  if (Array.isArray(extraWorkers) && extraWorkers.length > 0) {
+    const matched = extraWorkers.find((w) => {
+      const wIds = [w.id, w.code, w.workerId, w.nationalId, w.legacyId]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (wIds.some((id) => idSet.has(id))) return true;
+      const wNames = [w.name, w.nameEn].map(normPhotoLookupText).filter(Boolean);
+      return wNames.some((nm) => nameSet.has(nm));
+    });
+    if (matched) {
+      found = true;
+      if (!phone && matched.phone) phone = String(matched.phone).trim();
+      if (!inductionDate && matched.hireDate) inductionDate = takeDate(matched.hireDate);
+    }
+  }
+
+  const cachedWorkers = getCachedRowsByPrefix('v3:migCol:workers:');
+  for (const row of cachedWorkers) {
+    const d = row.data || {};
+    const wIds = [row.id, d.code, d.workerCode, d.employeeCode, d.empCode, d.workerId, d.employeeId, d.nationalId, d.nid, d.legacyId, d._legacyDocId]
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean);
+    const wNames = [d.name, d.nameEn, d.fullName, d.workerName, d.employeeName]
+      .map(normPhotoLookupText)
+      .filter(Boolean);
+    const isMatch = wIds.some((id) => idSet.has(id)) || wNames.some((nm) => nameSet.has(nm));
+    if (!isMatch) continue;
+    found = true;
+    if (!phone) {
+      phone = asStr(pick(d, ['phone', 'driverPhone', 'operatorPhone', 'mobile', 'contactNumber', 'tel']), 40);
+    }
+    if (!inductionDate) {
+      inductionDate = takeDate(pick(d, ['inductionDate', 'orientationDate', 'safetyDate', 'hireDate', 'date']));
+    }
+    if (phone && inductionDate) break;
+  }
+
+  // Also inspect v3:migCol:induction:* (0 Reads)
+  const cachedInduction = getCachedRowsByPrefix('v3:migCol:induction:');
+  for (const row of cachedInduction) {
+    const d = row.data || {};
+    const wIds = [d.code, d.workerCode, d.employeeCode, d.empCode, d.workerId, d.employeeId, d.nationalId, d.nid, d.legacyId]
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean);
+    const wNames = [d.name, d.workerName, d.employeeName, d.traineeName, d.fullName]
+      .map(normPhotoLookupText)
+      .filter(Boolean);
+    const isMatch = wIds.some((id) => idSet.has(id)) || wNames.some((nm) => nameSet.has(nm));
+    if (!isMatch) continue;
+    found = true;
+    if (!phone) {
+      phone = asStr(pick(d, ['phone', 'mobile', 'contactNumber', 'tel']), 40);
+    }
+    const indDate = takeDate(pick(d, ['inductionDate', 'date', 'lectureDate', 'createdAt']));
+    if (indDate) {
+      inductionDate = indDate;
+      break;
+    }
+  }
+
+  return { phone, inductionDate, found };
+}
+
+/**
+ * Builds the unified, print-friendly Safety Permit Card payload for
+ * `vehicles`, `heavy_equipment`, and `lifting_equipment` with **0 extra Reads**.
+ */
+export function resolveSafetyPermitCardData(
+  moduleKey: 'vehicles' | 'heavy_equipment' | 'lifting_equipment',
+  record: Record<string, unknown>,
+  options: {
+    code: string;
+    personName: string;
+    equipmentType: string;
+    contractor?: string;
+    status?: string;
+    inductionAttended?: boolean;
+    inductionDetail?: string;
+    extraWorkers?: Array<{
+      id?: string;
+      code?: string;
+      workerId?: string;
+      nationalId?: string;
+      legacyId?: string;
+      name?: string;
+      nameEn?: string;
+      phone?: string;
+      hireDate?: string;
+      photoUrl?: string;
+    }>;
+  },
+): SafetyPermitCardData {
+  let parsedExtra: Record<string, unknown> = {};
+  if (typeof record.extraJson === 'string' && record.extraJson.trim()) {
+    try {
+      const p = JSON.parse(record.extraJson) as unknown;
+      if (p && typeof p === 'object') parsedExtra = p as Record<string, unknown>;
+    } catch {
+      // Ignore malformed extraJson
+    }
+  }
+
+  const cleanCode = String(options.code || record.reference || record.itemCode || record.id || '').trim() || '—';
+  const personPhoto = resolveOperatorPhoto(
+    {
+      ...record,
+      ...parsedExtra,
+      driverName: options.personName || record.driverName || parsedExtra.driverName,
+      operatorName: options.personName || record.operatorName || parsedExtra.operatorName,
+    },
+    options.extraWorkers,
+  );
+
+  // Plate / Asset Code priority list (record + extraJson)
+  const plateFields = [
+    'plateNumber',
+    'vehicleNumber',
+    'plateNo',
+    'carNumber',
+    'equipmentNumber',
+    'assetCode',
+    'serialNumber',
+    'plate',
+    'code',
+    'equipmentCode',
+    'serial',
+    'itemCode',
+    'reference',
+  ];
+  let plateOrAssetCode = '';
+  for (const field of plateFields) {
+    const val = String(record[field] ?? parsedExtra[field] ?? '').trim();
+    if (val) {
+      plateOrAssetCode = val;
+      break;
+    }
+  }
+  if (!plateOrAssetCode) plateOrAssetCode = cleanCode;
+
+  // Phone priority list (record + extraJson -> local cache fallback)
+  const phoneFields = ['phone', 'driverPhone', 'operatorPhone', 'mobile', 'contactNumber', 'tel'];
+  let phone = '';
+  for (const field of phoneFields) {
+    const val = String(record[field] ?? parsedExtra[field] ?? '').trim();
+    if (val) {
+      phone = val;
+      break;
+    }
+  }
+
+  // Induction date from record/extraJson or passed detail
+  let inductionDate =
+    normalizeDateStr(record.inductionDate ?? parsedExtra.inductionDate) ||
+    (options.inductionDetail?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || '');
+
+  const cachedMatch = findCachedWorkerForPermit(
+    {
+      ...record,
+      driverName: options.personName || record.driverName || parsedExtra.driverName,
+      operatorName: options.personName || record.operatorName || parsedExtra.operatorName,
+    },
+    parsedExtra,
+    options.extraWorkers,
+  );
+  if (!phone && cachedMatch.phone) phone = cachedMatch.phone;
+  if (!inductionDate && cachedMatch.inductionDate) inductionDate = cachedMatch.inductionDate;
+
+  const inductionAttended = Boolean(options.inductionAttended || (cachedMatch.found && cachedMatch.inductionDate));
+
+  const rawStatus = String(options.status || record.status || 'Pass').trim();
+  const approved = rawStatus !== 'Fail' && rawStatus !== 'InProgress';
+  const statusLabelAr =
+    rawStatus === 'Fail' ? 'مرفوض' : rawStatus === 'InProgress' ? 'تحت الصيانة' : 'فحص فني معتمد';
+  const statusLabelEn =
+    rawStatus === 'Fail' ? 'REJECTED' : rawStatus === 'InProgress' ? 'MAINTENANCE' : 'APPROVED';
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const qrUrl = `${origin}/?code=${encodeURIComponent(cleanCode)}`;
+
+  return {
+    moduleKey,
+    headerTitle: PERMIT_HEADER_TITLES[moduleKey],
+    code: cleanCode,
+    personName: options.personName.trim() || 'غير محدد',
+    personPhoto,
+    equipmentType: options.equipmentType.trim() || 'غير محدد',
+    plateOrAssetLabel: moduleKey === 'vehicles' ? 'رقم اللوحة / المركبة' : 'كود / رقم المعدة',
+    plateOrAssetCode,
+    phone,
+    inductionDate,
+    inductionAttended,
+    contractor: String(options.contractor || record.contractor || '').trim(),
+    approved,
+    statusLabelAr,
+    statusLabelEn,
+    qrUrl,
+  };
+}
+
 export function mapMigratedPortalDoc(
   module: PortalModuleId,
   sourceCol: string,
@@ -1130,6 +1428,20 @@ export function mapMigratedPortalDoc(
     avatar: safeImg(raw.avatar) || undefined,
     workerPhoto: safeImg(raw.workerPhoto) || undefined,
     idCardPhoto: safeImg(raw.idCardPhoto) || undefined,
+    plateNumber: asStr(pick(raw, ['plateNumber', 'plateNo', 'plate']), 60) || undefined,
+    vehicleNumber: asStr(pick(raw, ['vehicleNumber', 'carNumber']), 60) || undefined,
+    plateNo: asStr(pick(raw, ['plateNo']), 60) || undefined,
+    carNumber: asStr(pick(raw, ['carNumber']), 60) || undefined,
+    equipmentNumber: asStr(pick(raw, ['equipmentNumber']), 60) || undefined,
+    assetCode: asStr(pick(raw, ['assetCode']), 60) || undefined,
+    serialNumber: asStr(pick(raw, ['serialNumber', 'serialNo', 'serial']), 80) || undefined,
+    plate: asStr(pick(raw, ['plate']), 60) || undefined,
+    phone: asStr(pick(raw, ['phone', 'mobile', 'contactNumber', 'tel']), 40) || undefined,
+    driverPhone: asStr(pick(raw, ['driverPhone']), 40) || undefined,
+    operatorPhone: asStr(pick(raw, ['operatorPhone']), 40) || undefined,
+    mobile: asStr(pick(raw, ['mobile']), 40) || undefined,
+    contactNumber: asStr(pick(raw, ['contactNumber']), 40) || undefined,
+    inductionDate: normalizeDateStr(pick(raw, ['inductionDate', 'orientationDate', 'safetyDate'])) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
   };
