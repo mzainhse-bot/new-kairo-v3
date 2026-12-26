@@ -860,81 +860,297 @@ export const OPERATOR_PHOTO_FIELDS = [
   'idCardPhoto',
 ] as const;
 
-function normPhotoLookupText(val: unknown): string {
+export function normalizeArabicName(val: unknown): string {
   return String(val ?? '')
     .trim()
     .toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/\u0640/g, '') // tatweel
+    .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
-    .replace(/[\u064B-\u065F]/g, '')
-    .replace(/\s+/g, ' ');
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[\u064B-\u065F\u0670]/g, '') // tashkeel
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function getCachedWorkerRowsForPhotoLookup(): Array<{ id: string; data: Record<string, unknown> }> {
-  if (typeof localStorage === 'undefined') return [];
-  const rows: Array<{ id: string; data: Record<string, unknown> }> = [];
+function normPhotoLookupText(val: unknown): string {
+  return normalizeArabicName(val);
+}
+
+function compactArabicName(norm: string): string {
+  return norm.replace(/\s+/g, '');
+}
+
+/**
+ * Smart normalized Arabic name match (0 false positives on single names):
+ * - Exact normalized match
+ * - Space-insensitive match (e.g. "عبد الله" vs "عبدالله")
+ * - Token-prefix / subset match when shorter name has >= 2 tokens
+ *   (e.g. "محمد شحات سعد" matches "محمد شحات سعد احمد")
+ */
+function arabicNamesMatch(aNorm: string, bNorm: string): boolean {
+  if (!aNorm || !bNorm || aNorm.length < 2 || bNorm.length < 2) return false;
+  if (aNorm === bNorm) return true;
+  const aCompact = compactArabicName(aNorm);
+  const bCompact = compactArabicName(bNorm);
+  if (aCompact === bCompact) return true;
+
+  const aTokens = aNorm.split(' ').filter(Boolean);
+  const bTokens = bNorm.split(' ').filter(Boolean);
+  const [shorter, longer] = aTokens.length <= bTokens.length ? [aTokens, bTokens] : [bTokens, aTokens];
+  if (shorter.length >= 2) {
+    // Ordered prefix match: "محمد شحات سعد" matches "محمد شحات سعد علي"
+    const isPrefix = shorter.every((tok, idx) => longer[idx] === tok);
+    if (isPrefix) return true;
+    // If shorter has >= 3 tokens, allow full token-inclusion match regardless of spacing/extra middle name
+    if (shorter.length >= 3) {
+      const longerSet = new Set(longer);
+      if (shorter.every((tok) => longerSet.has(tok))) return true;
+    }
+  }
+  return false;
+}
+
+const PERMIT_PHONE_FIELDS = [
+  'phone',
+  'driverPhone',
+  'operatorPhone',
+  'mobile',
+  'contactNumber',
+  'tel',
+  'phoneNumber',
+  'driverMobile',
+  'operatorMobile',
+] as const;
+
+const PERMIT_INDUCTION_FIELDS = [
+  'inductionDate',
+  'awarenessDate',
+  'trainingDate',
+  'orientationDate',
+  'safetyDate',
+  'lectureDate',
+] as const;
+
+type PermitWorkerLike = {
+  id?: string;
+  docId?: string;
+  code?: string;
+  workerId?: string;
+  nationalId?: string;
+  legacyId?: string;
+  name?: string;
+  nameEn?: string;
+  phone?: string;
+  hireDate?: string;
+  inductionDate?: string;
+  awarenessDate?: string;
+  trainingDate?: string;
+  orientationDate?: string;
+  photoUrl?: string;
+  photo?: string;
+  driverPhoto?: string;
+  operatorPhoto?: string;
+};
+
+interface CachedLookupRow {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+function getAllCachedWorkerRows(extraWorkers?: PermitWorkerLike[]): CachedLookupRow[] {
+  const rows: CachedLookupRow[] = [];
   const seen = new Set<string>();
+  const pushRow = (id: string, data: Record<string, unknown> | null | undefined) => {
+    if (!data || typeof data !== 'object') return;
+    const key = (id || String(data.code || data.workerCode || data.nationalId || data.name || '')).trim().toLowerCase();
+    if (!key) return;
+    // Allow merge even if same id appears across snapshot (compact) and full migCol doc:
+    // Use composite key that keeps richer row first when pushed before compact ones.
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push({ id: id || key, data });
+  };
+
+  // 1) In-memory workers passed from React state (usually richest & freshest)
+  if (Array.isArray(extraWorkers)) {
+    for (const w of extraWorkers) {
+      if (!w) continue;
+      pushRow(String(w.docId || w.id || w.code || ''), w as unknown as Record<string, unknown>);
+    }
+  }
+
+  if (typeof localStorage === 'undefined') return rows;
+
   try {
     const prefix = 'rmed_ro_cache_v2:';
+    // 2) Full migrated worker docs & collection caches (contain full phone, photoUrl, inductionDate)
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
       if (!k || !k.startsWith(prefix)) continue;
       const inner = k.slice(prefix.length);
-      if (!inner.startsWith('v3:migCol:workers:')) continue;
-      const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
-      if (!Array.isArray(cached)) continue;
-      for (const item of cached) {
-        if (!item || !item.id || seen.has(item.id)) continue;
-        seen.add(item.id);
-        rows.push(item);
+      if (inner.startsWith('v3:migCol:workers:')) {
+        const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+        if (!Array.isArray(cached)) continue;
+        for (const item of cached) {
+          if (item?.id && item?.data) pushRow(item.id, item.data);
+        }
+      } else if (inner.startsWith('v3:migDoc:workers:')) {
+        const cached = peekCache<{ id?: string; data?: Record<string, unknown> }>(inner);
+        if (cached?.id && cached?.data) pushRow(cached.id, cached.data);
+      } else if (inner.startsWith('workerPrivate:')) {
+        const cached = peekCache<Record<string, unknown>>(inner);
+        if (cached) pushRow(String(cached.docId || cached.id || cached.code || inner), cached);
+      } else if (inner.startsWith('qr:')) {
+        const cached = peekCache<{ worker?: Record<string, unknown> | null }>(inner);
+        if (cached?.worker) {
+          pushRow(String(cached.worker.docId || cached.worker.id || cached.worker.code || inner), cached.worker);
+        }
+      }
+    }
+
+    // 3) Dashboard snapshot, migrated bundles, paged workers, and compact snapshot (0 extra reads)
+    const workerLists: unknown[] = [
+      peekCache<{ workers?: unknown[] }>('dashboard:initialSnapshot:v3')?.workers,
+      peekCache<{ workers?: unknown[] }>('v3:migratedBundle:clinic:v2')?.workers,
+      peekCache<{ workers?: unknown[] }>('v3:migratedBundle:noclinic:v2')?.workers,
+      peekCache<unknown[]>('v3:migPage:workers:15:v1'),
+      peekCache<unknown[]>('v3:migPage:workers:25:v1'),
+      peekCache<CompactPublicSnapshot>('v3:compactSnapshot:v1')?.workers,
+    ];
+    for (const list of workerLists) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const w = item as Record<string, unknown>;
+        pushRow(String(w.docId || w.id || w.code || ''), w);
       }
     }
   } catch {
     // Ignore restricted localStorage safely
   }
+
   return rows;
 }
 
-/**
- * Resolves a valid driver/operator photo URL or base64 data URL from any vehicle/equipment record.
- * Order:
- *  1) Record top-level fields & parsed `extraJson` across all standard photo keys.
- *  2) 0-read lookup inside cached workers (`v3:migCol:workers:*`) and optional in-memory `workers`
- *     matching `workerId`, `driverId`, `workerCode`, `nationalId`, or `driverName`/`operatorName`.
- */
-export function resolveOperatorPhoto(
-  record: Record<string, unknown> | null | undefined,
-  extraWorkers?: Array<{
-    id?: string;
-    code?: string;
-    workerId?: string;
-    nationalId?: string;
-    legacyId?: string;
-    name?: string;
-    nameEn?: string;
-    photoUrl?: string;
-  }>,
-): string {
-  if (!record || typeof record !== 'object') return '';
+function getAllCachedInductionRows(): CachedLookupRow[] {
+  const rows: CachedLookupRow[] = [];
+  const seen = new Set<string>();
+  const pushRow = (id: string, data: Record<string, unknown> | null | undefined) => {
+    if (!data || typeof data !== 'object') return;
+    const key = (id || `${String(data.workerCode || data.code || '')}|${String(data.workerName || data.name || '')}|${String(data.date || '')}`).toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    rows.push({ id: id || key, data });
+  };
 
-  let parsedExtra: Record<string, unknown> = {};
-  if (typeof record.extraJson === 'string' && record.extraJson.trim()) {
-    try {
-      const p = JSON.parse(record.extraJson) as unknown;
-      if (p && typeof p === 'object') parsedExtra = p as Record<string, unknown>;
-    } catch {
-      // Ignore malformed extraJson
+  if (typeof localStorage === 'undefined') return rows;
+
+  try {
+    // 1) Unified induction collection cache (`v3:migCol:induction:*`)
+    for (const item of getCachedRowsByPrefix('v3:migCol:induction:')) {
+      pushRow(item.id, item.data);
     }
+
+    // 2) Dashboard snapshot & migrated bundles (`portalEntries` + `records`)
+    const snapKeys = [
+      'dashboard:initialSnapshot:v3',
+      'v3:migratedBundle:clinic:v2',
+      'v3:migratedBundle:noclinic:v2',
+    ];
+    for (const sk of snapKeys) {
+      const snap = peekCache<{
+        portalEntries?: Array<Record<string, unknown>>;
+        records?: Array<Record<string, unknown>>;
+      }>(sk);
+      if (snap?.portalEntries && Array.isArray(snap.portalEntries)) {
+        for (const e of snap.portalEntries) {
+          if (e && e.module === 'induction') pushRow(String(e.id || ''), e);
+        }
+      }
+      if (snap?.records && Array.isArray(snap.records)) {
+        for (const r of snap.records) {
+          if (r && r.kind === 'training') pushRow(String(r.id || ''), r);
+        }
+      }
+    }
+
+    // 3) Local synced training links cache
+    const localRaw = localStorage.getItem('rmed_worker_training_links_v1');
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const r of parsed) {
+          if (r && typeof r === 'object') {
+            const rec = r as Record<string, unknown>;
+            pushRow(String(rec.id || ''), rec);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted localStorage safely
   }
 
-  for (const field of OPERATOR_PHOTO_FIELDS) {
-    const direct = safeImg(record[field]);
-    if (direct) return direct;
-    const nested = safeImg(parsedExtra[field]);
-    if (nested) return nested;
-  }
+  return rows;
+}
 
+function getLocalVehicleMediaPhotoFallback(
+  record: Record<string, unknown>,
+  parsedExtra: Record<string, unknown>,
+  nameCandidates: Set<string>,
+): string {
+  if (typeof localStorage === 'undefined') return '';
+  try {
+    const raw = localStorage.getItem('rmed_vehicle_media_v1');
+    if (!raw) return '';
+    const map = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+    if (!map || typeof map !== 'object') return '';
+    const keyCandidates = [
+      record.id,
+      record.reference,
+      record.itemCode,
+      record.code,
+      parsedExtra.code,
+      parsedExtra.plateNumber,
+    ]
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    for (const k of keyCandidates) {
+      const hit = map[k];
+      if (!hit) continue;
+      for (const f of OPERATOR_PHOTO_FIELDS) {
+        const img = safeImg(hit[f]);
+        if (img) return img;
+      }
+    }
+    if (nameCandidates.size > 0) {
+      for (const hit of Object.values(map)) {
+        if (!hit || typeof hit !== 'object') continue;
+        const dName = normPhotoLookupText(hit.driverName || hit.operatorName);
+        if (!dName) continue;
+        if (Array.from(nameCandidates).some((cand) => arabicNamesMatch(cand, dName))) {
+          for (const f of OPERATOR_PHOTO_FIELDS) {
+            const img = safeImg(hit[f]);
+            if (img) return img;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed localStorage
+  }
+  return '';
+}
+
+function extractLookupIdentities(
+  record: Record<string, unknown>,
+  parsedExtra: Record<string, unknown>,
+): { idCandidates: Set<string>; nameCandidates: Set<string> } {
   const pickTxt = (keys: string[]): string[] => {
     const out: string[] = [];
     for (const k of keys) {
@@ -945,59 +1161,48 @@ export function resolveOperatorPhoto(
     }
     return out;
   };
-
   const idCandidates = new Set(
-    pickTxt(['workerId', 'driverId', 'workerCode', 'employeeCode', 'empCode', 'nationalId', 'nid', 'legacyId'])
+    pickTxt([
+      'workerId',
+      'driverId',
+      'operatorId',
+      'workerCode',
+      'employeeCode',
+      'empCode',
+      'nationalId',
+      'nid',
+      'idNumber',
+      'legacyId',
+    ])
       .map((s) => s.toLowerCase())
       .filter(Boolean),
   );
   const nameCandidates = new Set(
-    pickTxt(['driverName', 'operatorName', 'operator', 'workerName', 'employeeName'])
+    pickTxt(['driverName', 'operatorName', 'operator', 'workerName', 'employeeName', 'driver', 'name'])
       .map(normPhotoLookupText)
       .filter((s) => s.length >= 2),
   );
+  return { idCandidates, nameCandidates };
+}
 
-  if (idCandidates.size === 0 && nameCandidates.size === 0) return '';
-
-  // 1) Check optional in-memory workers list first (0 reads)
-  if (Array.isArray(extraWorkers) && extraWorkers.length > 0) {
-    for (const w of extraWorkers) {
-      const wPhoto = safeImg(w.photoUrl);
-      if (!wPhoto) continue;
-      const wIds = [w.id, w.code, w.workerId, w.nationalId, w.legacyId]
-        .map((x) => String(x || '').trim().toLowerCase())
-        .filter(Boolean);
-      if (wIds.some((id) => idCandidates.has(id))) return wPhoto;
-    }
-    for (const w of extraWorkers) {
-      const wPhoto = safeImg(w.photoUrl);
-      if (!wPhoto) continue;
-      const wNames = [w.name, w.nameEn].map(normPhotoLookupText).filter(Boolean);
-      if (wNames.some((nm) => nameCandidates.has(nm))) return wPhoto;
-    }
-  }
-
-  // 2) Fallback to 0-read localStorage workers cache (`v3:migCol:workers:*`)
-  const cachedWorkers = getCachedWorkerRowsForPhotoLookup();
-  for (const row of cachedWorkers) {
-    const d = row.data || {};
-    const wPhoto = (() => {
-      for (const field of OPERATOR_PHOTO_FIELDS) {
-        const hit = safeImg(d[field]);
-        if (hit) return hit;
-      }
-      return '';
-    })();
-    if (!wPhoto) continue;
-
+function rowMatchesIdentity(
+  rowId: string,
+  d: Record<string, unknown>,
+  idCandidates: Set<string>,
+  nameCandidates: Set<string>,
+): 'id' | 'name' | null {
+  if (idCandidates.size > 0) {
     const wIds = [
-      row.id,
+      rowId,
+      d.id,
+      d.docId,
       d.code,
       d.workerCode,
       d.employeeCode,
       d.empCode,
       d.workerId,
       d.employeeId,
+      d.driverId,
       d.nationalId,
       d.nid,
       d.idNumber,
@@ -1006,27 +1211,244 @@ export function resolveOperatorPhoto(
     ]
       .map((x) => String(x || '').trim().toLowerCase())
       .filter(Boolean);
-    if (wIds.some((id) => idCandidates.has(id))) return wPhoto;
+    if (wIds.some((id) => idCandidates.has(id))) return 'id';
+  }
+  if (nameCandidates.size > 0) {
+    const wNames = [d.name, d.nameEn, d.fullName, d.workerName, d.employeeName, d.driverName, d.operatorName, d.traineeName]
+      .map(normPhotoLookupText)
+      .filter((s) => s.length >= 2);
+    for (const nm of wNames) {
+      for (const cand of nameCandidates) {
+        if (arabicNamesMatch(cand, nm)) return 'name';
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a valid driver/operator photo URL or base64 data URL from any vehicle/equipment record.
+ * Order (0 extra Firestore reads):
+ *  1) Record top-level fields & parsed `extraJson` across all standard photo keys.
+ *  2) Local `rmed_vehicle_media_v1` cache.
+ *  3) ALL cached workers (`extraWorkers`, `v3:migCol:workers:*`, `v3:migDoc:workers:*`,
+ *     `dashboard:initialSnapshot:v3`, `v3:compactSnapshot:v1`, migrated bundles, `workerPrivate:*`, `qr:*`)
+ *     matching IDs first, then normalized Arabic name (including prefix/token subset match).
+ */
+export function resolveOperatorPhoto(
+  record: Record<string, unknown> | null | undefined,
+  extraWorkers?: PermitWorkerLike[],
+): string {
+  if (!record || typeof record !== 'object') return '';
+  const parsedExtra = parseExtraJsonRecord(record.extraJson);
+
+  for (const field of OPERATOR_PHOTO_FIELDS) {
+    const direct = safeImg(record[field]);
+    if (direct) return direct;
+    const nested = safeImg(parsedExtra[field]);
+    if (nested) return nested;
   }
 
-  for (const row of cachedWorkers) {
-    const d = row.data || {};
-    const wPhoto = (() => {
-      for (const field of OPERATOR_PHOTO_FIELDS) {
-        const hit = safeImg(d[field]);
-        if (hit) return hit;
-      }
-      return '';
-    })();
-    if (!wPhoto) continue;
+  const { idCandidates, nameCandidates } = extractLookupIdentities(record, parsedExtra);
 
-    const wNames = [d.name, d.nameEn, d.fullName, d.workerName, d.employeeName]
-      .map(normPhotoLookupText)
-      .filter(Boolean);
-    if (wNames.some((nm) => nameCandidates.has(nm))) return wPhoto;
+  const localVehiclePhoto = getLocalVehicleMediaPhotoFallback(record, parsedExtra, nameCandidates);
+  if (localVehiclePhoto) return localVehiclePhoto;
+
+  if (idCandidates.size === 0 && nameCandidates.size === 0) return '';
+
+  const allWorkers = getAllCachedWorkerRows(extraWorkers);
+  const pickRowPhoto = (d: Record<string, unknown>): string => {
+    for (const field of OPERATOR_PHOTO_FIELDS) {
+      const hit = safeImg(d[field]);
+      if (hit) return hit;
+    }
+    return '';
+  };
+
+  // Pass 1: exact ID match (highest precision)
+  if (idCandidates.size > 0) {
+    for (const row of allWorkers) {
+      const wPhoto = pickRowPhoto(row.data);
+      if (!wPhoto) continue;
+      if (rowMatchesIdentity(row.id, row.data, idCandidates, new Set()) === 'id') {
+        return wPhoto;
+      }
+    }
+  }
+
+  // Pass 2: normalized Arabic name match (supports "محمد شحات سعد" -> "محمد شحات سعد احمد")
+  if (nameCandidates.size > 0) {
+    for (const row of allWorkers) {
+      const wPhoto = pickRowPhoto(row.data);
+      if (!wPhoto) continue;
+      if (rowMatchesIdentity(row.id, row.data, new Set(), nameCandidates) === 'name') {
+        return wPhoto;
+      }
+    }
   }
 
   return '';
+}
+
+export interface VehicleOperatorDetails {
+  phone: string;
+  inductionDate: string;
+  inductionFromRealSource: boolean;
+  personPhoto: string;
+  matchedWorker: boolean;
+  matchedInduction: boolean;
+}
+
+/**
+ * Unified 0-read resolver for vehicle / heavy equipment / lifting equipment operator details:
+ * - Phone: checks `record` & `extraJson` (`phone`, `driverPhone`, `operatorPhone`, `mobile`,
+ *   `contactNumber`, `tel`, `phoneNumber`, `driverMobile`, `operatorMobile`), then ALL cached workers
+ *   and inductions by ID or normalized Arabic name.
+ * - Induction Date: checks explicit fields (`inductionDate`, `awarenessDate`, `trainingDate`,
+ *   `orientationDate`, `safetyDate`, `lectureDate`), then cached inductions (`v3:migCol:induction:*`,
+ *   snapshots, bundles, `rmed_worker_training_links_v1`), then cached workers (including `hireDate`),
+ *   then `options.inductionDetail`, and finally `record.date` / `extraJson.date`.
+ * - Driver/Operator Photo: delegates to `resolveOperatorPhoto` with normalized Arabic name fallback.
+ */
+export function resolveVehicleOperatorDetails(
+  record: Record<string, unknown> | null | undefined,
+  extraWorkers?: PermitWorkerLike[],
+  options?: {
+    personName?: string;
+    inductionDetail?: string;
+  },
+): VehicleOperatorDetails {
+  if (!record || typeof record !== 'object') {
+    return {
+      phone: '',
+      inductionDate: '',
+      inductionFromRealSource: false,
+      personPhoto: '',
+      matchedWorker: false,
+      matchedInduction: false,
+    };
+  }
+
+  const parsedExtra = parseExtraJsonRecord(record.extraJson);
+  const enrichedRecord: Record<string, unknown> = {
+    ...record,
+    ...(options?.personName
+      ? {
+          driverName: options.personName,
+          operatorName: options.personName,
+        }
+      : {}),
+  };
+
+  let phone = '';
+  for (const field of PERMIT_PHONE_FIELDS) {
+    const val = String(enrichedRecord[field] ?? parsedExtra[field] ?? '').trim();
+    if (val) {
+      phone = val;
+      break;
+    }
+  }
+
+  let inductionDate = '';
+  let inductionFromRealSource = false;
+  for (const field of PERMIT_INDUCTION_FIELDS) {
+    const d = normalizeDateStr(enrichedRecord[field] ?? parsedExtra[field]);
+    if (d) {
+      inductionDate = d;
+      inductionFromRealSource = true;
+      break;
+    }
+  }
+
+  const { idCandidates, nameCandidates } = extractLookupIdentities(enrichedRecord, parsedExtra);
+  let matchedWorker = false;
+  let matchedInduction = false;
+
+  if ((idCandidates.size > 0 || nameCandidates.size > 0) && (!phone || !inductionDate)) {
+    const allWorkers = getAllCachedWorkerRows(extraWorkers);
+    for (const row of allWorkers) {
+      const m = rowMatchesIdentity(row.id, row.data, idCandidates, nameCandidates);
+      if (!m) continue;
+      matchedWorker = true;
+      if (!phone) {
+        const wPhone = asStr(pick(row.data, [...PERMIT_PHONE_FIELDS]), 40);
+        if (wPhone) phone = wPhone;
+      }
+      if (!inductionDate) {
+        const wInd = normalizeDateStr(pick(row.data, [...PERMIT_INDUCTION_FIELDS]));
+        if (wInd) {
+          inductionDate = wInd;
+          inductionFromRealSource = true;
+        }
+      }
+      if (phone && inductionDate) break;
+    }
+
+    const allInductions = getAllCachedInductionRows();
+    for (const row of allInductions) {
+      const m = rowMatchesIdentity(row.id, row.data, idCandidates, nameCandidates);
+      if (!m) continue;
+      matchedInduction = true;
+      if (!phone) {
+        const iPhone = asStr(pick(row.data, [...PERMIT_PHONE_FIELDS]), 40);
+        if (iPhone) phone = iPhone;
+      }
+      if (!inductionDate) {
+        const iDate = normalizeDateStr(pick(row.data, [...PERMIT_INDUCTION_FIELDS, 'date', 'createdAt']));
+        if (iDate) {
+          inductionDate = iDate;
+          inductionFromRealSource = true;
+        }
+      }
+      if (phone && inductionDate) break;
+    }
+
+    // Fallback to worker `hireDate` when no explicit induction record date exists
+    if (!inductionDate && matchedWorker) {
+      for (const row of allWorkers) {
+        if (!rowMatchesIdentity(row.id, row.data, idCandidates, nameCandidates)) continue;
+        const hd = normalizeDateStr(pick(row.data, ['hireDate', 'date']));
+        if (hd) {
+          inductionDate = hd;
+          inductionFromRealSource = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!inductionDate && options?.inductionDetail) {
+    const matchedDate = options.inductionDetail.match(/\d{4}-\d{2}-\d{2}/)?.[0] || '';
+    if (matchedDate) {
+      inductionDate = matchedDate;
+      inductionFromRealSource = true;
+    }
+  }
+
+  // Final fallback requested by spec: record.date / extraJson.date
+  if (!inductionDate) {
+    const fallbackDate = normalizeDateStr(enrichedRecord.date ?? parsedExtra.date);
+    if (fallbackDate) inductionDate = fallbackDate;
+  }
+
+  const personPhoto = resolveOperatorPhoto(
+    {
+      ...enrichedRecord,
+      ...parsedExtra,
+      driverName: options?.personName || enrichedRecord.driverName || parsedExtra.driverName,
+      operatorName: options?.personName || enrichedRecord.operatorName || parsedExtra.operatorName,
+    },
+    extraWorkers,
+  );
+
+  return {
+    phone,
+    inductionDate,
+    inductionFromRealSource,
+    personPhoto,
+    matchedWorker,
+    matchedInduction,
+  };
 }
 
 export interface SafetyPermitCardData {
@@ -1347,116 +1769,6 @@ function getCachedRowsByPrefix(
   return rows;
 }
 
-function findCachedWorkerForPermit(
-  record: Record<string, unknown>,
-  parsedExtra: Record<string, unknown>,
-  extraWorkers?: Array<{
-    id?: string;
-    code?: string;
-    workerId?: string;
-    nationalId?: string;
-    legacyId?: string;
-    name?: string;
-    nameEn?: string;
-    phone?: string;
-    hireDate?: string;
-    photoUrl?: string;
-  }>,
-): { phone: string; inductionDate: string; found: boolean } {
-  const pickList = (keys: string[]): string[] => {
-    const out: string[] = [];
-    for (const k of keys) {
-      const a = String(record[k] ?? '').trim();
-      const b = String(parsedExtra[k] ?? '').trim();
-      if (a && !out.includes(a)) out.push(a);
-      if (b && !out.includes(b)) out.push(b);
-    }
-    return out;
-  };
-  const idSet = new Set(
-    pickList(['workerId', 'driverId', 'workerCode', 'employeeCode', 'empCode', 'nationalId', 'nid', 'legacyId'])
-      .map((s) => s.toLowerCase())
-      .filter(Boolean),
-  );
-  const nameSet = new Set(
-    pickList(['driverName', 'operatorName', 'operator', 'workerName', 'employeeName'])
-      .map(normPhotoLookupText)
-      .filter((s) => s.length >= 2),
-  );
-  if (idSet.size === 0 && nameSet.size === 0) return { phone: '', inductionDate: '', found: false };
-
-  let phone = '';
-  let inductionDate = '';
-  let found = false;
-
-  const takeDate = (raw: unknown): string => {
-    const d = normalizeDateStr(raw);
-    return d || '';
-  };
-
-  if (Array.isArray(extraWorkers) && extraWorkers.length > 0) {
-    const matched = extraWorkers.find((w) => {
-      const wIds = [w.id, w.code, w.workerId, w.nationalId, w.legacyId]
-        .map((x) => String(x || '').trim().toLowerCase())
-        .filter(Boolean);
-      if (wIds.some((id) => idSet.has(id))) return true;
-      const wNames = [w.name, w.nameEn].map(normPhotoLookupText).filter(Boolean);
-      return wNames.some((nm) => nameSet.has(nm));
-    });
-    if (matched) {
-      found = true;
-      if (!phone && matched.phone) phone = String(matched.phone).trim();
-      if (!inductionDate && matched.hireDate) inductionDate = takeDate(matched.hireDate);
-    }
-  }
-
-  const cachedWorkers = getCachedRowsByPrefix('v3:migCol:workers:');
-  for (const row of cachedWorkers) {
-    const d = row.data || {};
-    const wIds = [row.id, d.code, d.workerCode, d.employeeCode, d.empCode, d.workerId, d.employeeId, d.nationalId, d.nid, d.legacyId, d._legacyDocId]
-      .map((x) => String(x || '').trim().toLowerCase())
-      .filter(Boolean);
-    const wNames = [d.name, d.nameEn, d.fullName, d.workerName, d.employeeName]
-      .map(normPhotoLookupText)
-      .filter(Boolean);
-    const isMatch = wIds.some((id) => idSet.has(id)) || wNames.some((nm) => nameSet.has(nm));
-    if (!isMatch) continue;
-    found = true;
-    if (!phone) {
-      phone = asStr(pick(d, ['phone', 'driverPhone', 'operatorPhone', 'mobile', 'contactNumber', 'tel']), 40);
-    }
-    if (!inductionDate) {
-      inductionDate = takeDate(pick(d, ['inductionDate', 'orientationDate', 'safetyDate', 'hireDate', 'date']));
-    }
-    if (phone && inductionDate) break;
-  }
-
-  // Also inspect v3:migCol:induction:* (0 Reads)
-  const cachedInduction = getCachedRowsByPrefix('v3:migCol:induction:');
-  for (const row of cachedInduction) {
-    const d = row.data || {};
-    const wIds = [d.code, d.workerCode, d.employeeCode, d.empCode, d.workerId, d.employeeId, d.nationalId, d.nid, d.legacyId]
-      .map((x) => String(x || '').trim().toLowerCase())
-      .filter(Boolean);
-    const wNames = [d.name, d.workerName, d.employeeName, d.traineeName, d.fullName]
-      .map(normPhotoLookupText)
-      .filter(Boolean);
-    const isMatch = wIds.some((id) => idSet.has(id)) || wNames.some((nm) => nameSet.has(nm));
-    if (!isMatch) continue;
-    found = true;
-    if (!phone) {
-      phone = asStr(pick(d, ['phone', 'mobile', 'contactNumber', 'tel']), 40);
-    }
-    const indDate = takeDate(pick(d, ['inductionDate', 'date', 'lectureDate', 'createdAt']));
-    if (indDate) {
-      inductionDate = indDate;
-      break;
-    }
-  }
-
-  return { phone, inductionDate, found };
-}
-
 /**
  * Builds the unified, print-friendly Safety Permit Card payload for
  * `vehicles`, `heavy_equipment`, and `lifting_equipment` with **0 extra Reads**.
@@ -1486,25 +1798,19 @@ export function resolveSafetyPermitCardData(
     }>;
   },
 ): SafetyPermitCardData {
-  let parsedExtra: Record<string, unknown> = {};
-  if (typeof record.extraJson === 'string' && record.extraJson.trim()) {
-    try {
-      const p = JSON.parse(record.extraJson) as unknown;
-      if (p && typeof p === 'object') parsedExtra = p as Record<string, unknown>;
-    } catch {
-      // Ignore malformed extraJson
-    }
-  }
+  const parsedExtra = parseExtraJsonRecord(record.extraJson);
 
   const cleanCode = String(options.code || record.reference || record.itemCode || record.id || '').trim() || '—';
-  const personPhoto = resolveOperatorPhoto(
-    {
-      ...record,
-      ...parsedExtra,
-      driverName: options.personName || record.driverName || parsedExtra.driverName,
-      operatorName: options.personName || record.operatorName || parsedExtra.operatorName,
-    },
-    options.extraWorkers,
+  const operatorDetails = resolveVehicleOperatorDetails(record, options.extraWorkers, {
+    personName: options.personName,
+    inductionDetail: options.inductionDetail,
+  });
+  const personPhoto = operatorDetails.personPhoto;
+  const phone = operatorDetails.phone;
+  const inductionDate = operatorDetails.inductionDate;
+  const inductionAttended = Boolean(
+    options.inductionAttended ||
+      (operatorDetails.inductionFromRealSource && (operatorDetails.matchedInduction || operatorDetails.matchedWorker || inductionDate)),
   );
 
   // Plate / Asset Code priority list (record + extraJson)
@@ -1532,36 +1838,6 @@ export function resolveSafetyPermitCardData(
     }
   }
   if (!plateOrAssetCode) plateOrAssetCode = cleanCode;
-
-  // Phone priority list (record + extraJson -> local cache fallback)
-  const phoneFields = ['phone', 'driverPhone', 'operatorPhone', 'mobile', 'contactNumber', 'tel'];
-  let phone = '';
-  for (const field of phoneFields) {
-    const val = String(record[field] ?? parsedExtra[field] ?? '').trim();
-    if (val) {
-      phone = val;
-      break;
-    }
-  }
-
-  // Induction date from record/extraJson or passed detail
-  let inductionDate =
-    normalizeDateStr(record.inductionDate ?? parsedExtra.inductionDate) ||
-    (options.inductionDetail?.match(/\d{4}-\d{2}-\d{2}/)?.[0] || '');
-
-  const cachedMatch = findCachedWorkerForPermit(
-    {
-      ...record,
-      driverName: options.personName || record.driverName || parsedExtra.driverName,
-      operatorName: options.personName || record.operatorName || parsedExtra.operatorName,
-    },
-    parsedExtra,
-    options.extraWorkers,
-  );
-  if (!phone && cachedMatch.phone) phone = cachedMatch.phone;
-  if (!inductionDate && cachedMatch.inductionDate) inductionDate = cachedMatch.inductionDate;
-
-  const inductionAttended = Boolean(options.inductionAttended || (cachedMatch.found && cachedMatch.inductionDate));
 
   const rawStatus = String(options.status || record.status || 'Pass').trim();
   const approved = rawStatus !== 'Fail' && rawStatus !== 'InProgress';
@@ -1703,12 +1979,12 @@ export function mapMigratedPortalDoc(
     assetCode: asStr(pick(raw, ['assetCode']), 60) || undefined,
     serialNumber: asStr(pick(raw, ['serialNumber', 'serialNo', 'serial']), 80) || undefined,
     plate: asStr(pick(raw, ['plate']), 60) || undefined,
-    phone: asStr(pick(raw, ['phone', 'mobile', 'contactNumber', 'tel']), 40) || undefined,
-    driverPhone: asStr(pick(raw, ['driverPhone']), 40) || undefined,
-    operatorPhone: asStr(pick(raw, ['operatorPhone']), 40) || undefined,
-    mobile: asStr(pick(raw, ['mobile']), 40) || undefined,
+    phone: asStr(pick(raw, ['phone', 'driverPhone', 'operatorPhone', 'mobile', 'contactNumber', 'tel', 'phoneNumber', 'driverMobile', 'operatorMobile']), 40) || undefined,
+    driverPhone: asStr(pick(raw, ['driverPhone', 'driverMobile']), 40) || undefined,
+    operatorPhone: asStr(pick(raw, ['operatorPhone', 'operatorMobile']), 40) || undefined,
+    mobile: asStr(pick(raw, ['mobile', 'phoneNumber']), 40) || undefined,
     contactNumber: asStr(pick(raw, ['contactNumber']), 40) || undefined,
-    inductionDate: normalizeDateStr(pick(raw, ['inductionDate', 'orientationDate', 'safetyDate'])) || undefined,
+    inductionDate: normalizeDateStr(pick(raw, ['inductionDate', 'awarenessDate', 'trainingDate', 'orientationDate', 'safetyDate', 'lectureDate'])) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
   };

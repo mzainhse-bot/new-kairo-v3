@@ -236,4 +236,82 @@
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+
+  /* A4 Landscape print stylesheet for Vehicle / Heavy Equipment / Lifting Equipment Safety Permit Cards */
+  @page permit-landscape {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  body.printing-permit-card,
+  html:has(body.printing-permit-card) {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-permit-card * {
+    visibility: hidden !important;
+  }
+
+  body.printing-permit-card .permit-print-card,
+  body.printing-permit-card .permit-print-card * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-permit-card .permit-print-host,
+  body.printing-permit-card .permit-print-shell,
+  body.printing-permit-card .permit-print-body {
+    position: static !important;
+    display: block !important;
+    inset: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    transform: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  body.printing-permit-card .permit-print-card {
+    page: permit-landscape;
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: 277mm !important;
+    max-width: 277mm !important;
+    min-height: 158mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border-radius: 16px !important;
+    border: 4px solid #0f2544 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    background: #ffffff !important;
+    z-index: 999999 !important;
+  }
+
+  body.printing-permit-card .permit-print-card svg {
+    width: 170px !important;
+    height: 170px !important;
+  }
 }

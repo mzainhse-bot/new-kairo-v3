@@ -70,6 +70,7 @@ import {
 import {
   resolveOperatorPhoto,
   resolveSafetyPermitCardData,
+  resolveVehicleOperatorDetails,
   type SafetyPermitCardData,
 } from '../lib/v3MigratedAdapter';
 import { DEFAULT_TABLE_PAGE_SIZE, peekCache } from '../lib/readOptimizer';
@@ -604,6 +605,29 @@ async function downloadSafetyPermitCardPng(
  * Single unified Print-Friendly Safety Permit Card component shared across
  * `vehicles`, `heavy_equipment`, and `lifting_equipment`.
  */
+function printPermitCardLandscape(): void {
+  document.body.classList.add('printing-permit-card');
+  const styleId = 'rmed-permit-landscape-page-style';
+  let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = styleId;
+    styleEl.textContent = '@media print { @page { size: A4 landscape; margin: 10mm; } }';
+    document.head.appendChild(styleEl);
+  }
+  const cleanup = () => {
+    document.body.classList.remove('printing-permit-card');
+    const existing = document.getElementById(styleId);
+    if (existing) existing.remove();
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  window.requestAnimationFrame(() => {
+    window.print();
+    window.setTimeout(cleanup, 3000);
+  });
+}
+
 function UnifiedSafetyPermitCard({
   data,
   qrWrapRef,
@@ -615,28 +639,28 @@ function UnifiedSafetyPermitCard({
 }) {
   return (
     <div
-      className="rmed-keep-light badge-print-card w-full rounded-2xl overflow-hidden border-[3px] border-[#0F2544] bg-[#FFFFFF] text-[#0F2544] shadow-xl print:shadow-none print:border-2"
+      className="rmed-keep-light permit-print-card w-full rounded-2xl overflow-hidden border-[3px] border-[#0F2544] bg-[#FFFFFF] text-[#0F2544] shadow-xl print:shadow-none"
       dir="ltr"
     >
       {/* Header (#0F2544) with gold divider (#EAB308) */}
-      <div className="bg-[#0F2544] border-b-[5px] border-[#EAB308] px-4 py-3 flex items-center justify-between gap-3">
+      <div className="bg-[#0F2544] border-b-[5px] border-[#EAB308] px-4 py-3 print:px-8 print:py-5 flex items-center justify-between gap-3">
         <div className="min-w-0 text-left" dir="ltr">
-          <div className="text-[11px] sm:text-xs font-extrabold tracking-[0.12em] text-[#FACC15] uppercase truncate">
+          <div className="text-[11px] sm:text-xs print:text-xl font-extrabold tracking-[0.12em] text-[#FACC15] uppercase truncate">
             {data.headerTitle}
           </div>
-          <div className="text-[11px] font-mono font-bold text-slate-100 mt-0.5">
+          <div className="text-[11px] print:text-base font-mono font-bold text-slate-100 mt-0.5">
             CODE: {data.code}
           </div>
         </div>
-        <div className="bg-white border-2 border-[#EAB308] rounded-lg px-2.5 py-1 shrink-0">
+        <div className="bg-white border-2 border-[#EAB308] rounded-lg px-2.5 py-1 print:px-4 print:py-2 shrink-0">
           <RmedLogo variant="light" size="badgeSm" />
         </div>
       </div>
 
       {/* Main Print-Friendly Pure White Body */}
-      <div className="p-4 bg-[#FFFFFF] grid grid-cols-1 md:grid-cols-[160px_1fr_132px] gap-4 items-center">
+      <div className="p-4 print:p-8 print:flex-1 bg-[#FFFFFF] grid grid-cols-1 md:grid-cols-[160px_1fr_132px] print:grid-cols-[260px_1fr_230px] gap-4 print:gap-8 items-center">
         {/* Left Column: CODE badge + Portrait + Name + Type */}
-        <div className="flex flex-col items-center text-center gap-2 md:border-r md:border-slate-200 md:pr-4">
+        <div className="flex flex-col items-center text-center gap-2 print:gap-3.5 md:border-r md:border-slate-200 md:pr-4 print:border-r-2 print:border-slate-200 print:pr-8">
           <span
             className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#0F2544] text-[#FACC15] font-mono text-[10px] font-extrabold tracking-wider"
             dir="ltr"
@@ -646,7 +670,7 @@ function UnifiedSafetyPermitCard({
           <button
             type="button"
             onClick={() => data.personPhoto && onPhotoClick?.()}
-            className={`w-28 h-28 rounded-xl overflow-hidden border-[3px] border-[#EAB308] bg-slate-100 flex items-center justify-center shrink-0 ${
+            className={`w-28 h-28 print:w-44 print:h-44 rounded-xl overflow-hidden border-[3px] print:border-4 border-[#EAB308] bg-slate-100 flex items-center justify-center shrink-0 ${
               data.personPhoto && onPhotoClick ? 'cursor-pointer hover:scale-[1.03] transition-transform' : ''
             }`}
           >
@@ -655,68 +679,68 @@ function UnifiedSafetyPermitCard({
                 src={data.personPhoto}
                 alt={data.personName}
                 className="w-full h-full object-cover"
-                fallbackClassName="w-12 h-12 text-slate-400"
+                fallbackClassName="w-12 h-12 print:w-20 print:h-20 text-slate-400"
               />
             ) : (
-              <UserCheck className="w-12 h-12 text-slate-400" />
+              <UserCheck className="w-12 h-12 print:w-20 print:h-20 text-slate-400" />
             )}
           </button>
           <div className="w-full" dir="rtl">
-            <div className="text-sm font-extrabold text-[#0F2544] leading-snug truncate" title={data.personName}>
+            <div className="text-sm print:text-xl font-extrabold text-[#0F2544] leading-snug truncate" title={data.personName}>
               {data.personName}
             </div>
-            <div className="mt-1 inline-flex items-center justify-center gap-1 max-w-full px-2.5 py-0.5 rounded-lg bg-[#FEF9C3] border border-[#EAB308] text-[#0F2544] text-[11px] font-extrabold">
+            <div className="mt-1 inline-flex items-center justify-center gap-1 max-w-full px-2.5 py-0.5 print:px-4 print:py-1.5 rounded-lg bg-[#FEF9C3] border border-[#EAB308] text-[#0F2544] text-[11px] print:text-base font-extrabold">
               <span className="truncate">{data.equipmentType}</span>
             </div>
           </div>
         </div>
 
         {/* Center Column: Plate/Asset Box + Phone + Induction Date */}
-        <div className="flex flex-col gap-2.5 min-w-0" dir="rtl">
-          <div className="rounded-xl border-2 border-[#EAB308] bg-[#FFFBEB] px-3.5 py-2.5 text-center">
-            <div className="text-[10px] font-extrabold text-amber-800">{data.plateOrAssetLabel}</div>
+        <div className="flex flex-col gap-2.5 print:gap-5 min-w-0" dir="rtl">
+          <div className="rounded-xl border-2 border-[#EAB308] bg-[#FFFBEB] px-3.5 py-2.5 print:px-6 print:py-4 text-center">
+            <div className="text-[10px] print:text-sm font-extrabold text-amber-800">{data.plateOrAssetLabel}</div>
             <div
-              className="text-lg sm:text-xl font-black font-mono text-[#0F2544] tracking-wide mt-0.5 break-all"
+              className="text-lg sm:text-xl print:text-4xl font-black font-mono text-[#0F2544] tracking-wide mt-0.5 break-all"
               dir="ltr"
             >
               {data.plateOrAssetCode || data.code}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 shrink-0">
-              <Phone className="w-3.5 h-3.5 text-[#0F2544]" />
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 print:px-5 print:py-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] print:text-base font-bold text-slate-600 shrink-0">
+              <Phone className="w-3.5 h-3.5 print:w-5 print:h-5 text-[#0F2544]" />
               <span>رقم الهاتف</span>
             </div>
-            <span className="font-mono text-sm font-extrabold text-[#0F2544]" dir="ltr">
+            <span className="font-mono text-sm print:text-2xl font-extrabold text-[#0F2544]" dir="ltr">
               {data.phone || '—'}
             </span>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 space-y-1.5">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 print:px-5 print:py-3.5 space-y-1.5 print:space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 shrink-0">
-                <Calendar className="w-3.5 h-3.5 text-[#0F2544]" />
+              <div className="flex items-center gap-1.5 text-[11px] print:text-base font-bold text-slate-600 shrink-0">
+                <Calendar className="w-3.5 h-3.5 print:w-5 print:h-5 text-[#0F2544]" />
                 <span>تاريخ التوعية</span>
               </div>
-              <span className="font-mono text-xs font-extrabold text-[#0F2544]" dir="ltr">
+              <span className="font-mono text-xs print:text-xl font-extrabold text-[#0F2544]" dir="ltr">
                 {data.inductionDate || '—'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               {data.inductionAttended ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold">
-                  <ShieldCheck className="w-3 h-3" />
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 print:px-3.5 print:py-1 rounded-md bg-emerald-600 text-white text-[10px] print:text-sm font-extrabold">
+                  <ShieldCheck className="w-3 h-3 print:w-4 print:h-4" />
                   تم الحضور / ATTENDED
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-extrabold">
-                  <ShieldAlert className="w-3 h-3" />
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 print:px-3.5 print:py-1 rounded-md bg-amber-600 text-white text-[10px] print:text-sm font-extrabold">
+                  <ShieldAlert className="w-3 h-3 print:w-4 print:h-4" />
                   غير مسجل / PENDING
                 </span>
               )}
               {data.contractor && (
-                <span className="text-[10px] font-bold text-slate-600 truncate max-w-[140px]">
+                <span className="text-[10px] print:text-sm font-bold text-slate-600 truncate max-w-[140px] print:max-w-[260px]">
                   {data.contractor}
                 </span>
               )}
@@ -728,7 +752,7 @@ function UnifiedSafetyPermitCard({
         <div className="flex flex-col items-center justify-center">
           <div
             ref={qrWrapRef}
-            className="bg-white rounded-xl p-2 border-2 border-[#0F2544] flex flex-col items-center justify-center shadow-xs"
+            className="bg-white rounded-xl p-2 print:p-3.5 border-2 print:border-[3px] border-[#0F2544] flex flex-col items-center justify-center shadow-xs"
           >
             <QRCodeSVG
               value={data.qrUrl}
@@ -738,7 +762,7 @@ function UnifiedSafetyPermitCard({
               bgColor="#FFFFFF"
               fgColor="#0F2544"
             />
-            <span className="text-[10px] font-mono font-extrabold text-[#0F2544] mt-1" dir="ltr">
+            <span className="text-[10px] print:text-sm font-mono font-extrabold text-[#0F2544] mt-1" dir="ltr">
               {data.code}
             </span>
           </div>
@@ -746,12 +770,12 @@ function UnifiedSafetyPermitCard({
       </div>
 
       {/* Footer (#FACC15) with #0F2544 text + APPROVED green badge */}
-      <div className="bg-[#FACC15] px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[10px] sm:text-[11px] font-extrabold tracking-wider text-[#0F2544] uppercase" dir="ltr">
+      <div className="bg-[#FACC15] px-4 py-2 print:px-8 print:py-3.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10px] sm:text-[11px] print:text-sm font-extrabold tracking-wider text-[#0F2544] uppercase" dir="ltr">
           RMED V3 HSE MANAGEMENT SYSTEM • NEWKAIRO PROJECT
         </span>
         <span
-          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-extrabold text-white ${
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 print:px-4 print:py-1.5 rounded-md text-[10px] print:text-sm font-extrabold text-white ${
             data.approved
               ? 'bg-emerald-700'
               : data.statusLabelEn === 'MAINTENANCE'
@@ -759,7 +783,7 @@ function UnifiedSafetyPermitCard({
                 : 'bg-rose-700'
           }`}
         >
-          {data.approved ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+          {data.approved ? <CheckCircle2 className="w-3 h-3 print:w-4 print:h-4" /> : <AlertTriangle className="w-3 h-3 print:w-4 print:h-4" />}
           {data.statusLabelAr} / {data.statusLabelEn}
         </span>
       </div>
@@ -18194,12 +18218,26 @@ export function PortalModuleView({
         const vd = extractVehicleData(qrVehicleEntry);
         const displayCode = qrVehicleEntry.reference || qrVehicleEntry.itemCode || qrVehicleEntry.id.slice(0, 10);
         const induction = checkDriverInduction(vd.driverName, qrVehicleEntry.workerCode);
+        const operatorDetails = resolveVehicleOperatorDetails(
+          {
+            ...(qrVehicleEntry as unknown as Record<string, unknown>),
+            driverName: vd.driverName,
+            driverPhoto: vd.driverPhoto,
+          },
+          workers,
+          {
+            personName: vd.driverName || qrVehicleEntry.operator || qrVehicleEntry.workerName || '',
+            inductionDetail: induction.detail,
+          },
+        );
         const permitData = resolveSafetyPermitCardData(
           'vehicles',
           {
             ...(qrVehicleEntry as unknown as Record<string, unknown>),
             driverName: vd.driverName,
-            driverPhoto: vd.driverPhoto,
+            driverPhoto: operatorDetails.personPhoto || vd.driverPhoto,
+            phone: operatorDetails.phone || qrVehicleEntry.phone,
+            inductionDate: operatorDetails.inductionDate || qrVehicleEntry.inductionDate,
           },
           {
             code: displayCode,
@@ -18207,7 +18245,9 @@ export function PortalModuleView({
             equipmentType: vd.vehicleType || qrVehicleEntry.subType || 'مركبة',
             contractor: qrVehicleEntry.contractor,
             status: qrVehicleEntry.status,
-            inductionAttended: induction.checked && induction.attended,
+            inductionAttended:
+              (induction.checked && induction.attended) ||
+              (operatorDetails.inductionFromRealSource && (operatorDetails.matchedInduction || operatorDetails.matchedWorker)),
             inductionDetail: induction.detail,
             extraWorkers: workers,
           },
@@ -18215,11 +18255,11 @@ export function PortalModuleView({
 
         return (
           <div
-            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            className="permit-print-host fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
             onClick={() => setQrVehicleEntry(null)}
           >
             <div
-              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full p-5 space-y-4 text-white shadow-2xl my-auto"
+              className="permit-print-shell bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-3xl w-full p-5 space-y-4 text-white shadow-2xl my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="no-print flex items-center justify-between border-b border-white/15 pb-3">
@@ -18240,13 +18280,15 @@ export function PortalModuleView({
                 </button>
               </div>
 
-              <UnifiedSafetyPermitCard
-                data={permitData}
-                qrWrapRef={vehicleQrWrapRef}
-                onPhotoClick={() =>
-                  permitData.personPhoto && openVehicleLightbox(qrVehicleEntry, vd, permitData.personPhoto)
-                }
-              />
+              <div className="permit-print-body">
+                <UnifiedSafetyPermitCard
+                  data={permitData}
+                  qrWrapRef={vehicleQrWrapRef}
+                  onPhotoClick={() =>
+                    permitData.personPhoto && openVehicleLightbox(qrVehicleEntry, vd, permitData.personPhoto)
+                  }
+                />
+              </div>
 
               <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-1">
                 <button
@@ -18259,7 +18301,7 @@ export function PortalModuleView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={printPermitCardLandscape}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
@@ -19124,24 +19166,38 @@ export function PortalModuleView({
           viewingLiftingEquipEntry.operatorName || viewingLiftingEquipEntry.workerName,
           viewingLiftingEquipEntry.workerCode,
         );
-        const permitData = resolveSafetyPermitCardData(
-          'lifting_equipment',
+        const lePersonName =
+          viewingLiftingEquipEntry.operatorName ||
+          viewingLiftingEquipEntry.workerName ||
+          viewingLiftingEquipEntry.operator ||
+          '';
+        const leOpDetails = resolveVehicleOperatorDetails(
           {
             ...(viewingLiftingEquipEntry as unknown as Record<string, unknown>),
             equipmentCode: ld.equipmentCode,
             operatorPhoto: ld.operatorPhoto,
           },
+          workers,
+          { personName: lePersonName, inductionDetail: leInduction.detail },
+        );
+        const permitData = resolveSafetyPermitCardData(
+          'lifting_equipment',
+          {
+            ...(viewingLiftingEquipEntry as unknown as Record<string, unknown>),
+            equipmentCode: ld.equipmentCode,
+            operatorPhoto: leOpDetails.personPhoto || ld.operatorPhoto,
+            phone: leOpDetails.phone || viewingLiftingEquipEntry.phone,
+            inductionDate: leOpDetails.inductionDate || viewingLiftingEquipEntry.inductionDate,
+          },
           {
             code: ld.equipmentCode,
-            personName:
-              viewingLiftingEquipEntry.operatorName ||
-              viewingLiftingEquipEntry.workerName ||
-              viewingLiftingEquipEntry.operator ||
-              '',
+            personName: lePersonName,
             equipmentType: ld.equipmentType,
             contractor: ld.companyName || viewingLiftingEquipEntry.contractor,
             status: eqStatus,
-            inductionAttended: leInduction.checked && leInduction.attended,
+            inductionAttended:
+              (leInduction.checked && leInduction.attended) ||
+              (leOpDetails.inductionFromRealSource && (leOpDetails.matchedInduction || leOpDetails.matchedWorker)),
             inductionDetail: leInduction.detail,
             extraWorkers: workers,
           },
@@ -19149,11 +19205,11 @@ export function PortalModuleView({
 
         return (
           <div
-            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            className="permit-print-host fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
             onClick={() => setViewingLiftingEquipEntry(null)}
           >
             <div
-              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              className="permit-print-shell bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Top Header */}
@@ -19186,11 +19242,11 @@ export function PortalModuleView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={printPermitCardLandscape}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
-                    طباعة البطاقة والتقرير
+                    طباعة بطاقة QR
                   </button>
                   <button
                     type="button"
@@ -19202,7 +19258,7 @@ export function PortalModuleView({
                 </div>
               </div>
 
-              <div className="p-6 space-y-5 overflow-y-auto">
+              <div className="permit-print-body p-6 space-y-5 overflow-y-auto">
                 {/* Unified Print-Friendly Safety Permit Card */}
                 <UnifiedSafetyPermitCard
                   data={permitData}
@@ -19624,25 +19680,40 @@ export function PortalModuleView({
           viewingHeavyEquipEntry.workerCode,
           viewingHeavyEquipEntry.workerName,
         );
-        const permitData = resolveSafetyPermitCardData(
-          'heavy_equipment',
+        const hePersonName =
+          viewingHeavyEquipEntry.operatorName ||
+          viewingHeavyEquipEntry.workerName ||
+          viewingHeavyEquipEntry.operator ||
+          '';
+        const heOpDetails = resolveVehicleOperatorDetails(
           {
             ...(viewingHeavyEquipEntry as unknown as Record<string, unknown>),
             equipmentCode: hd.equipmentCode,
             serialNumber: hd.serialNumber,
             operatorPhoto: hd.operatorPhoto,
           },
+          workers,
+          { personName: hePersonName, inductionDetail: opInduction.detail },
+        );
+        const permitData = resolveSafetyPermitCardData(
+          'heavy_equipment',
+          {
+            ...(viewingHeavyEquipEntry as unknown as Record<string, unknown>),
+            equipmentCode: hd.equipmentCode,
+            serialNumber: hd.serialNumber,
+            operatorPhoto: heOpDetails.personPhoto || hd.operatorPhoto,
+            phone: heOpDetails.phone || viewingHeavyEquipEntry.phone,
+            inductionDate: heOpDetails.inductionDate || viewingHeavyEquipEntry.inductionDate,
+          },
           {
             code: hd.equipmentCode,
-            personName:
-              viewingHeavyEquipEntry.operatorName ||
-              viewingHeavyEquipEntry.workerName ||
-              viewingHeavyEquipEntry.operator ||
-              '',
+            personName: hePersonName,
             equipmentType: hd.equipmentType,
             contractor: hd.companyName || viewingHeavyEquipEntry.contractor,
             status: eqStatus,
-            inductionAttended: opInduction.attended,
+            inductionAttended:
+              opInduction.attended ||
+              (heOpDetails.inductionFromRealSource && (heOpDetails.matchedInduction || heOpDetails.matchedWorker)),
             inductionDetail: opInduction.detail,
             extraWorkers: workers,
           },
@@ -19650,11 +19721,11 @@ export function PortalModuleView({
 
         return (
           <div
-            className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            className="permit-print-host fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
             onClick={() => setViewingHeavyEquipEntry(null)}
           >
             <div
-              className="bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
+              className="permit-print-shell bg-slate-900/90 backdrop-blur-xl border border-white/20 rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden text-white shadow-2xl my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Top Header */}
@@ -19687,11 +19758,11 @@ export function PortalModuleView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={printPermitCardLandscape}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-bold cursor-pointer"
                   >
                     <Printer className="w-4 h-4" />
-                    طباعة البطاقة والتقرير
+                    طباعة بطاقة QR
                   </button>
                   <button
                     type="button"
@@ -19703,7 +19774,7 @@ export function PortalModuleView({
                 </div>
               </div>
 
-              <div className="p-6 space-y-5 overflow-y-auto">
+              <div className="permit-print-body p-6 space-y-5 overflow-y-auto">
                 {/* Unified Print-Friendly Safety Permit Card */}
                 <UnifiedSafetyPermitCard
                   data={permitData}
