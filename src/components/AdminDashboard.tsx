@@ -680,6 +680,11 @@ export function AdminDashboard({
       Boolean(user.emailVerified) &&
       user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
   );
+  const canRunSupabaseMigration =
+    perms.isOwner ||
+    isOwnerOrAdmin ||
+    perms.canManageRolesAndDelete ||
+    user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
   const isEmployeeLiteMode = userRole === 'EMPLOYEE' && !isOwnerOrAdmin;
   useEffect(() => {
     let active = true;
@@ -948,7 +953,7 @@ export function AdminDashboard({
   ]);
 
   const handleMigrateToSupabase = useCallback(async () => {
-    if (!perms.isOwner || sbMigrationBusy) return;
+    if (!canRunSupabaseMigration || sbMigrationBusy) return;
     if (!USE_SUPABASE) {
       setSbMigrationError(
         'متغيرات Supabase غير مهيّأة حالياً (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).',
@@ -986,7 +991,7 @@ export function AdminDashboard({
     } finally {
       setSbMigrationBusy(false);
     }
-  }, [perms.isOwner, sbMigrationBusy, refreshAll]);
+  }, [canRunSupabaseMigration, sbMigrationBusy, refreshAll]);
 
   const didInitDashboardRef = useRef(false);
 
@@ -2367,6 +2372,101 @@ export function AdminDashboard({
         : null;
       return (
         <div className="space-y-5">
+          {canRunSupabaseMigration && (
+            <div className="no-print space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-900/80 border border-sky-400/35 rounded-xl px-4 py-2.5">
+                <div className="flex items-center gap-2 text-xs text-sky-100">
+                  <Database className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="font-bold">
+                    {USE_SUPABASE
+                      ? 'Supabase متصل — يمكنك نقل البيانات من Firestore الآن:'
+                      : 'متغيرات Supabase غير مهيّأة بعد'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={sbMigrationBusy || !USE_SUPABASE}
+                  onClick={() => void handleMigrateToSupabase()}
+                  title={
+                    !USE_SUPABASE
+                      ? 'متغيرات Supabase غير مهيّأة بعد'
+                      : 'نقل المجموعات الـ 19 من migratedLegacy إلى public.hse_records'
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 border border-sky-400/40 rounded-xl px-4 py-2 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Database className={`w-3.5 h-3.5 ${sbMigrationBusy ? 'animate-pulse' : ''}`} />
+                  {sbMigrationBusy
+                    ? 'جاري الترحيل...'
+                    : 'ترحيل البيانات من Firebase إلى Supabase'}
+                </button>
+              </div>
+              {(sbMigrationBusy || sbMigrationProgress || sbMigrationSummary || sbMigrationError) && (
+                <div className="bg-slate-900/90 border border-sky-400/30 rounded-xl p-4 space-y-2.5 text-right">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-sky-200 flex items-center gap-2">
+                      <Database className="w-4 h-4 text-sky-400 shrink-0" />
+                      {sbMigrationBusy && sbMigrationProgress
+                        ? `(${sbMigrationProgress.index}/${sbMigrationProgress.totalCollections}) ${sbMigrationProgress.collection} — ${
+                            sbMigrationProgress.status === 'reading'
+                              ? 'جاري القراءة من Firebase...'
+                              : sbMigrationProgress.status === 'uploading'
+                                ? `جاري الرفع (${sbMigrationProgress.docsUploaded}/${sbMigrationProgress.docsRead})...`
+                                : sbMigrationProgress.status === 'error'
+                                  ? 'خطأ'
+                                  : 'تم'
+                          }`
+                        : sbMigrationSummary
+                          ? `انتهى الترحيل: ${sbMigrationSummary.totalDocsUploaded.toLocaleString('en-US')} / ${sbMigrationSummary.totalDocsRead.toLocaleString('en-US')} سجل (${Math.max(1, Math.round(sbMigrationSummary.durationMs / 1000))} ثانية)`
+                          : 'حالة ترحيل البيانات إلى Supabase'}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-300" dir="ltr">
+                      {sbMigrationProgress
+                        ? `${sbMigrationProgress.totalDocsUploadedSoFar} docs`
+                        : sbMigrationSummary
+                          ? `${sbMigrationSummary.totalDocsUploaded} docs`
+                          : ''}
+                    </span>
+                  </div>
+                  {sbMigrationProgress && (
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          sbMigrationError ? 'bg-amber-400' : 'bg-sky-400'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (sbMigrationProgress.index /
+                                Math.max(1, sbMigrationProgress.totalCollections)) *
+                                100,
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                  {sbMigrationSummary && !sbMigrationBusy && (
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-300" dir="ltr">
+                      {Object.entries(sbMigrationSummary.perCollectionCounts).map(([col, cnt]) => (
+                        <span
+                          key={col}
+                          className="px-2 py-0.5 rounded bg-slate-800/90 border border-white/10"
+                        >
+                          {col}: {cnt}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {sbMigrationError && (
+                    <div className="text-xs font-semibold text-red-300 bg-red-950/50 border border-red-500/30 rounded-lg px-3 py-2">
+                      {sbMigrationError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <ExecutiveDashboardView
             workers={workers}
             records={mergedRecords}
@@ -2407,90 +2507,7 @@ export function AdminDashboard({
                   {snapshotMetaText}
                 </span>
               )}
-              {perms.isOwner && (
-                <button
-                  type="button"
-                  disabled={sbMigrationBusy || !USE_SUPABASE}
-                  onClick={() => void handleMigrateToSupabase()}
-                  title={
-                    !USE_SUPABASE
-                      ? 'متغيرات Supabase غير مهيّأة بعد'
-                      : 'نقل المجموعات الـ 19 من migratedLegacy إلى public.hse_records'
-                  }
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 border border-sky-400/40 rounded-xl px-4 py-2 transition-colors cursor-pointer"
-                >
-                  <Database className={`w-3.5 h-3.5 ${sbMigrationBusy ? 'animate-pulse' : ''}`} />
-                  {sbMigrationBusy
-                    ? 'جاري الترحيل...'
-                    : 'ترحيل البيانات من Firebase إلى Supabase'}
-                </button>
-              )}
             </div>
-            {perms.isOwner && (sbMigrationBusy || sbMigrationProgress || sbMigrationSummary || sbMigrationError) && (
-              <div className="bg-slate-900/90 border border-sky-400/30 rounded-xl p-4 space-y-2.5 text-right">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-sky-200 flex items-center gap-2">
-                    <Database className="w-4 h-4 text-sky-400 shrink-0" />
-                    {sbMigrationBusy && sbMigrationProgress
-                      ? `(${sbMigrationProgress.index}/${sbMigrationProgress.totalCollections}) ${sbMigrationProgress.collection} — ${
-                          sbMigrationProgress.status === 'reading'
-                            ? 'جاري القراءة من Firebase...'
-                            : sbMigrationProgress.status === 'uploading'
-                              ? `جاري الرفع (${sbMigrationProgress.docsUploaded}/${sbMigrationProgress.docsRead})...`
-                              : sbMigrationProgress.status === 'error'
-                                ? 'خطأ'
-                                : 'تم'
-                        }`
-                      : sbMigrationSummary
-                        ? `انتهى الترحيل: ${sbMigrationSummary.totalDocsUploaded.toLocaleString('en-US')} / ${sbMigrationSummary.totalDocsRead.toLocaleString('en-US')} سجل (${Math.max(1, Math.round(sbMigrationSummary.durationMs / 1000))} ثانية)`
-                        : 'حالة ترحيل البيانات إلى Supabase'}
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-300" dir="ltr">
-                    {sbMigrationProgress
-                      ? `${sbMigrationProgress.totalDocsUploadedSoFar} docs`
-                      : sbMigrationSummary
-                        ? `${sbMigrationSummary.totalDocsUploaded} docs`
-                        : ''}
-                  </span>
-                </div>
-                {sbMigrationProgress && (
-                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-300 ${
-                        sbMigrationError ? 'bg-amber-400' : 'bg-sky-400'
-                      }`}
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round(
-                            (sbMigrationProgress.index /
-                              Math.max(1, sbMigrationProgress.totalCollections)) *
-                              100,
-                          ),
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                )}
-                {sbMigrationSummary && !sbMigrationBusy && (
-                  <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-300" dir="ltr">
-                    {Object.entries(sbMigrationSummary.perCollectionCounts).map(([col, cnt]) => (
-                      <span
-                        key={col}
-                        className="px-2 py-0.5 rounded bg-slate-800/90 border border-white/10"
-                      >
-                        {col}: {cnt}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {sbMigrationError && (
-                  <div className="text-xs font-semibold text-red-300 bg-red-950/50 border border-red-500/30 rounded-lg px-3 py-2">
-                    {sbMigrationError}
-                  </div>
-                )}
-              </div>
-            )}
             {showStatsPublisher && (
               <PublicStatsPublisherCard
                 currentAdmin={user}
