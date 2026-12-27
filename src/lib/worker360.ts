@@ -332,65 +332,251 @@ export function normalizeIdToken(value: unknown): string {
   return String(value).trim().toLowerCase().replace(/\s+/g, '');
 }
 
-export function normalizeNameToken(value: unknown): string {
+const EMPTY_ID_PLACEHOLDERS = new Set([
+  '',
+  '-',
+  '—',
+  '--',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+  'غير محدد',
+  'لا يوجد',
+]);
+
+export function normalizeStrictWorkerCode(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const cleaned = String(value).trim().toUpperCase();
+  if (!cleaned || EMPTY_ID_PLACEHOLDERS.has(cleaned.toLowerCase())) return '';
+  return cleaned;
+}
+
+export function isValidStrictNationalId(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const digits = String(value).replace(/\s+/g, '').trim();
+  return /^\d{14}$/.test(digits) ? digits : '';
+}
+
+/**
+ * Strict Arabic/Latin full-name normalizer for exact equality checks ONLY.
+ * Normalizes hamzas, ta-marbuta, alif-maqsura, diacritics, tatweel, and extra spaces.
+ * Never used for partial/prefix/`includes` matching.
+ */
+export function normalizeFullName(value: unknown): string {
   if (typeof value !== 'string') return '';
   return value
     .trim()
     .toLowerCase()
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // strip Arabic diacritics & tatweel
-    .replace(/\s+/g, ' ')
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
     .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي');
+    .replace(/ئ/g, 'ي')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
+export function normalizeNameToken(value: unknown): string {
+  return normalizeFullName(value);
+}
+
+/**
+ * Strictly worker-owned identifier fields (NO `company`, `createdBy`, `phone`, `docId`, `legacyId`).
+ */
 export const UNIFIED_WORKER_ID_FIELDS = [
+  'workerCode',
+  'code',
   'workerId',
   'employeeId',
-  'personId',
-  'empId',
-  'code',
-  'workerCode',
-  'employeeCode',
-  'empCode',
-  'userCode',
-  'qrCode',
-  'qr',
-  'badgeNo',
-  'badgeNumber',
-  'cardNo',
   'nationalId',
-  'nid',
-  'idNumber',
-  'NationalID',
-  'national_number',
-  'legacyId',
-  '_legacyDocId',
 ] as const;
 
+/**
+ * Strictly worker-subject name fields (NO `supervisor`, `operator`, `driverName`, `owner`, `reporter`, `company`).
+ */
 export const UNIFIED_WORKER_NAME_FIELDS = [
   'workerName',
   'employeeName',
   'empName',
-  'name',
-  'fullName',
   'traineeName',
-  'trainee',
   'patientName',
   'injuredName',
-  'injured',
-  'violator',
-  'reporterName',
-  'reporter',
-  'supervisor',
-  'supervisorName',
-  'operator',
-  'operatorName',
-  'driverName',
-  'owner',
+  'fullName',
+  'name',
 ] as const;
+
+const MODULE_SERIAL_CODE_PREFIX_RE = /^(VIO|TRN|TR|IND|NCR|OBS|STR|CLN|PRM|NM|ACC|VE|HE|LE|PT|EP|FE|SC)-/i;
+
+export interface WorkerOwnershipTarget {
+  id?: string;
+  docId?: string;
+  code?: string;
+  qrCode?: string;
+  workerId?: string;
+  employeeId?: string;
+  nationalId?: string;
+  name?: string;
+}
+
+export interface StrictOwnershipResult {
+  owned: boolean;
+  matchType:
+    | 'EXACT_CODE'
+    | 'EXACT_WORKER_ID'
+    | 'EXACT_NATIONAL_ID'
+    | 'NAME_FALLBACK'
+    | 'NONE';
+  matchedField: string | null;
+  matchedValueMasked: string | null;
+  isExactId: boolean;
+}
+
+/**
+ * Single source of truth for Strict Worker Isolation across Worker 360, EmployeeFileView, and QrProfileView.
+ * Allowed matches ONLY (strict `===`, zero `includes`, zero `company`/`createdBy`/`phone`/partial name):
+ *   1) Exact worker code / QR code: `record.workerCode === worker.code` or `record.code === worker.code`
+ *   2) Exact worker/employee ID: `record.workerId === worker.id` or `record.employeeId === worker.id`
+ *   3) Exact 14-digit National ID: `record.nationalId === worker.nationalId`
+ *   4) Exact full normalized name (3+ tokens only) when the record has NO conflicting worker ID/code/NID.
+ */
+export function evaluateStrictWorkerOwnership(
+  record: Record<string, unknown> | null | undefined,
+  worker: WorkerOwnershipTarget | null | undefined,
+  options?: { allowFullNameMatch?: boolean },
+): StrictOwnershipResult {
+  const none: StrictOwnershipResult = {
+    owned: false,
+    matchType: 'NONE',
+    matchedField: null,
+    matchedValueMasked: null,
+    isExactId: false,
+  };
+  if (!record || !worker) return none;
+
+  const allowFullNameMatch = options?.allowFullNameMatch !== false;
+
+  const targetCodeSet = new Set(
+    [worker.code, worker.qrCode].map(normalizeStrictWorkerCode).filter(Boolean),
+  );
+  const targetIdSet = new Set(
+    [worker.id, worker.docId, worker.workerId, worker.employeeId]
+      .map(normalizeStrictWorkerCode)
+      .filter(Boolean),
+  );
+  const targetNid = isValidStrictNationalId(worker.nationalId);
+  const targetFullName = normalizeFullName(worker.name);
+  const targetNameTokenCount = targetFullName ? targetFullName.split(' ').filter(Boolean).length : 0;
+
+  const recWorkerCode = normalizeStrictWorkerCode(record.workerCode);
+  const recCode = normalizeStrictWorkerCode(record.code);
+  const recWorkerId = normalizeStrictWorkerCode(record.workerId);
+  const recEmployeeId = normalizeStrictWorkerCode(record.employeeId);
+  const recNid = isValidStrictNationalId(record.nationalId);
+
+  // 1. Exact worker code / QR code match
+  if (recWorkerCode && targetCodeSet.has(recWorkerCode)) {
+    return {
+      owned: true,
+      matchType: 'EXACT_CODE',
+      matchedField: 'workerCode',
+      matchedValueMasked: String(record.workerCode).trim(),
+      isExactId: true,
+    };
+  }
+  if (recCode && targetCodeSet.has(recCode)) {
+    return {
+      owned: true,
+      matchType: 'EXACT_CODE',
+      matchedField: 'code',
+      matchedValueMasked: String(record.code).trim(),
+      isExactId: true,
+    };
+  }
+
+  // 2. Exact workerId / employeeId match
+  if (recWorkerId && targetIdSet.has(recWorkerId)) {
+    return {
+      owned: true,
+      matchType: 'EXACT_WORKER_ID',
+      matchedField: 'workerId',
+      matchedValueMasked: String(record.workerId).trim(),
+      isExactId: true,
+    };
+  }
+  if (recEmployeeId && targetIdSet.has(recEmployeeId)) {
+    return {
+      owned: true,
+      matchType: 'EXACT_WORKER_ID',
+      matchedField: 'employeeId',
+      matchedValueMasked: String(record.employeeId).trim(),
+      isExactId: true,
+    };
+  }
+
+  // 3. Exact 14-digit National ID match
+  if (targetNid && recNid && recNid === targetNid) {
+    return {
+      owned: true,
+      matchType: 'EXACT_NATIONAL_ID',
+      matchedField: 'nationalId',
+      matchedValueMasked: maskNationalId(recNid),
+      isExactId: true,
+    };
+  }
+
+  // Anti-collision gate: if the record carries ANY non-matching worker identifier,
+  // NEVER fall back to name matching (prevents cross-worker leakage even for identical names).
+  const hasConflictingWorkerCode = Boolean(recWorkerCode);
+  const hasConflictingWorkerId = Boolean(recWorkerId || recEmployeeId);
+  const hasConflictingNid = Boolean(recNid);
+  const hasConflictingCode = Boolean(
+    recCode && !MODULE_SERIAL_CODE_PREFIX_RE.test(recCode),
+  );
+  if (
+    hasConflictingWorkerCode ||
+    hasConflictingWorkerId ||
+    hasConflictingNid ||
+    hasConflictingCode
+  ) {
+    return none;
+  }
+
+  // 4. Exact full normalized name match ONLY (blocks single first-name, 2-token, and partial/includes)
+  if (allowFullNameMatch && targetFullName && targetNameTokenCount >= 3) {
+    for (const field of UNIFIED_WORKER_NAME_FIELDS) {
+      const rawVal = record[field];
+      if (typeof rawVal !== 'string') continue;
+      const recName = normalizeFullName(rawVal);
+      if (recName && recName === targetFullName) {
+        return {
+          owned: true,
+          matchType: 'NAME_FALLBACK',
+          matchedField: field,
+          matchedValueMasked: rawVal.trim(),
+          isExactId: false,
+        };
+      }
+    }
+  }
+
+  return none;
+}
+
+/**
+ * Boolean convenience wrapper enforcing Strict Worker Isolation.
+ */
+export function isRecordOwnedByWorker(
+  record: Record<string, unknown> | null | undefined,
+  worker: WorkerOwnershipTarget | null | undefined,
+  options?: { allowFullNameMatch?: boolean },
+): boolean {
+  return evaluateStrictWorkerOwnership(record, worker, options).owned;
+}
 
 export interface FlexibleWorkerMatch {
   matched: boolean;
@@ -407,104 +593,24 @@ export interface FlexibleWorkerMatch {
 }
 
 /**
- * Flexible matcher for V3 unified Worker 360 across all `migratedLegacy/{col}/docs`.
- * 1) Checks ALL worker identifiers (workerId, employeeId, personId, code, qrCode, nationalId, idNumber, workerCode, legacyId).
- * 2) Falls back to normalized Arabic name matching (trim, collapse spaces, unify hamzas/ta-marbuta/ya) when IDs don't match.
+ * Strict matcher for V3 unified Worker 360 across all `migratedLegacy/{col}/docs`.
+ * Delegates strictly to `evaluateStrictWorkerOwnership` (zero loose `docId`/`company`/`phone`/`includes` matching).
  */
 export function matchMigratedDocToWorker(
   worker: Worker360WorkerIdentity,
-  docId: string,
+  _docId: string,
   rawData: Record<string, unknown>,
   options?: { allowNameFallback?: boolean },
 ): FlexibleWorkerMatch {
-  const allowNameFallback = options?.allowNameFallback !== false;
-  const workerIdSet = new Set(
-    [worker.workerId, worker.employeeId].map(normalizeIdToken).filter(Boolean),
-  );
-  const codeSet = new Set(
-    [worker.code, worker.qrCode, worker.badgeNo].map(normalizeIdToken).filter(Boolean),
-  );
-  const nidSet = new Set([worker.nationalId].map(normalizeIdToken).filter(Boolean));
-  const legacySet = new Set(
-    [worker.docId, worker.legacyId].map(normalizeIdToken).filter(Boolean),
-  );
-  const allIdTokens = new Set([...workerIdSet, ...codeSet, ...nidSet, ...legacySet]);
-
-  const checkField = (field: string, value: unknown): FlexibleWorkerMatch | null => {
-    const token = normalizeIdToken(value);
-    if (!token || !allIdTokens.has(token)) return null;
-    if (nidSet.has(token)) {
-      return {
-        matched: true,
-        matchType: 'EXACT_NATIONAL_ID',
-        matchedField: field,
-        matchedValueMasked: maskNationalId(value),
-        isExactId: true,
-      };
-    }
-    if (workerIdSet.has(token)) {
-      return {
-        matched: true,
-        matchType: 'EXACT_WORKER_ID',
-        matchedField: field,
-        matchedValueMasked: String(value ?? '').trim(),
-        isExactId: true,
-      };
-    }
-    if (codeSet.has(token)) {
-      return {
-        matched: true,
-        matchType: 'EXACT_CODE',
-        matchedField: field,
-        matchedValueMasked: String(value ?? '').trim(),
-        isExactId: true,
-      };
-    }
-    return {
-      matched: true,
-      matchType: 'EXACT_LEGACY_ID',
-      matchedField: field,
-      matchedValueMasked: String(value ?? '').trim(),
-      isExactId: true,
-    };
-  };
-
-  for (const field of UNIFIED_WORKER_ID_FIELDS) {
-    const hit = checkField(field, rawData[field]);
-    if (hit) return hit;
-  }
-  const docHit = checkField('docId', docId);
-  if (docHit && (legacySet.has(normalizeIdToken(docId)) || codeSet.has(normalizeIdToken(docId)))) {
-    return docHit;
-  }
-
-  // Fallback: normalized Arabic name matching
-  if (allowNameFallback) {
-    const wName = normalizeNameToken(worker.name);
-    if (wName.length >= 4) {
-      for (const field of UNIFIED_WORKER_NAME_FIELDS) {
-        const rawVal = rawData[field];
-        if (typeof rawVal !== 'string') continue;
-        const rName = normalizeNameToken(rawVal);
-        if (rName && rName === wName) {
-          return {
-            matched: true,
-            matchType: 'NAME_FALLBACK',
-            matchedField: field,
-            matchedValueMasked: rawVal.trim(),
-            isExactId: false,
-          };
-        }
-      }
-    }
-  }
-
+  const res = evaluateStrictWorkerOwnership(rawData, worker, {
+    allowFullNameMatch: options?.allowNameFallback !== false,
+  });
   return {
-    matched: false,
-    matchType: 'NONE',
-    matchedField: null,
-    matchedValueMasked: null,
-    isExactId: false,
+    matched: res.owned,
+    matchType: res.matchType,
+    matchedField: res.matchedField,
+    matchedValueMasked: res.matchedValueMasked,
+    isExactId: res.isExactId,
   };
 }
 

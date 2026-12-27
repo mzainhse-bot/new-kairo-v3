@@ -28,7 +28,11 @@ import {
   loadWorker360FromMigrated,
   type Worker360MigratedResult,
 } from '../lib/v3MigratedAdapter';
-import { matchMigratedDocToWorker, toWorker360Identity } from '../lib/worker360';
+import {
+  evaluateStrictWorkerOwnership,
+  isRecordOwnedByWorker,
+  toWorker360Identity,
+} from '../lib/worker360';
 import { WorkerPhoto } from './WorkerPhoto';
 import { WorkerHistorical360Tab } from './WorkerHistorical360Tab';
 import { BadgeBackCard, BadgeCard, BadgeDownloadButton } from './BadgeCard';
@@ -155,7 +159,7 @@ export function EmployeeFileView({
     if (!worker) return { timeline: [], ambiguousEntries: [] };
     const map = new Map<string, TimelineItem>();
     const ambiguous: PortalEntry[] = [];
-    const identity = toWorker360Identity(worker);
+    const ownershipTarget = toWorker360Identity(worker);
 
     if (worker.hireDate) {
       map.set('hire', {
@@ -170,19 +174,16 @@ export function EmployeeFileView({
     }
 
     records.forEach((r) => {
-      const m = matchMigratedDocToWorker(
-        identity,
-        r.id,
+      const m = evaluateStrictWorkerOwnership(
         {
           workerCode: r.workerCode,
           workerId: r.workerId,
           nationalId: r.nationalId,
-          legacyId: r.legacyId,
           workerName: r.workerName,
         },
-        { allowNameFallback: true },
+        ownershipTarget,
       );
-      if (!m.matched) return;
+      if (!m.owned) return;
       map.set(`rec-${r.id}`, {
         id: `rec-${r.id}`,
         date: r.date,
@@ -200,21 +201,31 @@ export function EmployeeFileView({
     });
 
     portalEntries.forEach((e) => {
-      const m = matchMigratedDocToWorker(
-        identity,
-        e.id,
+      const allowFullNameMatch = [
+        'employee_violation',
+        'observation',
+        'near_miss',
+        'accident',
+        'clinic',
+        'first_aid',
+        'store_stock',
+        'induction',
+        'weekly',
+      ].includes(e.module);
+      const m = evaluateStrictWorkerOwnership(
         {
           workerCode: e.workerCode,
           workerId: e.workerId,
           nationalId: e.nationalId,
-          legacyId: e.legacyId,
           workerName: e.workerName,
         },
-        { allowNameFallback: true },
+        ownershipTarget,
+        { allowFullNameMatch },
       );
-      if (!m.matched) return;
-      if (m.matchType === 'NAME_FALLBACK' && !e.workerCode) {
+      if (!m.owned) return;
+      if (m.matchType === 'NAME_FALLBACK') {
         ambiguous.push(e);
+        return;
       }
       const mod = PORTAL_MODULES[e.module];
       map.set(`ent-${e.id}`, {
@@ -229,12 +240,15 @@ export function EmployeeFileView({
               : 'bg-slate-100 text-slate-800',
         title: e.title,
         detail: [e.location, e.notes].filter(Boolean).join(' · '),
-        matchType: m.matchType === 'NAME_FALLBACK' ? 'name' : 'id',
+        matchType: 'id',
       });
     });
 
     if (unified360) {
       for (const item of unified360.items) {
+        if (!item.ownerRef || !isRecordOwnedByWorker(item.ownerRef, ownershipTarget)) {
+          continue;
+        }
         const key = `u360-${item.sourceCol}-${item.id}`;
         if (map.has(key)) continue;
         map.set(key, {

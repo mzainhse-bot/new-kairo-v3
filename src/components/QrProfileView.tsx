@@ -43,6 +43,7 @@ import type {
   Worker360MigratedResult,
   Worker360UnifiedItem,
 } from '../lib/v3MigratedAdapter';
+import { isRecordOwnedByWorker } from '../lib/worker360';
 import {
   buildQrUrl,
   extractQrLookupToken,
@@ -289,21 +290,38 @@ export function QrProfileView({
     onSearchCode(token);
   };
 
+  const ownershipTarget = privateWorker || card;
+
+  const isOwned360Item = (item: Worker360UnifiedItem): boolean =>
+    Boolean(ownershipTarget && item.ownerRef && isRecordOwnedByWorker(item.ownerRef, ownershipTarget));
+
+  const isOwnedHseRecord = (r: HseRecord): boolean =>
+    Boolean(
+      ownershipTarget &&
+        isRecordOwnedByWorker(
+          {
+            workerCode: r.workerCode,
+            workerId: r.workerId,
+            nationalId: r.nationalId,
+            workerName: r.workerName,
+          },
+          ownershipTarget,
+        ),
+    );
+
   const localSyncedTrainings: HseRecord[] = (() => {
-    if (!card?.code || typeof window === 'undefined') return [];
+    if (!ownershipTarget?.code || typeof window === 'undefined') return [];
     try {
       const raw = window.localStorage.getItem('rmed_worker_training_links_v1');
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      const codeKey = card.code.trim().toLowerCase();
       return parsed.filter(
         (r): r is HseRecord =>
           Boolean(r) &&
           typeof r === 'object' &&
           r.kind === 'training' &&
-          typeof r.workerCode === 'string' &&
-          r.workerCode.trim().toLowerCase() === codeKey,
+          isOwnedHseRecord(r),
       );
     } catch {
       return [];
@@ -313,12 +331,13 @@ export function QrProfileView({
   const trainings = (() => {
     const map = new Map<string, { id: string; title: string; subtitle?: string; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
     for (const r of records) {
-      if (r.kind === 'training') map.set(r.id, r);
+      if (r.kind === 'training' && isOwnedHseRecord(r)) map.set(r.id, r);
     }
     for (const r of localSyncedTrainings) {
       map.set(r.id, r);
     }
     for (const item of [...(unified360?.bySection.induction || []), ...(unified360?.bySection.training || [])]) {
+      if (!isOwned360Item(item)) continue;
       map.set(item.id, {
         id: item.id,
         title: item.title,
@@ -335,9 +354,10 @@ export function QrProfileView({
   const incidents = (() => {
     const map = new Map<string, { id: string; title: string; subtitle?: string; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
     for (const r of records) {
-      if (r.kind === 'incident') map.set(r.id, r);
+      if (r.kind === 'incident' && isOwnedHseRecord(r)) map.set(r.id, r);
     }
     for (const item of [...(unified360?.bySection.violations || []), ...(unified360?.bySection.incidents || [])]) {
+      if (!isOwned360Item(item)) continue;
       map.set(item.id, {
         id: item.id,
         title: item.title,
@@ -351,16 +371,19 @@ export function QrProfileView({
     return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   })();
 
-  const observations: Worker360UnifiedItem[] = unified360?.bySection.observations || [];
-  const permits360: Worker360UnifiedItem[] = unified360?.bySection.permits || [];
-  const clinic360: Worker360UnifiedItem[] = isAdmin ? (unified360?.bySection.clinic || []) : [];
+  const observations: Worker360UnifiedItem[] = (unified360?.bySection.observations || []).filter(isOwned360Item);
+  const permits360: Worker360UnifiedItem[] = (unified360?.bySection.permits || []).filter(isOwned360Item);
+  const clinic360: Worker360UnifiedItem[] = isAdmin
+    ? (unified360?.bySection.clinic || []).filter(isOwned360Item)
+    : [];
 
   const ppes = (() => {
     const map = new Map<string, { id: string; title: string; quantity: number; location?: string; date?: string; notes?: string; isNameFallback?: boolean }>();
     for (const r of records) {
-      if (r.kind === 'ppe') map.set(r.id, r);
+      if (r.kind === 'ppe' && isOwnedHseRecord(r)) map.set(r.id, r);
     }
     for (const item of unified360?.bySection.ppe || []) {
+      if (!isOwned360Item(item)) continue;
       map.set(item.id, {
         id: item.id,
         title: item.title,

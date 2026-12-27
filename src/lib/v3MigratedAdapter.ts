@@ -44,7 +44,10 @@ import type { UserRoleRecord } from './userRolesService';
 import type { AppUserRole } from './authErrors';
 import { extractQrLookupToken } from './validation';
 import {
+  evaluateStrictWorkerOwnership,
+  isRecordOwnedByWorker,
   matchMigratedDocToWorker,
+  normalizeFullName,
   toWorker360Identity,
   type FlexibleWorkerMatch,
 } from './worker360';
@@ -56,7 +59,7 @@ import {
   USE_SUPABASE,
 } from './supabaseAdapter';
 
-export { USE_SUPABASE };
+export { USE_SUPABASE, isRecordOwnedByWorker, normalizeFullName };
 
 /**
  * V3 Migrated Data Adapter & Live Diagnostic Audit.
@@ -2232,6 +2235,8 @@ export interface Worker360UnifiedItem {
   location?: string;
   quantity: number;
   match: FlexibleWorkerMatch;
+  /** Strict ownership fields carried for render-time re-verification via `isRecordOwnedByWorker`. */
+  ownerRef: Record<string, unknown>;
 }
 
 export interface Worker360MigratedResult {
@@ -2254,13 +2259,13 @@ const WORKER_360_MIGRATED_SOURCES: Array<{
   { col: 'induction', section: 'induction', labelAr: 'التوعية الأولية', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
   { col: 'train', section: 'training', labelAr: 'التدريب', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
   { col: 'employeeViolations', section: 'violations', labelAr: 'مخالفات العاملين', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
-  { col: 'violations', section: 'violations', labelAr: 'المخالفات', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'violations', section: 'violations', labelAr: 'المخالفات', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: false },
   { col: 'observations', section: 'observations', labelAr: 'ملاحظات السلامة', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
   { col: 'nearMiss', section: 'incidents', labelAr: 'الحوادث الوشيكة', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
-  { col: 'permits', section: 'permits', labelAr: 'تصاريح العمل', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'permits', section: 'permits', labelAr: 'تصاريح العمل', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: false },
   { col: 'clinicTransactions', section: 'clinic', labelAr: 'العيادة والإسعافات', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true, isMedical: true },
   { col: 'storeTransactions', section: 'ppe', labelAr: 'المخزن ومهمات الوقاية PPE', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
-  { col: 'ncr', section: 'others', labelAr: 'عدم المطابقة (NCR)', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
+  { col: 'ncr', section: 'others', labelAr: 'عدم المطابقة (NCR)', queryFields: ['workerCode', 'workerId', 'nationalId'], allowNameFallback: false },
   { col: 'employeeFileExtras', section: 'others', labelAr: 'مرفقات ملف العامل', queryFields: ['code', 'workerCode', 'workerId', 'nationalId'], allowNameFallback: true },
   { col: 'scaffolds', section: 'others', labelAr: 'السقالات', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
   { col: 'powerTools', section: 'others', labelAr: 'الأدوات الكهربائية', queryFields: ['workerCode', 'workerId'], allowNameFallback: false },
@@ -2282,6 +2287,24 @@ function emptySections(): Record<Worker360SectionKey, Worker360UnifiedItem[]> {
     clinic: [],
     ppe: [],
     others: [],
+  };
+}
+
+function buildStrictOwnerRef(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    workerCode: raw.workerCode,
+    code: raw.code,
+    workerId: raw.workerId,
+    employeeId: raw.employeeId,
+    nationalId: raw.nationalId,
+    workerName: raw.workerName,
+    employeeName: raw.employeeName,
+    empName: raw.empName,
+    traineeName: raw.traineeName,
+    patientName: raw.patientName,
+    injuredName: raw.injuredName,
+    fullName: raw.fullName,
+    name: raw.name,
   };
 }
 
@@ -2317,6 +2340,7 @@ function buildUnifiedItem(
     location,
     quantity,
     match,
+    ownerRef: buildStrictOwnerRef(raw),
   };
 }
 
@@ -2340,20 +2364,13 @@ function gatherCachedBundleRecordsForWorker(
 
   const allRecords = [...(dash?.records || []), ...(bundle?.records || [])];
   for (const r of allRecords) {
-    const raw: Record<string, unknown> = {
+    const ownerRef: Record<string, unknown> = {
       workerCode: r.workerCode,
       workerId: r.workerId,
       nationalId: r.nationalId,
-      legacyId: r.legacyId,
       workerName: r.workerName,
-      title: r.title,
-      subtitle: r.subtitle,
-      location: r.location,
-      notes: r.notes,
-      date: r.date,
-      quantity: r.quantity,
     };
-    const match = matchMigratedDocToWorker(identity, r.id, raw, { allowNameFallback: true });
+    const match = matchMigratedDocToWorker(identity, r.id, ownerRef, { allowNameFallback: true });
     if (!match.matched) continue;
     const isInduction = r.id.startsWith('mig-induction-') || /توعية أولية|induction/i.test(r.title || '');
     const section: Worker360SectionKey =
@@ -2385,31 +2402,21 @@ function gatherCachedBundleRecordsForWorker(
         location: r.location,
         quantity: r.quantity || 1,
         match,
+        ownerRef,
       });
     }
   }
 
   const allPermits = [...(dash?.permits || []), ...(bundle?.permits || [])];
   for (const p of allPermits) {
-    const raw: Record<string, unknown> = {
+    // Strictly exclude supervisor/engineer/safetyOfficer/company matching on permits
+    const ownerRef: Record<string, unknown> = {
       workerCode: p.workerCode,
       workerId: p.workerId,
       nationalId: p.nationalId,
-      legacyId: p.legacyId,
       workerName: p.workerName,
-      supervisor: p.supervisor,
-      engineer: p.engineer,
-      safetyOfficer: p.safetyOfficer,
-      permitNo: p.permitNo,
-      workType: p.workType,
-      contractor: p.contractor,
-      status: p.status,
-      zone: p.zone,
-      notes: p.notes,
-      date: p.date,
-      workerCount: p.workerCount,
     };
-    const match = matchMigratedDocToWorker(identity, p.id, raw, { allowNameFallback: true });
+    const match = matchMigratedDocToWorker(identity, p.id, ownerRef, { allowNameFallback: false });
     if (!match.matched) continue;
     const key = `prm:${p.id}`;
     if (!itemsById.has(key)) {
@@ -2424,6 +2431,7 @@ function gatherCachedBundleRecordsForWorker(
         location: p.zone,
         quantity: p.workerCount || 1,
         match,
+        ownerRef,
       });
     }
   }
@@ -2431,35 +2439,25 @@ function gatherCachedBundleRecordsForWorker(
   const allEntries = [...(dash?.portalEntries || []), ...(bundle?.portalEntries || [])];
   for (const e of allEntries) {
     if (e.module === 'clinic' && !includeClinic) continue;
-    const raw: Record<string, unknown> = {
+    // Strictly worker-owned fields ONLY (NO owner, NO operator, NO company, NO createdBy, NO phone)
+    const ownerRef: Record<string, unknown> = {
       workerCode: e.workerCode,
       workerId: e.workerId,
       nationalId: e.nationalId,
-      legacyId: e.legacyId,
       workerName: e.workerName,
-      owner: e.owner,
-      operator: e.operator,
-      title: e.title,
-      contractor: e.contractor,
-      status: e.status,
-      severity: e.severity,
-      location: e.location,
-      notes: e.notes,
-      date: e.date,
-      quantity: e.quantity,
     };
     const allowName = [
       'employee_violation',
-      'contractor_violation',
       'observation',
       'near_miss',
       'accident',
       'clinic',
       'first_aid',
       'store_stock',
-      'ncr',
+      'induction',
+      'weekly',
     ].includes(e.module);
-    const match = matchMigratedDocToWorker(identity, e.id, raw, { allowNameFallback: allowName });
+    const match = matchMigratedDocToWorker(identity, e.id, ownerRef, { allowNameFallback: allowName });
     if (!match.matched) continue;
     let section: Worker360SectionKey = 'others';
     let labelAr = 'أقسام أخرى';
@@ -2498,6 +2496,7 @@ function gatherCachedBundleRecordsForWorker(
         location: e.location,
         quantity: e.quantity || 1,
         match,
+        ownerRef,
       });
     }
   }
@@ -2522,25 +2521,36 @@ export async function loadWorker360FromMigrated(
   const includeClinic = options?.includeClinic === true;
   const forceRefresh = options?.forceRefresh === true;
   const workerKey = normalizeMatchKey(worker.docId || worker.code || worker.nationalId || worker.name) || 'unknown';
-  const cacheKey = `v3:migWorker360:${workerKey}:${includeClinic ? 'clinic' : 'pub'}:v1`;
+  const cacheKey = `v3:migWorker360:${workerKey}:${includeClinic ? 'clinic' : 'pub'}:v2`;
 
-  // Always check cache first (0 Reads)
+  // Always check cache first (0 Reads), AND re-verify strict ownership on cached items
   const cachedSnap = !forceRefresh ? peekCache<Worker360MigratedResult>(cacheKey) : null;
-  if (cachedSnap) {
-    return { ...cachedSnap, fromCache: true };
+  if (cachedSnap && Array.isArray(cachedSnap.items)) {
+    const strictItems = cachedSnap.items.filter((item) =>
+      item.ownerRef ? isRecordOwnedByWorker(item.ownerRef, worker) : false,
+    );
+    const strictBySection = emptySections();
+    for (const item of strictItems) {
+      strictBySection[item.section].push(item);
+    }
+    return {
+      ...cachedSnap,
+      items: strictItems,
+      bySection: strictBySection,
+      fromCache: true,
+    };
   }
 
   const identity = toWorker360Identity(worker);
   const collected = new Map<string, Worker360UnifiedItem>();
   const sourcesScanned: string[] = [];
 
-  // Seed instantly from existing 30-min bundle caches (0 extra reads)
+  // Seed instantly from existing 6-hour bundle caches (0 extra reads)
   for (const item of gatherCachedBundleRecordsForWorker(worker, includeClinic)) {
     collected.set(item.id, item);
   }
 
   // Targeted bounded queries against migratedLegacy/{col}/docs ONLY when cache is cold
-  // (Strictly capped: max 1 query per core collection + 60-min per-query cache to prevent quota exhaustion)
   if (!isQuotaCircuitOpen()) {
     const probeVal = (worker.code || worker.workerId || worker.nationalId || '').trim();
     const probeFieldHint = worker.code
@@ -2565,7 +2575,7 @@ export async function loadWorker360FromMigrated(
             : src.queryFields[0];
         if (!targetField) continue;
 
-        const queryCacheKey = `v3:mig360Q:${src.col}:${targetField}:${probeVal.toLowerCase()}:v1`;
+        const queryCacheKey = `v3:mig360Q:${src.col}:${targetField}:${probeVal.toLowerCase()}:v2`;
         try {
           let docs = !forceRefresh
             ? peekCache<Array<{ id: string; data: Record<string, unknown> }>>(queryCacheKey)
@@ -2589,10 +2599,17 @@ export async function loadWorker360FromMigrated(
           }
 
           for (const d of docs) {
-            const match = matchMigratedDocToWorker(identity, d.id, d.data, {
-              allowNameFallback: src.allowNameFallback,
+            const strict = evaluateStrictWorkerOwnership(d.data, identity, {
+              allowFullNameMatch: src.allowNameFallback,
             });
-            if (!match.matched) continue;
+            if (!strict.owned) continue;
+            const match: FlexibleWorkerMatch = {
+              matched: true,
+              matchType: strict.matchType,
+              matchedField: strict.matchedField,
+              matchedValueMasked: strict.matchedValueMasked,
+              isExactId: strict.isExactId,
+            };
             const unified = buildUnifiedItem(src.col, src.section, src.labelAr, d.id, d.data, match);
             const dedupKey = `${src.col}:${d.id}`;
             if (!collected.has(dedupKey) && !collected.has(`mig-${src.col}-${d.id}`)) {
