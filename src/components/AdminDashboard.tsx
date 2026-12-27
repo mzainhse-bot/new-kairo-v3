@@ -59,8 +59,9 @@ import {
   addRecordAtomic,
   checkIsAdmin,
   deleteRecordAtomic,
-  deleteWorkerAtomic,
+  deleteWorkerFromInductionAtomic,
   deriveInventoryItemsFromLogs,
+  isRecordOwnedByWorker,
   loadAdminDashboard,
   peekCachedAdminDashboard,
   READ_ONLY_MODE,
@@ -68,6 +69,7 @@ import {
   saveWorkerAtomic,
   type AdminDashboardResult,
   type DashboardSummaryCounts,
+  type InductionDeleteScope,
   type SaveWorkerResult,
 } from '../lib/hseService';
 import {
@@ -519,6 +521,31 @@ function readCachedSnapshotInduction(): Array<{ code?: string; name?: string; jo
   return results;
 }
 
+const HIDDEN_INDUCTION_KEYS_STORAGE = 'rmed_v3_deleted_induction_keys_v1';
+
+function readHiddenInductionKeys(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_INDUCTION_KEYS_STORAGE);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((v) => String(v || '').trim()).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHiddenInductionKeys(keys: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HIDDEN_INDUCTION_KEYS_STORAGE, JSON.stringify(keys));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 async function compressTrainingImage(file: File, maxDim = 480, quality = 0.48): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('الملف المختار ليس صورة صالحة.');
@@ -719,6 +746,9 @@ export function AdminDashboard({
   const [loadingMyReports, setLoadingMyReports] = useState(false);
 
   const [workers, setWorkers] = useState<Worker[]>([]);
+  const [hiddenInductionKeys, setHiddenInductionKeys] = useState<string[]>(() =>
+    readHiddenInductionKeys(),
+  );
   const [records, setRecords] = useState<HseRecord[]>([]);
   const [permits, setPermits] = useState<Permit[]>([]);
   const [portalEntries, setPortalEntries] = useState<PortalEntry[]>([]);
@@ -1292,6 +1322,18 @@ export function AdminDashboard({
       return [merged, ...withoutOld];
     };
     setWorkers((prev) => applyWorkers(prev));
+    const restoreKeys = new Set(
+      [result.code, originalCode]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    if (restoreKeys.size > 0 && hiddenInductionKeys.length > 0) {
+      setHiddenInductionKeys((prev) => {
+        const next = prev.filter((k) => !restoreKeys.has(k.toLowerCase()));
+        if (next.length !== prev.length) writeHiddenInductionKeys(next);
+        return next;
+      });
+    }
     updateCacheEntry<{ workers: Worker[]; [k: string]: unknown }>(
       'dashboard:initialSnapshot:v3',
       (cur) => ({ ...cur, workers: applyWorkers(cur.workers || []) }),
@@ -1304,27 +1346,98 @@ export function AdminDashboard({
     return result;
   };
 
-  const handleDeleteWorker = async (worker: Worker) => {
-    const confirmed = window.confirm(
-      `هل أنت متأكد من حذف العامل "${worker.name}" (${worker.code}) وجميع سجلاته المرتبطة بالكارنيه؟`,
+  const handleDeleteWorker = async (
+    worker: Worker,
+    scope: InductionDeleteScope = 'full_worker',
+  ): Promise<void> => {
+    const res = await deleteWorkerFromInductionAtomic(worker, scope);
+    const targetIdentity = {
+      code: worker.code,
+      docId: worker.docId,
+      workerId: worker.workerId,
+      employeeId: worker.employeeId,
+      qrCode: worker.qrCode,
+      legacyId: worker.legacyId,
+      nationalId: worker.nationalId,
+    };
+    const indIdSet = new Set(res.deletedInductionIds);
+    const workerIdSet = new Set(
+      [...res.deletedWorkerIds, worker.code, worker.docId, worker.workerId, worker.legacyId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean),
     );
-    if (!confirmed) return;
-    try {
-      await deleteWorkerAtomic(worker.code);
-      setWorkers((prev) => prev.filter((w) => w.code !== worker.code));
-      setRecords((prev) => prev.filter((r) => r.workerCode !== worker.code));
-      updateCacheEntry<{ workers: Worker[]; records: HseRecord[]; [k: string]: unknown }>(
+
+    const isMatchingInductionRecord = (r: HseRecord): boolean => {
+      if (!r.id.startsWith('mig-induction-')) return false;
+      const rawId = r.id.slice('mig-induction-'.length);
+      if (indIdSet.has(rawId)) return true;
+      return isRecordOwnedByWorker(
+        {
+          workerCode: r.workerCode,
+          workerId: r.workerId,
+          nationalId: r.nationalId,
+          legacyId: r.legacyId,
+          code: r.workerCode,
+        },
+        targetIdentity,
+        { allowFullNameMatch: false },
+      );
+    };
+
+    const isMatchingWorker = (w: Worker): boolean => {
+      const keys = [w.docId, w.code, w.workerId, w.legacyId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if (keys.some((k) => workerIdSet.has(k))) return true;
+      return isRecordOwnedByWorker(
+        {
+          code: w.code,
+          docId: w.docId,
+          workerId: w.workerId,
+          employeeId: w.employeeId,
+          qrCode: w.qrCode,
+          legacyId: w.legacyId,
+          nationalId: w.nationalId,
+        },
+        targetIdentity,
+        { allowFullNameMatch: false },
+      );
+    };
+
+    setRecords((prev) => prev.filter((r) => !isMatchingInductionRecord(r)));
+
+    if (scope === 'induction_only') {
+      const addKeys = [worker.code, worker.docId, worker.workerId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      setHiddenInductionKeys((prev) => {
+        const next = Array.from(new Set([...prev, ...addKeys]));
+        writeHiddenInductionKeys(next);
+        return next;
+      });
+      updateCacheEntry<{ records: HseRecord[]; [k: string]: unknown }>(
         'dashboard:initialSnapshot:v3',
         (cur) => ({
           ...cur,
-          workers: (cur.workers || []).filter((w) => w.code !== worker.code),
-          records: (cur.records || []).filter((r) => r.workerCode !== worker.code),
+          records: (cur.records || []).filter((r) => !isMatchingInductionRecord(r)),
         }),
       );
-      showNotice(`تم حذف العامل ${worker.code}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر حذف العامل.');
+      showNotice(
+        `تم حذف سجل المحاضرة الأولية للعامل "${worker.name}" (${worker.code}) مع الإبقاء على ملفه.`,
+      );
+      return;
     }
+
+    setWorkers((prev) => prev.filter((w) => !isMatchingWorker(w)));
+    updateCacheEntry<{ workers: Worker[]; records: HseRecord[]; [k: string]: unknown }>(
+      'dashboard:initialSnapshot:v3',
+      (cur) => ({
+        ...cur,
+        workers: (cur.workers || []).filter((w) => !isMatchingWorker(w)),
+        records: (cur.records || []).filter((r) => !isMatchingInductionRecord(r)),
+      }),
+    );
+    showNotice(`تم حذف العامل "${worker.name}" (${worker.code}) وسجل المحاضرة بالكامل.`);
   };
 
   const handleSaveRecord = async (input: RecordFormInput, workerName: string) => {
@@ -2700,9 +2813,19 @@ export function AdminDashboard({
     }
 
     if (activeView === 'induction') {
+      const hiddenSet = new Set(hiddenInductionKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
+      const inductionWorkers =
+        hiddenSet.size === 0
+          ? workers
+          : workers.filter((w) => {
+              const keys = [w.code, w.docId, w.workerId]
+                .map((v) => String(v || '').trim().toLowerCase())
+                .filter(Boolean);
+              return !keys.some((k) => hiddenSet.has(k));
+            });
       return (
         <InductionView
-          workers={workers}
+          workers={inductionWorkers}
           globalSearch={globalSearch}
           qrBaseUrl={(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}
           companyLabel={qrSettings.companyLabel}
@@ -2714,7 +2837,7 @@ export function AdminDashboard({
             setEditingWorker(worker);
             setWorkerModalOpen(true);
           }}
-          onDeleteWorker={(worker) => void handleDeleteWorker(worker)}
+          onDeleteWorker={handleDeleteWorker}
           onOpenProfile={onOpenProfile}
           onPrintBadge={(code) => {
             setFocusedBadgeCode(code);

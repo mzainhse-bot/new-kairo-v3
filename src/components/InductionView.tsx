@@ -13,10 +13,12 @@ import {
   QrCode,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { STATUS_LABELS, type Worker, type WorkerStatus } from '../types';
 import { getTodayIso } from '../lib/validation';
 import { usePermissions } from '../lib/permissionsService';
+import type { InductionDeleteScope } from '../lib/hseService';
 import { downloadBulkBadgesA4Pdf, downloadWorkerBadgePng } from '../lib/badgeExport';
 import { WorkerPhoto } from './WorkerPhoto';
 
@@ -27,7 +29,7 @@ interface InductionViewProps {
   companyLabel?: string;
   onAddWorker: () => void;
   onEditWorker: (worker: Worker) => void;
-  onDeleteWorker: (worker: Worker) => void;
+  onDeleteWorker: (worker: Worker, scope: InductionDeleteScope) => Promise<void>;
   onOpenProfile: (code: string, worker?: Worker) => void;
   onPrintBadge: (code: string) => void;
 }
@@ -68,6 +70,9 @@ export function InductionView({
   const [bulkPdfProgress, setBulkPdfProgress] = useState('');
   const [rowPngBusy, setRowPngBusy] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Worker | null>(null);
+  const [deleteBusyScope, setDeleteBusyScope] = useState<InductionDeleteScope | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const liveQrBaseUrl =
     (typeof window !== 'undefined' && window.location?.origin) || qrBaseUrl || '';
@@ -178,6 +183,28 @@ export function InductionView({
       });
     } finally {
       setRowPngBusy(null);
+    }
+  };
+
+  const handleConfirmDelete = async (scope: InductionDeleteScope) => {
+    if (!deleteTarget || deleteBusyScope) return;
+    setDeleteBusyScope(scope);
+    setDeleteError(null);
+    try {
+      await onDeleteWorker(deleteTarget, scope);
+      setSelectedCodes((prev) => prev.filter((c) => c !== deleteTarget.code));
+      setExportNotice({
+        type: 'ok',
+        text:
+          scope === 'induction_only'
+            ? `تم حذف سجل المحاضرة الأولية للعامل "${deleteTarget.name}" (${deleteTarget.code}) بنجاح مع الإبقاء على ملفه.`
+            : `تم حذف العامل "${deleteTarget.name}" (${deleteTarget.code}) وسجل المحاضرة بالكامل بنجاح.`,
+      });
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'تعذّر إتمام عملية الحذف.');
+    } finally {
+      setDeleteBusyScope(null);
     }
   };
 
@@ -534,15 +561,21 @@ export function InductionView({
                             <span>تعديل</span>
                           </button>
                         )}
-                        {perms.canManageRolesAndDelete && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteWorker(worker)}
-                          className="p-2 text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
-                          title="حذف"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {(perms.isOwner ||
+                          perms.canManageRolesAndDelete ||
+                          perms.canManageOthersRecords) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget(worker);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer transition-colors"
+                            title="حذف من المحاضرة الأولية أو حذف العامل بالكامل"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف</span>
+                          </button>
                         )}
                       </div>
                     </td>
@@ -553,6 +586,106 @@ export function InductionView({
           </div>
         )}
       </section>
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => {
+            if (!deleteBusyScope) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/20 text-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-red-500/20 border border-red-400/40 text-red-300 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-white">تأكيد حذف عامل</h2>
+                  <p className="text-[11px] text-slate-400">اختر نطاق الحذف المطلوب من قاعدة البيانات</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deleteBusyScope)}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-slate-800/80 border border-white/10 p-3.5 text-sm font-bold text-white leading-relaxed">
+                هل أنت متأكد من حذف {deleteTarget.name} ({deleteTarget.code})؟
+              </div>
+
+              {deleteError && (
+                <div className="rounded-xl bg-red-500/20 border border-red-400/40 px-3.5 py-2.5 text-xs font-semibold text-red-200">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={Boolean(deleteBusyScope)}
+                  onClick={() => void handleConfirmDelete('induction_only')}
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <div className="text-right">
+                    <div>حذف سجل المحاضرة فقط</div>
+                    <div className="text-[11px] font-normal text-amber-200/80 mt-0.5">
+                      يحذف السجل من المحاضرة الأولية (induction) فقط مع الإبقاء على ملف العامل
+                    </div>
+                  </div>
+                  {deleteBusyScope === 'induction_only' ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(deleteBusyScope)}
+                  onClick={() => void handleConfirmDelete('full_worker')}
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/45 text-red-200 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <div className="text-right">
+                    <div>حذف العامل بالكامل (المحاضرة + ملف العامل)</div>
+                    <div className="text-[11px] font-normal text-red-200/80 mt-0.5">
+                      يحذف السجل نهائياً من المحاضرة الأولية ومن ملف العمالة
+                    </div>
+                  </div>
+                  {deleteBusyScope === 'full_worker' ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-950/50 border-t border-white/10 flex justify-end">
+              <button
+                type="button"
+                disabled={Boolean(deleteBusyScope)}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-lg text-xs font-bold text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer disabled:opacity-40"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2937,6 +2937,246 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
   }
 }
 
+export function optimisticRemoveWorkerFromCache(params: {
+  worker: Worker;
+  removeInduction: boolean;
+  removeWorker: boolean;
+  deletedInductionIds?: string[];
+  deletedWorkerIds?: string[];
+}): void {
+  const { worker, removeInduction, removeWorker, deletedInductionIds = [], deletedWorkerIds = [] } =
+    params;
+
+  const targetIdentity = {
+    code: worker.code,
+    docId: worker.docId,
+    workerId: worker.workerId,
+    employeeId: worker.employeeId,
+    qrCode: worker.qrCode,
+    legacyId: worker.legacyId,
+    nationalId: worker.nationalId,
+  };
+
+  const indIdSet = new Set(
+    [
+      ...deletedInductionIds,
+      worker.code ? `ind-${worker.code}` : '',
+      worker.docId ? `ind-${worker.docId}` : '',
+    ]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean),
+  );
+  const workerIdSet = new Set(
+    [...deletedWorkerIds, worker.docId, worker.code, worker.workerId, worker.legacyId]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean),
+  );
+  const normalizedTokens = Array.from(
+    new Set(
+      [worker.docId, worker.code, worker.workerId, worker.qrCode, worker.legacyId]
+        .map((s) => normalizeMatchKey(s))
+        .filter(Boolean),
+    ),
+  );
+
+  const matchesWorkerObj = (w: Worker): boolean => {
+    const wKeys = [w.docId, w.code, w.workerId, w.legacyId]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    if (wKeys.some((k) => workerIdSet.has(k))) return true;
+    return isRecordOwnedByWorker(
+      {
+        code: w.code,
+        docId: w.docId,
+        workerId: w.workerId,
+        employeeId: w.employeeId,
+        qrCode: w.qrCode,
+        legacyId: w.legacyId,
+        nationalId: w.nationalId,
+      },
+      targetIdentity,
+      { allowFullNameMatch: false },
+    );
+  };
+
+  const matchesInductionRecord = (r: HseRecord): boolean => {
+    if (!r || !r.id || !r.id.startsWith('mig-induction-')) return false;
+    const rawId = r.id.slice('mig-induction-'.length);
+    if (indIdSet.has(rawId)) return true;
+    return isRecordOwnedByWorker(
+      {
+        workerCode: r.workerCode,
+        workerId: r.workerId,
+        nationalId: r.nationalId,
+        legacyId: r.legacyId,
+        code: r.workerCode,
+      },
+      targetIdentity,
+      { allowFullNameMatch: false },
+    );
+  };
+
+  const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
+  if (dash) {
+    setCacheEntry(
+      'dashboard:initialSnapshot:v3',
+      {
+        ...dash,
+        workers: removeWorker ? (dash.workers || []).filter((w) => !matchesWorkerObj(w)) : dash.workers,
+        records: removeInduction
+          ? (dash.records || []).filter((r) => !matchesInductionRecord(r))
+          : dash.records,
+      },
+      CACHE_TTL.COLLECTION_PAGE_MS,
+      true,
+    );
+  }
+
+  for (const key of ['v3:migratedBundle:clinic:v2', 'v3:migratedBundle:noclinic:v2']) {
+    const b = peekCache<MigratedDashboardBundle>(key);
+    if (b) {
+      setCacheEntry(
+        key,
+        {
+          ...b,
+          workers: removeWorker ? (b.workers || []).filter((w) => !matchesWorkerObj(w)) : b.workers,
+          records: removeInduction
+            ? (b.records || []).filter((r) => !matchesInductionRecord(r))
+            : b.records,
+        },
+        CACHE_TTL.COLLECTION_PAGE_MS,
+        true,
+      );
+    }
+  }
+
+  if (removeWorker) {
+    try {
+      const snap = peekCache<CompactPublicSnapshot>(PUBLIC_SNAPSHOT_CACHE_KEY);
+      if (snap && Array.isArray(snap.workers)) {
+        const nextWorkers = snap.workers.filter((w) => {
+          if (w.id && workerIdSet.has(w.id)) return false;
+          const normCode = normalizeMatchKey(w.code);
+          if (normCode && normalizedTokens.includes(normCode)) return false;
+          return true;
+        });
+        const nextSnap: CompactPublicSnapshot = {
+          ...snap,
+          workers: nextWorkers,
+          totalWorkers: nextWorkers.length,
+          stats: {
+            ...snap.stats,
+            workersCount: nextWorkers.length,
+          },
+        };
+        setCacheEntry(PUBLIC_SNAPSHOT_CACHE_KEY, nextSnap, CACHE_TTL.SNAPSHOT_MS, true);
+      }
+    } catch {
+      // Ignore storage issues
+    }
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = 'rmed_ro_cache_v2:';
+      const keysToRemove: string[] = [];
+      const colKeysToRewrite: Array<{
+        inner: string;
+        rows: Array<{ id: string; data: Record<string, unknown> }>;
+      }> = [];
+
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const inner = k.slice(prefix.length);
+
+        if (
+          removeInduction &&
+          (inner.startsWith('v3:migCol:induction:') || inner.startsWith('v3:sbCol:induction:'))
+        ) {
+          const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+          if (Array.isArray(arr)) {
+            const next = arr.filter(
+              (row) =>
+                !indIdSet.has(row.id) &&
+                !isRecordOwnedByWorker(row.data, targetIdentity, { allowFullNameMatch: false }),
+            );
+            if (next.length !== arr.length) {
+              colKeysToRewrite.push({ inner, rows: next });
+            }
+          }
+          continue;
+        }
+
+        if (
+          removeWorker &&
+          (inner.startsWith('v3:migCol:workers:') || inner.startsWith('v3:sbCol:workers:'))
+        ) {
+          const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+          if (Array.isArray(arr)) {
+            const next = arr.filter(
+              (row) =>
+                !workerIdSet.has(row.id) &&
+                !isRecordOwnedByWorker(row.data, targetIdentity, { allowFullNameMatch: false }),
+            );
+            if (next.length !== arr.length) {
+              colKeysToRewrite.push({ inner, rows: next });
+            }
+          }
+          continue;
+        }
+
+        if (
+          removeInduction &&
+          (inner.startsWith('v3:migDoc:induction:') || inner.startsWith('v3:sbDoc:induction:'))
+        ) {
+          const docIdPart = inner.split(':')[3] || '';
+          const normPart = normalizeMatchKey(docIdPart);
+          if (indIdSet.has(docIdPart) || (normPart && normalizedTokens.includes(normPart))) {
+            keysToRemove.push(k);
+          }
+          continue;
+        }
+
+        if (
+          removeWorker &&
+          (inner.startsWith('v3:migDoc:workers:') ||
+            inner.startsWith('v3:sbDoc:workers:') ||
+            inner.startsWith('workerPrivate:') ||
+            inner.startsWith('qr:'))
+        ) {
+          const idPart =
+            inner.startsWith('workerPrivate:') || inner.startsWith('qr:')
+              ? inner.split(':')[1] || ''
+              : inner.split(':')[3] || '';
+          const normPart = normalizeMatchKey(idPart);
+          if (workerIdSet.has(idPart) || (normPart && normalizedTokens.includes(normPart))) {
+            keysToRemove.push(k);
+          }
+        }
+      }
+
+      for (const item of colKeysToRewrite) {
+        setCacheEntry(item.inner, item.rows, CACHE_TTL.COLLECTION_PAGE_MS, true);
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage issues
+  }
+
+  invalidateWorker360CachesForWorker([
+    worker.code,
+    worker.docId,
+    worker.workerId,
+    worker.qrCode,
+    worker.nationalId,
+    worker.legacyId,
+  ]);
+}
+
 export interface NextWorkerCodeResult {
   nextCode: string;
   lastCode: string | null;

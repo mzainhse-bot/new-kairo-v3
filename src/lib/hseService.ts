@@ -78,6 +78,7 @@ import {
   MIGRATED_ROOT,
   optimisticAddMyReportToCache,
   optimisticRemovePortalEntryInCache,
+  optimisticRemoveWorkerFromCache,
   optimisticUpsertPermitInCache,
   optimisticUpsertPortalEntryInCache,
   optimisticUpsertRecordInCache,
@@ -103,12 +104,14 @@ export {
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
   isLikelyAssetQrCode,
+  isRecordOwnedByWorker,
   loadCompactSnapshot,
   loadMyReportsLowRead,
   loadPublicQrAssetByCode,
   loadWorker360FromMigrated,
   MIGRATED_ROOT,
   optimisticRemovePortalEntryInCache,
+  optimisticRemoveWorkerFromCache,
   peekCompactSnapshot,
   searchWorkersInSnapshot,
   upsertIntoMigratedColCache,
@@ -3067,9 +3070,160 @@ export async function saveWorkerAtomic(
   }
 }
 
+export type InductionDeleteScope = 'induction_only' | 'full_worker';
+
+export interface InductionDeleteResult {
+  scope: InductionDeleteScope;
+  deletedInductionIds: string[];
+  deletedWorkerIds: string[];
+}
+
+/**
+ * Deletes either ONLY the worker's Induction records (`induction` collection)
+ * OR BOTH the Induction records AND the Worker file (`workers` collection) in Supabase/Firestore,
+ * matching strictly via `id` and `isRecordOwnedByWorker(..., { allowFullNameMatch: false })`.
+ */
+export async function deleteWorkerFromInductionAtomic(
+  worker: Worker,
+  scope: InductionDeleteScope,
+): Promise<InductionDeleteResult> {
+  assertWritesAllowed('delete worker from induction');
+  const code = normalizeWorkerCode(worker.code || worker.docId || worker.workerId || '');
+  const targetIdentity = {
+    code: code || worker.code,
+    docId: worker.docId,
+    workerId: worker.workerId,
+    employeeId: worker.employeeId,
+    qrCode: worker.qrCode,
+    legacyId: worker.legacyId,
+    nationalId: worker.nationalId,
+  };
+
+  try {
+    // 1) Collect matching induction doc IDs
+    const candidateIndIds = new Set<string>(
+      [
+        code ? `ind-${code}` : '',
+        worker.docId && worker.docId !== code ? `ind-${worker.docId}` : '',
+      ].filter(Boolean),
+    );
+    try {
+      const indDocs = await fetchMigratedDocsSafe('induction', USE_SUPABASE ? 5000 : 250, false);
+      for (const d of indDocs) {
+        if (
+          candidateIndIds.has(d.id) ||
+          d.id === worker.docId ||
+          d.id === code ||
+          isRecordOwnedByWorker(d.data, targetIdentity, { allowFullNameMatch: false })
+        ) {
+          candidateIndIds.add(d.id);
+        }
+      }
+    } catch {
+      // Non-fatal: still delete explicit deterministic induction IDs below
+    }
+
+    const deletedInductionIds = Array.from(candidateIndIds);
+    const deletedWorkerIds: string[] = [];
+
+    if (scope === 'full_worker') {
+      const candidateWorkerIds = new Set<string>(
+        [worker.docId, code, worker.workerId, worker.legacyId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean),
+      );
+      try {
+        const workerDocs = await fetchMigratedDocsSafe('workers', USE_SUPABASE ? 5000 : 250, false);
+        for (const d of workerDocs) {
+          if (
+            candidateWorkerIds.has(d.id) ||
+            isRecordOwnedByWorker(d.data, targetIdentity, { allowFullNameMatch: false })
+          ) {
+            candidateWorkerIds.add(d.id);
+          }
+        }
+      } catch {
+        // Non-fatal: still delete known worker doc IDs below
+      }
+      deletedWorkerIds.push(...Array.from(candidateWorkerIds));
+    }
+
+    if (USE_SUPABASE) {
+      await Promise.all([
+        ...deletedInductionIds.map((indId) => sbDeleteDoc('induction', indId)),
+        ...(scope === 'full_worker'
+          ? deletedWorkerIds.map((wId) => sbDeleteDoc('workers', wId))
+          : []),
+      ]);
+    } else {
+      const batch = writeBatch(db);
+      for (const indId of deletedInductionIds) {
+        batch.delete(doc(db, MIGRATED_ROOT, 'induction', 'docs', indId));
+      }
+      if (scope === 'full_worker') {
+        for (const wId of deletedWorkerIds) {
+          batch.delete(doc(db, MIGRATED_ROOT, 'workers', 'docs', wId));
+        }
+        if (code) {
+          const subRecords = await getDocs(
+            query(collection(db, 'publicCards', code, 'records'), limit(100)),
+          );
+          subRecords.docs.forEach((d) => {
+            batch.delete(d.ref);
+            batch.delete(doc(db, 'records', d.id));
+          });
+          batch.delete(doc(db, 'publicCards', code));
+          batch.delete(doc(db, 'workers', code));
+        }
+      }
+      await batch.commit();
+    }
+
+    optimisticRemoveWorkerFromCache({
+      worker,
+      removeInduction: true,
+      removeWorker: scope === 'full_worker',
+      deletedInductionIds,
+      deletedWorkerIds,
+    });
+
+    void logActivityEvent({
+      action: 'delete',
+      entityType: 'worker',
+      entityId: worker.docId || code || worker.name,
+      entityCode: code,
+      summary:
+        scope === 'induction_only'
+          ? `حذف سجل المحاضرة الأولية للعامل: ${worker.name} (${code})`
+          : `حذف العامل وسجل المحاضرة بالكامل: ${worker.name} (${code})`,
+      count: 1,
+      targetView: 'induction',
+    });
+
+    return {
+      scope,
+      deletedInductionIds,
+      deletedWorkerIds,
+    };
+  } catch (error) {
+    if (USE_SUPABASE) {
+      throw error instanceof Error ? error : new Error('تعذّر إتمام الحذف في Supabase.');
+    }
+    handleFirestoreError(error, OperationType.DELETE, `workers/${code}`);
+  }
+}
+
 export async function deleteWorkerAtomic(workerCode: string): Promise<void> {
   assertWritesAllowed('delete worker');
   const code = normalizeWorkerCode(workerCode);
+  if (USE_SUPABASE) {
+    const cached = findCachedWorkerByAnyId(code);
+    await deleteWorkerFromInductionAtomic(
+      cached || ({ code, docId: code, name: code } as Worker),
+      'full_worker',
+    );
+    return;
+  }
   try {
     const subRecords = await getDocs(query(collection(db, 'publicCards', code, 'records'), limit(100)));
     const batch = writeBatch(db);
