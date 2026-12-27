@@ -83,7 +83,14 @@ import {
   PORTAL_SOURCE_MAP,
   searchWorkersInSnapshot,
   upsertIntoMigratedColCache,
+  USE_SUPABASE,
 } from './v3MigratedAdapter';
+import {
+  sbDeleteDoc,
+  sbGetDoc,
+  sbQueryByField,
+  sbUpsertDoc,
+} from './supabaseAdapter';
 export {
   buildAndSaveCompactSnapshot,
   compactSnapshotWorkerToWorker,
@@ -102,6 +109,7 @@ export {
   peekCompactSnapshot,
   searchWorkersInSnapshot,
   upsertIntoMigratedColCache,
+  USE_SUPABASE,
 };
 import type { AppUserRole } from './authErrors';
 import {
@@ -759,16 +767,30 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
   };
 
   try {
-    await setDoc(
-      migRef,
-      {
-        ...payload,
-        ...(editId ? {} : { createdBy: uid, createdAt: now }),
-        ...migratedMeta(uid),
-      },
-      { merge: true },
-    );
-    console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId}`);
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'permits',
+        rawId,
+        {
+          ...payload,
+          ...(editId ? {} : { createdBy: uid, createdAt: new Date().toISOString() }),
+          updatedAt: new Date().toISOString(),
+        },
+        uid,
+        { merge: true },
+      );
+    } else {
+      await setDoc(
+        migRef,
+        {
+          ...payload,
+          ...(editId ? {} : { createdBy: uid, createdAt: now }),
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId}`);
+    }
     optimisticUpsertPermitInCache({
       id: returnId,
       permitNo: payload.permitNo,
@@ -814,16 +836,26 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
   if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
   const rawId = id.startsWith('mig-permit-') ? id.slice('mig-permit-'.length) : id;
   try {
-    await setDoc(
-      doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId),
-      {
-        status,
-        updatedAt: serverTimestamp(),
-        ...migratedMeta(uid),
-      },
-      { merge: true },
-    );
-    console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId} (status=${status})`);
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'permits',
+        rawId,
+        { status, updatedAt: new Date().toISOString() },
+        uid,
+        { merge: true },
+      );
+    } else {
+      await setDoc(
+        doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId),
+        {
+          status,
+          updatedAt: serverTimestamp(),
+          ...migratedMeta(uid),
+        },
+        { merge: true },
+      );
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/permits/docs/${rawId} (status=${status})`);
+    }
     upsertIntoMigratedColCache('permits', rawId, { status });
     void logActivityEvent({
       action: 'status_change',
@@ -843,7 +875,10 @@ export async function deletePermit(id: string): Promise<void> {
   assertWritesAllowed('delete permit');
   const uid = auth.currentUser?.uid;
   try {
-    if (id.startsWith('mig-permit-')) {
+    if (USE_SUPABASE) {
+      const rawId = id.startsWith('mig-permit-') ? id.slice('mig-permit-'.length) : id;
+      await sbDeleteDoc('permits', rawId);
+    } else if (id.startsWith('mig-permit-')) {
       if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
       const rawId = id.slice('mig-permit-'.length);
       // firestore.rules disallows hard deletes under migratedLegacy/{col}/docs — soft-cancel safely.
@@ -1025,7 +1060,11 @@ export async function saveInventoryInbound(input: InventoryInboundInput): Promis
   };
 
   try {
-    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(targetCol, rawDocId, docFields, uid, { merge: true });
+    } else {
+      await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    }
     const savedEntry: PortalEntry = {
       id: returnId,
       module: moduleId,
@@ -1138,8 +1177,12 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
   };
 
   try {
-    // ZERO root inventoryItems reads, ZERO runTransaction reads — write directly to migratedLegacy/{col}/docs
-    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(targetCol, rawDocId, docFields, uid, { merge: true });
+    } else {
+      // ZERO root inventoryItems reads, ZERO runTransaction reads — write directly to migratedLegacy/{col}/docs
+      await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    }
     const savedEntry: PortalEntry = {
       id: returnId,
       module: moduleId,
@@ -1220,7 +1263,11 @@ export async function deleteInventoryItem(
   };
 
   try {
-    await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(targetCol, rawDocId, docFields, uid, { merge: true });
+    } else {
+      await setDoc(doc(db, MIGRATED_ROOT, targetCol, 'docs', rawDocId), docFields, { merge: true });
+    }
     optimisticUpsertPortalEntryInCache({
       id: returnId,
       module: moduleId,
@@ -1394,18 +1441,35 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     if (input.photoUrl !== undefined || topPhotoUrl) photoPatch.photoUrl = topPhotoUrl;
 
     try {
-      await setDoc(
-        migRef,
-        {
-          ...fields,
-          ...photoPatch,
-          module: input.module,
-          ...(editId ? {} : { createdBy: uid, createdAt: now }),
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`);
+      if (USE_SUPABASE) {
+        const nowIso = new Date().toISOString();
+        await sbUpsertDoc(
+          targetMigCol,
+          rawDocId,
+          {
+            ...fields,
+            ...photoPatch,
+            module: input.module,
+            ...(editId ? {} : { createdBy: uid, createdAt: nowIso }),
+            updatedAt: nowIso,
+          },
+          uid,
+          { merge: true },
+        );
+      } else {
+        await setDoc(
+          migRef,
+          {
+            ...fields,
+            ...photoPatch,
+            module: input.module,
+            ...(editId ? {} : { createdBy: uid, createdAt: now }),
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/${targetMigCol}/docs/${rawDocId}`);
+      }
       const savedPortalEntry: PortalEntry = {
         id: returnId,
         module: input.module,
@@ -1581,6 +1645,11 @@ export async function deletePortalEntry(id: string): Promise<void> {
   assertWritesAllowed('delete portal entry');
   const parsedMig = parseMigratedPortalId(id);
   if (parsedMig) {
+    if (USE_SUPABASE) {
+      await sbDeleteDoc(parsedMig.col, parsedMig.rawDocId);
+      optimisticRemovePortalEntryInCache(id);
+      return;
+    }
     throw new Error(
       'السجلات المؤرشفة في migratedLegacy لا تدعم الحذف النهائي حسب قواعد الأمان؛ يمكنك تعديل حالتها إلى «مغلق».',
     );
@@ -1682,7 +1751,16 @@ export async function loadPublicQrProfile(
         let migDoc: { id: string; data: Record<string, unknown> } | null = null;
         try {
           // Step 2: 1 direct getDoc on migratedLegacy/workers/docs/{code}
-          if (guestMode) {
+          if (USE_SUPABASE) {
+            const sbWorker = await sbGetDoc('workers', code, {
+              forceRefresh,
+              useCache: false,
+            });
+            if (sbWorker) {
+              migDoc = { id: sbWorker.id, data: sbWorker.data };
+              setCacheEntry(`v3:migDoc:workers:${migDoc.id}:v1`, migDoc, CACHE_TTL.WORKER_PROFILE_MS, true);
+            }
+          } else if (guestMode) {
             const directSnap = await getDoc(doc(db, MIGRATED_ROOT, 'workers', 'docs', code));
             recordNetworkQuery(1, false, `${MIGRATED_ROOT}/workers/docs/${code}`, 'getDoc');
             if (directSnap.exists()) {
@@ -1712,6 +1790,8 @@ export async function loadPublicQrProfile(
           }
           return { card, records: [] as HseRecord[], worker: w };
         }
+
+        if (USE_SUPABASE) continue;
 
         // Secondary fallback strictly for legacy publicCards/{code} (1 getDoc; no records list for guests)
         try {
@@ -1993,18 +2073,27 @@ export async function saveWorkerAtomic(
 
     if (!existingWorker) {
       try {
-        const dupQuery = await getDocs(
-          query(
-            collection(db, MIGRATED_ROOT, 'workers', 'docs'),
-            where('nationalId', '==', normalizedNid),
-            limit(2),
-          ),
-        );
-        recordNetworkQuery(Math.max(1, dupQuery.size));
-        const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== selfCode);
-        if (conflictingDoc) {
-          existingWorker = conflictingDoc.data() as Worker;
-          existingCode = conflictingDoc.id;
+        if (USE_SUPABASE) {
+          const matches = await sbQueryByField('workers', 'nationalId', normalizedNid, 2);
+          const conflicting = matches.find((d) => !isEdit || d.id !== selfCode);
+          if (conflicting) {
+            existingWorker = conflicting.data as unknown as Worker;
+            existingCode = conflicting.id;
+          }
+        } else {
+          const dupQuery = await getDocs(
+            query(
+              collection(db, MIGRATED_ROOT, 'workers', 'docs'),
+              where('nationalId', '==', normalizedNid),
+              limit(2),
+            ),
+          );
+          recordNetworkQuery(Math.max(1, dupQuery.size));
+          const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== selfCode);
+          if (conflictingDoc) {
+            existingWorker = conflictingDoc.data() as Worker;
+            existingCode = conflictingDoc.id;
+          }
         }
       } catch (dupErr) {
         if (isQuotaError(dupErr)) {
@@ -2026,40 +2115,55 @@ export async function saveWorkerAtomic(
         ? existingWorker.notes
         : `${existingWorker.notes ? `${existingWorker.notes} | ` : ''}تم تفعيل إعادة التوعية تلقائياً بتاريخ ${today}`;
 
-      const batch = writeBatch(db);
-      batch.set(
-        doc(db, MIGRATED_ROOT, 'induction', 'docs', reinductId),
-        {
-          workerCode: existingCode,
-          workerName: existingWorker.name || existingCode,
-          kind: 'training' as RecordKind,
-          title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
-          subtitle: 'إعادة توعية تلقائية',
-          location: 'مكتب السلامة / البوابة',
-          quantity: 1,
-          date: today,
-          notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
-          createdBy: uid,
-          createdAt: now,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-      batch.set(
-        doc(db, MIGRATED_ROOT, 'workers', 'docs', existingCode),
-        {
-          code: existingCode,
-          isRehab: true,
-          notes: mergedNotes.slice(0, 1000),
-          trainingCount: Math.max(0, Number(existingWorker.trainingCount) || 0) + 1,
-          updatedAt: now,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-      await batch.commit();
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${existingCode} (duplicate_rehab)`);
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${reinductId}`);
+      const reinductDoc = {
+        workerCode: existingCode,
+        workerName: existingWorker.name || existingCode,
+        kind: 'training' as RecordKind,
+        title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
+        subtitle: 'إعادة توعية تلقائية',
+        location: 'مكتب السلامة / البوابة',
+        quantity: 1,
+        date: today,
+        notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
+        createdBy: uid,
+      };
+      const workerRehabPatch = {
+        code: existingCode,
+        isRehab: true,
+        notes: mergedNotes.slice(0, 1000),
+        trainingCount: Math.max(0, Number(existingWorker.trainingCount) || 0) + 1,
+      };
+
+      if (USE_SUPABASE) {
+        const nowIso = new Date().toISOString();
+        await Promise.all([
+          sbUpsertDoc('induction', reinductId, { ...reinductDoc, createdAt: nowIso }, uid, { merge: true }),
+          sbUpsertDoc('workers', existingCode, { ...workerRehabPatch, updatedAt: nowIso }, uid, { merge: true }),
+        ]);
+      } else {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, MIGRATED_ROOT, 'induction', 'docs', reinductId),
+          {
+            ...reinductDoc,
+            createdAt: now,
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        batch.set(
+          doc(db, MIGRATED_ROOT, 'workers', 'docs', existingCode),
+          {
+            ...workerRehabPatch,
+            updatedAt: now,
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        await batch.commit();
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${existingCode} (duplicate_rehab)`);
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${reinductId}`);
+      }
       optimisticUpsertWorkerInCache({
         ...existingWorker,
         docId: existingWorker.docId || existingCode,
@@ -2094,14 +2198,26 @@ export async function saveWorkerAtomic(
       const targetMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
       const oldMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', oldCode);
       const cachedOld = cachedWorkers.find((w) => normalizeWorkerCode(w.code) === oldCode);
-      const [targetExists, oldWorkerSnap] = await Promise.all([
-        getDoc(targetMigRef).catch(() => null),
-        getDoc(oldMigRef).catch(() => null),
-      ]);
-      if (targetExists?.exists()) {
-        throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+      let oldData: Worker | null = null;
+      if (USE_SUPABASE) {
+        const [sbTarget, sbOld] = await Promise.all([
+          sbGetDoc('workers', newCode, { forceRefresh: true, useCache: false }).catch(() => null),
+          sbGetDoc('workers', oldCode, { forceRefresh: true, useCache: false }).catch(() => null),
+        ]);
+        if (sbTarget) {
+          throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+        }
+        oldData = (sbOld?.data as unknown as Worker) || cachedOld || null;
+      } else {
+        const [targetExists, oldWorkerSnap] = await Promise.all([
+          getDoc(targetMigRef).catch(() => null),
+          getDoc(oldMigRef).catch(() => null),
+        ]);
+        if (targetExists?.exists()) {
+          throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+        }
+        oldData = (oldWorkerSnap?.exists() ? (oldWorkerSnap.data() as Worker) : cachedOld) || null;
       }
-      const oldData = (oldWorkerSnap?.exists() ? (oldWorkerSnap.data() as Worker) : cachedOld) || null;
       if (!oldData) {
         throw new Error(`لم يتم العثور على العامل الأصلي (${oldCode}).`);
       }
@@ -2110,31 +2226,61 @@ export async function saveWorkerAtomic(
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
       const liveQrUrl = buildQrUrl(liveQrOrigin, newCode);
 
-      await setDoc(
-        targetMigRef,
-        {
-          ...commonProfile,
-          ...extractedFields,
-          trainingCount: oldData.trainingCount || 0,
-          incidentCount: oldData.incidentCount || 0,
-          ppeCount: oldData.ppeCount || 0,
-          code: newCode,
-          workerId: newCode,
-          qrCode: newCode,
-          qrUrl: liveQrUrl,
-          health: input.health.trim(),
-          phone: input.phone.trim(),
-          emergency: input.emergency.trim(),
-          kin: input.kin.trim(),
-          notes: input.notes.trim(),
-          ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
-          createdBy: uid,
-          createdAt: now,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (renamed from ${oldCode})`);
+      if (USE_SUPABASE) {
+        const nowIso = new Date().toISOString();
+        await sbUpsertDoc(
+          'workers',
+          newCode,
+          {
+            ...commonProfile,
+            ...extractedFields,
+            trainingCount: oldData.trainingCount || 0,
+            incidentCount: oldData.incidentCount || 0,
+            ppeCount: oldData.ppeCount || 0,
+            code: newCode,
+            workerId: newCode,
+            qrCode: newCode,
+            qrUrl: liveQrUrl,
+            health: input.health.trim(),
+            phone: input.phone.trim(),
+            emergency: input.emergency.trim(),
+            kin: input.kin.trim(),
+            notes: input.notes.trim(),
+            ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            createdBy: uid,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          uid,
+          { merge: true },
+        );
+      } else {
+        await setDoc(
+          targetMigRef,
+          {
+            ...commonProfile,
+            ...extractedFields,
+            trainingCount: oldData.trainingCount || 0,
+            incidentCount: oldData.incidentCount || 0,
+            ppeCount: oldData.ppeCount || 0,
+            code: newCode,
+            workerId: newCode,
+            qrCode: newCode,
+            qrUrl: liveQrUrl,
+            health: input.health.trim(),
+            phone: input.phone.trim(),
+            emergency: input.emergency.trim(),
+            kin: input.kin.trim(),
+            notes: input.notes.trim(),
+            ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            createdBy: uid,
+            createdAt: now,
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (renamed from ${oldCode})`);
+      }
 
       void syncWorkerToHseTeamIfSafety(
         {
@@ -2194,20 +2340,37 @@ export async function saveWorkerAtomic(
       const liveQrOriginEdit =
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
       const liveQrUrlEdit = buildQrUrl(liveQrOriginEdit, newCode);
-      // Write directly to primary migratedLegacy/workers/docs/{code}
-      await setDoc(
-        migWorkerRef,
-        {
-          ...workerDetails,
-          code: newCode,
-          workerId: newCode,
-          qrCode: newCode,
-          qrUrl: liveQrUrlEdit,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (updated)`);
+      if (USE_SUPABASE) {
+        await sbUpsertDoc(
+          'workers',
+          newCode,
+          {
+            ...workerDetails,
+            code: newCode,
+            workerId: newCode,
+            qrCode: newCode,
+            qrUrl: liveQrUrlEdit,
+            updatedAt: new Date().toISOString(),
+          },
+          uid,
+          { merge: true },
+        );
+      } else {
+        // Write directly to primary migratedLegacy/workers/docs/{code}
+        await setDoc(
+          migWorkerRef,
+          {
+            ...workerDetails,
+            code: newCode,
+            workerId: newCode,
+            qrCode: newCode,
+            qrUrl: liveQrUrlEdit,
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (updated)`);
+      }
       void syncWorkerToHseTeamIfSafety(
         {
           code: newCode,
@@ -2252,10 +2415,17 @@ export async function saveWorkerAtomic(
       throw new Error('هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف');
     }
     try {
-      const migExistsSnap = await getDoc(migWorkerRef);
-      recordNetworkQuery(1);
-      if (migExistsSnap.exists()) {
-        throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+      if (USE_SUPABASE) {
+        const sbExists = await sbGetDoc('workers', newCode, { forceRefresh: true, useCache: false });
+        if (sbExists) {
+          throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+        }
+      } else {
+        const migExistsSnap = await getDoc(migWorkerRef);
+        recordNetworkQuery(1);
+        if (migExistsSnap.exists()) {
+          throw new Error(`كود العامل ${newCode} مستخدم بالفعل. اختر كوداً آخر غير مكرر.`);
+        }
       }
     } catch (codeCheckErr) {
       if (codeCheckErr instanceof Error && codeCheckErr.message.includes('مستخدم بالفعل')) {
@@ -2297,9 +2467,24 @@ export async function saveWorkerAtomic(
       ...migratedMeta(uid),
     };
 
-    // 1) Primary awaited write directly into migratedLegacy/workers/docs/{newCode}
-    await setDoc(migWorkerRef, newWorkerDoc, { merge: true });
-    console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode}`);
+    if (USE_SUPABASE) {
+      const nowIso = new Date().toISOString();
+      await sbUpsertDoc(
+        'workers',
+        newCode,
+        {
+          ...newWorkerDoc,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        uid,
+        { merge: true },
+      );
+    } else {
+      // 1) Primary awaited write directly into migratedLegacy/workers/docs/{newCode}
+      await setDoc(migWorkerRef, newWorkerDoc, { merge: true });
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode}`);
+    }
 
     // 2) Mirror initial Induction lecture doc directly into migratedLegacy/induction/docs/{inductionDocId}
     let inductionSaved = false;
@@ -2327,17 +2512,32 @@ export async function saveWorkerAtomic(
         notes: input.notes.trim(),
         createdBy: uid,
       };
-      await setDoc(
-        inductionRef,
-        {
-          ...inductionDocData,
-          createdAt: now,
-          ...migratedMeta(uid),
-        },
-        { merge: true },
-      );
+      if (USE_SUPABASE) {
+        const nowIso = new Date().toISOString();
+        await sbUpsertDoc(
+          'induction',
+          inductionDocId,
+          {
+            ...inductionDocData,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          uid,
+          { merge: true },
+        );
+      } else {
+        await setDoc(
+          inductionRef,
+          {
+            ...inductionDocData,
+            createdAt: now,
+            ...migratedMeta(uid),
+          },
+          { merge: true },
+        );
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`);
+      }
       inductionSaved = true;
-      console.log(`[SAVE OK] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`);
       upsertIntoMigratedColCache('induction', inductionDocId, inductionDocData);
     } catch (indErr) {
       console.error(`[SAVE ERROR] ${MIGRATED_ROOT}/induction/docs/${inductionDocId}`, indErr);

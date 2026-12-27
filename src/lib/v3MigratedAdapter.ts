@@ -48,6 +48,15 @@ import {
   toWorker360Identity,
   type FlexibleWorkerMatch,
 } from './worker360';
+import {
+  sbGetCollection,
+  sbGetDoc,
+  sbQueryByField,
+  sbUpsertDoc,
+  USE_SUPABASE,
+} from './supabaseAdapter';
+
+export { USE_SUPABASE };
 
 /**
  * V3 Migrated Data Adapter & Live Diagnostic Audit.
@@ -442,6 +451,19 @@ export async function fetchMigratedDocsSafe(
       colCacheKey,
       CACHE_TTL.COLLECTION_PAGE_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbRows = await sbGetCollection(cleanCol, {
+            limit: safeLimit,
+            forceRefresh,
+            useCache: false,
+          });
+          return sortDocsNewestFirst(
+            sbRows.map((d) => ({
+              id: d.id,
+              data: d.data,
+            })),
+          );
+        }
         const q = query(collection(db, MIGRATED_ROOT, cleanCol, 'docs'), limit(safeLimit));
         const snap = await getDocs(q);
         recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${cleanCol}/docs`, 'getDocs');
@@ -680,6 +702,33 @@ export async function fetchMigratedDocById(
   };
 
   try {
+    if (USE_SUPABASE) {
+      const sbDirect = await sbGetDoc(cleanCol, cleanId, {
+        forceRefresh,
+        useCache: false,
+      });
+      if (sbDirect) {
+        const hit = { id: sbDirect.id, data: sbDirect.data };
+        cacheResult(hit);
+        return hit;
+      }
+      const sbFields =
+        fallbackFields && fallbackFields.length > 0
+          ? fallbackFields
+          : cleanCol === 'workers'
+            ? ['workerId', 'qrCode', 'code', 'nationalId']
+            : [];
+      for (const field of sbFields) {
+        const matches = await sbQueryByField(cleanCol, field, cleanId, 1);
+        if (matches.length > 0) {
+          const hit = { id: matches[0].id, data: matches[0].data };
+          cacheResult(hit);
+          return hit;
+        }
+      }
+      return null;
+    }
+
     // Step 2: Direct getDoc (1 read)
     const directSnap = await getDoc(doc(db, MIGRATED_ROOT, cleanCol, 'docs', cleanId));
     recordNetworkQuery(1, false, `${MIGRATED_ROOT}/${cleanCol}/docs/${cleanId}`, 'getDoc');
@@ -1681,6 +1730,26 @@ export async function loadPublicQrAssetByCode(
   for (const target of targetsToTry) {
     for (const idCandidate of lookupIds) {
       try {
+        if (USE_SUPABASE) {
+          const sbAsset = await sbGetDoc(target.col, idCandidate, {
+            forceRefresh,
+            useCache: false,
+          });
+          if (sbAsset) {
+            const hit = { id: sbAsset.id, data: sbAsset.data };
+            setCacheEntry(`v3:migDoc:${target.col}:${hit.id}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+            if (hit.id !== token) {
+              setCacheEntry(`v3:migDoc:${target.col}:${token}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+            }
+            const entry = mapMigratedPortalDoc(target.module, target.col, hit.id, hit.data);
+            return {
+              module: target.module,
+              entry,
+              permitCard: buildAssetPermitCard(target.module, entry, hit.data),
+            };
+          }
+          break;
+        }
         const directSnap = await getDoc(doc(db, MIGRATED_ROOT, target.col, 'docs', idCandidate));
         recordNetworkQuery(1, false, `${MIGRATED_ROOT}/${target.col}/docs/${idCandidate}`, 'getDoc');
         if (directSnap.exists()) {
@@ -1710,6 +1779,21 @@ export async function loadPublicQrAssetByCode(
     if (inferred) {
       for (const field of ['reference', 'code', 'plateNumber', 'itemCode']) {
         try {
+          if (USE_SUPABASE) {
+            const matches = await sbQueryByField(target.col, field, token, 1);
+            if (matches.length > 0) {
+              const hit = { id: matches[0].id, data: matches[0].data };
+              setCacheEntry(`v3:migDoc:${target.col}:${hit.id}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+              setCacheEntry(`v3:migDoc:${target.col}:${token}:v1`, hit, CACHE_TTL.WORKER_PROFILE_MS, true);
+              const entry = mapMigratedPortalDoc(target.module, target.col, hit.id, hit.data);
+              return {
+                module: target.module,
+                entry,
+                permitCard: buildAssetPermitCard(target.module, entry, hit.data),
+              };
+            }
+            continue;
+          }
           if (isQuotaCircuitOpen()) throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
           const snap = await getDocs(
             query(collection(db, MIGRATED_ROOT, target.col, 'docs'), where(field, '==', token), limit(1)),
@@ -2487,15 +2571,20 @@ export async function loadWorker360FromMigrated(
             ? peekCache<Array<{ id: string; data: Record<string, unknown> }>>(queryCacheKey)
             : null;
           if (!docs) {
-            const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
-            const snap = await getDocs(query(colRef, where(targetField, '==', probeVal), limit(15)));
-            recordNetworkQuery(
-              Math.max(1, snap.size),
-              false,
-              `${MIGRATED_ROOT}/${src.col}/docs`,
-              `worker360:${targetField}`,
-            );
-            docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+            if (USE_SUPABASE) {
+              const sbRows = await sbQueryByField(src.col, targetField, probeVal, 15);
+              docs = sbRows.map((d) => ({ id: d.id, data: d.data }));
+            } else {
+              const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
+              const snap = await getDocs(query(colRef, where(targetField, '==', probeVal), limit(15)));
+              recordNetworkQuery(
+                Math.max(1, snap.size),
+                false,
+                `${MIGRATED_ROOT}/${src.col}/docs`,
+                `worker360:${targetField}`,
+              );
+              docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+            }
             setCacheEntry(queryCacheKey, docs, CACHE_TTL.WORKER_PROFILE_MS, true);
           }
 
@@ -3388,17 +3477,27 @@ export async function loadCompactSnapshot(options?: {
       PUBLIC_SNAPSHOT_CACHE_KEY,
       CACHE_TTL.SNAPSHOT_MS,
       async () => {
-        const part1Snap = await getDoc(
-          doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID),
-        );
-        recordNetworkQuery(
-          1,
-          false,
-          `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_DOC_ID}`,
-          'getDoc',
-        );
-        if (!part1Snap.exists()) return null;
-        const data1 = part1Snap.data() as Partial<CompactPublicSnapshot>;
+        let data1: Partial<CompactPublicSnapshot> | null = null;
+        if (USE_SUPABASE) {
+          const sbPart1 = await sbGetDoc('settings', PUBLIC_SNAPSHOT_DOC_ID, {
+            forceRefresh: options?.forceRefresh,
+            useCache: false,
+          });
+          if (!sbPart1) return null;
+          data1 = sbPart1.data as Partial<CompactPublicSnapshot>;
+        } else {
+          const part1Snap = await getDoc(
+            doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID),
+          );
+          recordNetworkQuery(
+            1,
+            false,
+            `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_DOC_ID}`,
+            'getDoc',
+          );
+          if (!part1Snap.exists()) return null;
+          data1 = part1Snap.data() as Partial<CompactPublicSnapshot>;
+        }
         let workers: CompactSnapshotWorker[] = Array.isArray(data1.workers)
           ? data1.workers
           : [];
@@ -3406,20 +3505,29 @@ export async function loadCompactSnapshot(options?: {
         const partCount: 1 | 2 = data1.partCount === 2 ? 2 : 1;
         if (partCount === 2) {
           try {
-            const part2Snap = await getDoc(
-              doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID),
-            );
-            recordNetworkQuery(
-              1,
-              false,
-              `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_PART2_DOC_ID}`,
-              'getDoc',
-            );
-            if (part2Snap.exists()) {
-              const data2 = part2Snap.data() as { workers?: CompactSnapshotWorker[] };
-              if (Array.isArray(data2.workers)) {
-                workers = [...workers, ...data2.workers];
-              }
+            let data2: { workers?: CompactSnapshotWorker[] } | null = null;
+            if (USE_SUPABASE) {
+              const sbPart2 = await sbGetDoc('settings', PUBLIC_SNAPSHOT_PART2_DOC_ID, {
+                forceRefresh: options?.forceRefresh,
+                useCache: false,
+              });
+              data2 = sbPart2 ? (sbPart2.data as { workers?: CompactSnapshotWorker[] }) : null;
+            } else {
+              const part2Snap = await getDoc(
+                doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID),
+              );
+              recordNetworkQuery(
+                1,
+                false,
+                `${MIGRATED_ROOT}/settings/docs/${PUBLIC_SNAPSHOT_PART2_DOC_ID}`,
+                'getDoc',
+              );
+              data2 = part2Snap.exists()
+                ? (part2Snap.data() as { workers?: CompactSnapshotWorker[] })
+                : null;
+            }
+            if (data2 && Array.isArray(data2.workers)) {
+              workers = [...workers, ...data2.workers];
             }
           } catch {
             // Keep part 1 workers if part 2 fails
@@ -3557,34 +3665,55 @@ export async function buildAndSaveCompactSnapshot(
   let docsWritten: 1 | 2 = 1;
 
   if (totalBytes <= SNAPSHOT_MAX_BYTES) {
-    await setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), {
-      ...fullPayload,
-      approxBytes: totalBytes,
-    });
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'settings',
+        PUBLIC_SNAPSHOT_DOC_ID,
+        {
+          ...fullPayload,
+          approxBytes: totalBytes,
+        },
+        input.updatedBy,
+      );
+    } else {
+      await setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), {
+        ...fullPayload,
+        approxBytes: totalBytes,
+      });
+    }
   } else {
     docsWritten = 2;
     const mid = Math.ceil(compactWorkers.length / 2);
     const part1Workers = compactWorkers.slice(0, mid);
     const part2Workers = compactWorkers.slice(mid);
-    await Promise.all([
-      setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), {
-        version: 1,
-        updatedAt,
-        updatedBy: input.updatedBy,
-        partCount: 2,
-        totalWorkers: compactWorkers.length,
-        approxBytes: totalBytes,
-        stats,
-        workers: part1Workers,
-      }),
-      setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID), {
-        version: 1,
-        updatedAt,
-        updatedBy: input.updatedBy,
-        partIndex: 2,
-        workers: part2Workers,
-      }),
-    ]);
+    const p1 = {
+      version: 1,
+      updatedAt,
+      updatedBy: input.updatedBy,
+      partCount: 2,
+      totalWorkers: compactWorkers.length,
+      approxBytes: totalBytes,
+      stats,
+      workers: part1Workers,
+    };
+    const p2 = {
+      version: 1,
+      updatedAt,
+      updatedBy: input.updatedBy,
+      partIndex: 2,
+      workers: part2Workers,
+    };
+    if (USE_SUPABASE) {
+      await Promise.all([
+        sbUpsertDoc('settings', PUBLIC_SNAPSHOT_DOC_ID, p1, input.updatedBy),
+        sbUpsertDoc('settings', PUBLIC_SNAPSHOT_PART2_DOC_ID, p2, input.updatedBy),
+      ]);
+    } else {
+      await Promise.all([
+        setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_DOC_ID), p1),
+        setDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', PUBLIC_SNAPSHOT_PART2_DOC_ID), p2),
+      ]);
+    }
   }
 
   const savedSnapshot: CompactPublicSnapshot = {
@@ -3626,6 +3755,12 @@ export async function loadMyReportsLowRead(
       myReportsCacheKey(uid),
       CACHE_TTL.COLLECTION_PAGE_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbRows = await sbQueryByField('observations', 'createdBy', uid, 20);
+          return sbRows.map((d) =>
+            mapMigratedPortalDoc('observation', 'observations', d.id, d.data),
+          );
+        }
         const snap = await getDocs(
           query(
             collection(db, MIGRATED_ROOT, 'observations', 'docs'),

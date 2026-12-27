@@ -22,6 +22,12 @@ import {
   updateCacheEntry,
 } from './readOptimizer';
 import { MIGRATED_ROOT } from './v3MigratedAdapter';
+import {
+  sbDeleteDoc,
+  sbGetCollection,
+  sbUpsertDoc,
+  USE_SUPABASE,
+} from './supabaseAdapter';
 
 export const HSE_TEAMS_COL = 'hseTeams';
 export const PRIMARY_RMED_COMPANY_ID = 'co-rmed';
@@ -346,21 +352,37 @@ export async function loadHseTeams(forceRefresh = false): Promise<{
     HSE_TEAMS_CACHE_KEY,
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
-      const colRef = collection(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs');
-      const snap = await getDocs(query(colRef, limit(250)));
-      recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs`, 'getDocs');
-
       const companies: HseCompany[] = [];
       const members: HseTeamMember[] = [];
 
-      snap.docs.forEach((d) => {
-        const data = (d.data() || {}) as Record<string, unknown>;
-        if (data.docType === 'company') {
-          companies.push(mapCompanyDoc(d.id, data));
-        } else if (data.docType === 'member') {
-          members.push(mapMemberDoc(d.id, data));
-        }
-      });
+      if (USE_SUPABASE) {
+        const sbRows = await sbGetCollection(HSE_TEAMS_COL, {
+          limit: 250,
+          forceRefresh,
+          useCache: false,
+        });
+        sbRows.forEach((d) => {
+          const data = d.data || {};
+          if (data.docType === 'company') {
+            companies.push(mapCompanyDoc(d.id, data));
+          } else if (data.docType === 'member') {
+            members.push(mapMemberDoc(d.id, data));
+          }
+        });
+      } else {
+        const colRef = collection(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs');
+        const snap = await getDocs(query(colRef, limit(250)));
+        recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs`, 'getDocs');
+
+        snap.docs.forEach((d) => {
+          const data = (d.data() || {}) as Record<string, unknown>;
+          if (data.docType === 'company') {
+            companies.push(mapCompanyDoc(d.id, data));
+          } else if (data.docType === 'member') {
+            members.push(mapMemberDoc(d.id, data));
+          }
+        });
+      }
 
       return {
         companies: ensurePrimaryRmedCompany(companies),
@@ -424,10 +446,20 @@ export async function saveHseCompany(
   };
 
   try {
-    await setDoc(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', companyId), company, {
-      merge: true,
-    });
-    console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${companyId}`);
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        HSE_TEAMS_COL,
+        companyId,
+        company as unknown as Record<string, unknown>,
+        uid,
+        { merge: true },
+      );
+    } else {
+      await setDoc(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', companyId), company, {
+        merge: true,
+      });
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${companyId}`);
+    }
   } catch (err) {
     console.error('[SAVE ERROR]', HSE_TEAMS_COL, err);
     if (isQuotaError(err)) {
@@ -577,28 +609,55 @@ export async function saveHseTeamMember(
   };
 
   try {
-    const batch = writeBatch(db);
-    // Persist the primary RMED company doc on first member write if it wasn't persisted yet
-    if (
-      companyId === PRIMARY_RMED_COMPANY_ID &&
-      !current.companies.some((c) => c.id === PRIMARY_RMED_COMPANY_ID && c.createdAt)
-    ) {
-      batch.set(
-        doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', PRIMARY_RMED_COMPANY_ID),
-        {
-          ...DEFAULT_RMED_COMPANY,
-          createdBy: uid,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
+    if (USE_SUPABASE) {
+      if (
+        companyId === PRIMARY_RMED_COMPANY_ID &&
+        !current.companies.some((c) => c.id === PRIMARY_RMED_COMPANY_ID && c.createdAt)
+      ) {
+        await sbUpsertDoc(
+          HSE_TEAMS_COL,
+          PRIMARY_RMED_COMPANY_ID,
+          {
+            ...DEFAULT_RMED_COMPANY,
+            createdBy: uid,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          uid,
+          { merge: true },
+        );
+      }
+      await sbUpsertDoc(
+        HSE_TEAMS_COL,
+        memberId,
+        member as unknown as Record<string, unknown>,
+        uid,
         { merge: true },
       );
+    } else {
+      const batch = writeBatch(db);
+      // Persist the primary RMED company doc on first member write if it wasn't persisted yet
+      if (
+        companyId === PRIMARY_RMED_COMPANY_ID &&
+        !current.companies.some((c) => c.id === PRIMARY_RMED_COMPANY_ID && c.createdAt)
+      ) {
+        batch.set(
+          doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', PRIMARY_RMED_COMPANY_ID),
+          {
+            ...DEFAULT_RMED_COMPANY,
+            createdBy: uid,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true },
+        );
+      }
+      batch.set(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', memberId), member, {
+        merge: true,
+      });
+      await batch.commit();
+      console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${memberId}`);
     }
-    batch.set(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', memberId), member, {
-      merge: true,
-    });
-    await batch.commit();
-    console.log(`[SAVE OK] ${MIGRATED_ROOT}/${HSE_TEAMS_COL}/docs/${memberId}`);
   } catch (err) {
     console.error('[SAVE ERROR]', HSE_TEAMS_COL, err);
     if (isQuotaError(err)) {
@@ -629,7 +688,19 @@ export async function deleteHseTeamMember(memberId: string): Promise<HseTeamsSna
   const directReports = current.members.filter((m) => m.reportsTo === memberId);
 
   try {
-    if (directReports.length === 0) {
+    if (USE_SUPABASE) {
+      await sbDeleteDoc(HSE_TEAMS_COL, memberId);
+      const nowIso = new Date().toISOString();
+      for (const child of directReports) {
+        await sbUpsertDoc(
+          HSE_TEAMS_COL,
+          child.id,
+          { reportsTo: '', updatedAt: nowIso },
+          undefined,
+          { merge: true },
+        );
+      }
+    } else if (directReports.length === 0) {
       await deleteDoc(doc(db, MIGRATED_ROOT, HSE_TEAMS_COL, 'docs', memberId));
     } else {
       const batch = writeBatch(db);
