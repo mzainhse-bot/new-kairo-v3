@@ -80,18 +80,23 @@ export function EmployeeFileView({
   const [loading360, setLoading360] = useState(false);
   const [idCardLightboxOpen, setIdCardLightboxOpen] = useState(false);
   const [idCardZoom, setIdCardZoom] = useState(1);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
 
   const liveQrBaseUrl =
     (typeof window !== 'undefined' && window.location?.origin) || qrBaseUrl || '';
 
   useEffect(() => {
-    if (!idCardLightboxOpen) return;
+    if (!idCardLightboxOpen && !lightboxImage) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIdCardLightboxOpen(false);
+      if (e.key === 'Escape') {
+        setIdCardLightboxOpen(false);
+        setLightboxImage(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [idCardLightboxOpen]);
+  }, [idCardLightboxOpen, lightboxImage]);
 
   const matches = useMemo(() => {
     const raw = query.trim();
@@ -406,8 +411,13 @@ export function EmployeeFileView({
                     الكود: <span className="font-mono font-bold">{worker.code}</span> · المهنة: {worker.job} · الشركة: {worker.company || '—'}
                   </div>
                   <div>
-                    الرقم القومي: <span className="font-mono">{worker.nationalId || '—'}</span>
-                    {worker.age ? ` (${worker.age} سنة · ${worker.governorate || ''})` : ''}
+                    {worker.idType === 'foreign' ? 'جواز السفر / الإقامة' : 'الرقم القومي'}:{' '}
+                    <span className="font-mono">{worker.nationalId || '—'}</span>
+                    {worker.idType === 'foreign' && worker.nationality
+                      ? ` (${worker.nationality})`
+                      : worker.age
+                        ? ` (${worker.age} سنة · ${worker.governorate || ''})`
+                        : ''}
                   </div>
                   <div>
                     الهاتف: <span className="font-mono">{worker.phone || '—'}</span> · الطوارئ: <span className="font-mono">{worker.emergency || '—'}</span> ({worker.kin || '—'}) · الحالة الطبية: {worker.health || '—'}
@@ -507,6 +517,61 @@ export function EmployeeFileView({
               </section>
             );
           })()}
+
+          {/* Admin/Medical-only Medical Questionnaire Images (protected from Public QR) */}
+          {(canViewPii || canViewMedical) &&
+            Array.isArray(worker.medicalQuestionnaireImages) &&
+            worker.medicalQuestionnaireImages.length > 0 && (
+              <section className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white space-y-3 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                    <FileText className="w-4 h-4 text-[#f97316]" />
+                    <span>
+                      صور الاستبيان الطبي ({worker.medicalQuestionnaireImages.length})
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                    <ShieldCheck className="w-3 h-3" />
+                    محمية في QR العام — للمشرفين فقط
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-4">
+                  {worker.medicalQuestionnaireImages.slice(0, 2).map((imgSrc, idx) => (
+                    <div
+                      key={`${worker.code}-medq-${idx}`}
+                      className="flex flex-col gap-2 w-full sm:w-56"
+                    >
+                      <img
+                        src={imgSrc}
+                        alt={`صورة الاستبيان الطبي ${idx + 1}`}
+                        onClick={() => {
+                          setLightboxZoom(1);
+                          setLightboxImage({
+                            src: imgSrc,
+                            title: `الاستبيان الطبي (${idx + 1}) — ${worker.name} (${worker.code})`,
+                          });
+                        }}
+                        className="w-full h-40 rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLightboxZoom(1);
+                          setLightboxImage({
+                            src: imgSrc,
+                            title: `الاستبيان الطبي (${idx + 1}) — ${worker.name} (${worker.code})`,
+                          });
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white cursor-pointer transition-colors"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        عرض صورة {idx + 1} بملء الشاشة
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
           {/* Phase 9.3B Tab Switcher: V3 Local Timeline vs Legacy Worker 360 (Read-Only) */}
           <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
@@ -678,6 +743,58 @@ export function EmployeeFileView({
           </div>
         );
       })()}
+
+      {/* Fullscreen Lightbox for Medical Questionnaire Images */}
+      {(canViewPii || canViewMedical) && lightboxImage && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/95 backdrop-blur-md flex flex-col p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="flex items-center justify-between text-white pb-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-sm font-bold">{lightboxImage.title}</div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.max(1, z - 0.25))}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                title="تصغير"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.min(3, z + 0.25))}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                title="تكبير"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="p-2 rounded-lg bg-red-600/80 hover:bg-red-700 cursor-pointer"
+                title="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div
+            className="flex-1 flex items-center justify-center overflow-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.title}
+              style={{ transform: `scale(${lightboxZoom})` }}
+              className="max-h-[82vh] max-w-[92vw] object-contain rounded-xl transition-transform duration-150"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

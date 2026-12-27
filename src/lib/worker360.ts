@@ -355,8 +355,16 @@ export function normalizeStrictWorkerCode(value: unknown): string {
 
 export function isValidStrictNationalId(value: unknown): string {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
-  const digits = String(value).replace(/\s+/g, '').trim();
-  return /^\d{14}$/.test(digits) ? digits : '';
+  const cleaned = String(value).replace(/\s+/g, '').trim().toUpperCase();
+  if (!cleaned || EMPTY_ID_PLACEHOLDERS.has(cleaned.toLowerCase())) return '';
+  // Egyptian 14-digit National ID
+  if (/^\d{14}$/.test(cleaned)) return cleaned;
+  // Foreign passport / residency / ID (5-20 alphanumeric chars, optional hyphens)
+  const stripped = cleaned.replace(/-/g, '');
+  if (/^[A-Z0-9]{5,20}$/.test(stripped) && !/^(.)\1+$/.test(stripped)) {
+    return cleaned;
+  }
+  return '';
 }
 
 /**
@@ -441,7 +449,7 @@ export interface StrictOwnershipResult {
  * Allowed matches ONLY (strict `===`, zero `includes`, zero `company`/`createdBy`/`phone`/partial name):
  *   1) Exact worker code / QR code: `record.workerCode === worker.code` or `record.code === worker.code`
  *   2) Exact worker/employee ID: `record.workerId === worker.id` or `record.employeeId === worker.id`
- *   3) Exact 14-digit National ID: `record.nationalId === worker.nationalId`
+ *   3) Exact normalized National ID / passport / residency ID: `record.nationalId === worker.nationalId`
  *   4) Exact full normalized name (3+ tokens only) when the record has NO conflicting worker ID/code/NID.
  */
 export function evaluateStrictWorkerOwnership(
@@ -518,7 +526,7 @@ export function evaluateStrictWorkerOwnership(
     };
   }
 
-  // 3. Exact 14-digit National ID match
+  // 3. Exact normalized National ID / foreign passport / residency ID match
   if (targetNid && recNid && recNid === targetNid) {
     return {
       owned: true,

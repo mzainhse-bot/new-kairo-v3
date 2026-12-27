@@ -194,6 +194,8 @@ export interface WorkerFormInput {
   name: string;
   nameEn: string;
   nationalId: string;
+  idType?: 'egyptian' | 'foreign';
+  nationality?: string;
   job: string;
   company: string;
   hireDate: string;
@@ -206,6 +208,52 @@ export interface WorkerFormInput {
   isRehab: boolean;
   photoUrl: string;
   idCardFrontImage?: string;
+  medicalQuestionnaireImages?: string[];
+}
+
+export function normalizeForeignIdNumber(raw: string): string {
+  return String(raw || '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toUpperCase();
+}
+
+export function validateForeignIdNumber(raw: string): {
+  valid: boolean;
+  idNumber: string;
+  error?: string;
+} {
+  const idNumber = normalizeForeignIdNumber(raw);
+  if (!idNumber) {
+    return {
+      valid: false,
+      idNumber: '',
+      error: 'رقم الجواز أو الإقامة أو الهوية مطلوب للعمالة الأجنبية.',
+    };
+  }
+  const stripped = idNumber.replace(/-/g, '');
+  if (!/^[A-Z0-9-]+$/.test(idNumber)) {
+    return {
+      valid: false,
+      idNumber,
+      error: 'رقم الجواز/الإقامة يجب أن يحتوي على حروف إنجليزية وأرقام فقط (ويمكن استخدام -).',
+    };
+  }
+  if (stripped.length < 5 || stripped.length > 20) {
+    return {
+      valid: false,
+      idNumber,
+      error: 'رقم الجواز/الإقامة يجب أن يكون بين 5 و20 خانة (حروف وأرقام).',
+    };
+  }
+  if (/^(.)\1+$/.test(stripped)) {
+    return {
+      valid: false,
+      idNumber,
+      error: 'رقم الجواز/الإقامة غير صالح (أرقام أو حروف متكررة بالكامل).',
+    };
+  }
+  return { valid: true, idNumber };
 }
 
 export function validateWorkerInput(input: WorkerFormInput): string | null {
@@ -221,13 +269,23 @@ export function validateWorkerInput(input: WorkerFormInput): string | null {
     return 'الاسم الإنجليزي طويل جداً (الحد الأقصى 120 حرف).';
   }
 
-  // Strict Egyptian 14-digit National ID + 18..60 Age Gate
-  const nidInfo = parseEgyptianNationalId(input.nationalId);
-  if (!nidInfo.valid) {
-    return nidInfo.error || 'رقم البطاقة (الرقم القومي) غير صحيح.';
-  }
-  if (!nidInfo.ageEligible) {
-    return nidInfo.ageError || 'عمر العامل خارج النطاق المسموح به (18 إلى 60 سنة).';
+  if (input.idType === 'foreign') {
+    const fInfo = validateForeignIdNumber(input.nationalId);
+    if (!fInfo.valid) {
+      return fInfo.error || 'رقم الجواز/الإقامة غير صحيح.';
+    }
+    if ((input.nationality || '').trim().length > 60) {
+      return 'اسم الجنسية طويل جداً (الحد الأقصى 60 حرف).';
+    }
+  } else {
+    // Strict Egyptian 14-digit National ID + 18..60 Age Gate
+    const nidInfo = parseEgyptianNationalId(input.nationalId);
+    if (!nidInfo.valid) {
+      return nidInfo.error || 'رقم البطاقة (الرقم القومي) غير صحيح.';
+    }
+    if (!nidInfo.ageEligible) {
+      return nidInfo.ageError || 'عمر العامل خارج النطاق المسموح به (18 إلى 60 سنة).';
+    }
   }
 
   if (input.job.trim().length < 1 || input.job.trim().length > 80) {
@@ -246,6 +304,16 @@ export function validateWorkerInput(input: WorkerFormInput): string | null {
     const p = input.photoUrl.trim();
     if (!isSafePhotoDataUrl(p) && (!/^https?:\/\//i.test(p) || p.length > 2048)) {
       return 'الصورة غير صالحة أو حجمها كبير جداً. يرجى التقاط الصورة بالكاميرا أو رفع صورة من الهاتف.';
+    }
+  }
+  if (Array.isArray(input.medicalQuestionnaireImages)) {
+    if (input.medicalQuestionnaireImages.length > 2) {
+      return 'الحد الأقصى لصور الاستبيان الطبي هو صورتان فقط.';
+    }
+    for (const img of input.medicalQuestionnaireImages) {
+      if (typeof img !== 'string' || (!img.startsWith('data:image/') && !/^https?:\/\//i.test(img))) {
+        return 'إحدى صور الاستبيان الطبي غير صالحة.';
+      }
     }
   }
   if (input.notes.trim().length > 1000) {

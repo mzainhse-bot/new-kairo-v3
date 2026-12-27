@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   CreditCard,
+  FileText,
   Info,
   RotateCcw,
   ShieldCheck,
@@ -18,12 +19,15 @@ import {
   formatFirestoreSaveError,
   type SaveWorkerResult,
 } from '../lib/hseService';
+import { getCachedHseTeams, loadHseTeams } from '../lib/hseTeamsService';
 import type { NextWorkerCodeResult } from '../lib/v3MigratedAdapter';
 import {
   buildQrUrl,
   getTodayIso,
+  normalizeForeignIdNumber,
   normalizeWorkerCode,
   readLocalWorkerIdCardFront,
+  validateForeignIdNumber,
   validateWorkerInput,
   writeLocalWorkerIdCardFront,
   type WorkerFormInput,
@@ -73,6 +77,51 @@ async function compressIdCardFrontImage(file: File): Promise<string> {
   }
 }
 
+async function compressMedicalQuestionnaireImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('الملف المختار ليس صورة. اختر صورة بصيغة JPG أو PNG أو WebP.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('حجم الصورة كبير جداً (الحد الأقصى 15 ميجابايت قبل الضغط).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر قراءة صورة الاستبيان الطبي.'));
+      el.src = objectUrl;
+    });
+    const w0 = img.naturalWidth || img.width || 1;
+    const h0 = img.naturalHeight || img.height || 1;
+    // Resize up to 1200px max width and compress progressively to keep Supabase rows fast & compact
+    const attempts: Array<{ maxWidth: number; q: number }> = [
+      { maxWidth: 1200, q: 0.72 },
+      { maxWidth: 1200, q: 0.58 },
+      { maxWidth: 1000, q: 0.54 },
+      { maxWidth: 840, q: 0.48 },
+    ];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور.');
+    for (const { maxWidth, q } of attempts) {
+      const ratio = Math.min(1, maxWidth / w0);
+      const w = Math.max(1, Math.round(w0 * ratio));
+      const h = Math.max(1, Math.round(h0 * ratio));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', q);
+      if (dataUrl.length <= 220000) return dataUrl;
+    }
+    throw new Error('حجم صورة الاستبيان لا يزال كبيراً بعد الضغط. جرّب صورة أوضح أو أقل حجماً.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 interface WorkerFormModalProps {
   open: boolean;
   editingWorker?: Worker | null;
@@ -90,6 +139,8 @@ const EMPTY_FORM: WorkerFormInput = {
   name: '',
   nameEn: '',
   nationalId: '',
+  idType: 'egyptian',
+  nationality: 'مصري',
   job: 'عامل',
   company: 'RMED Contracting',
   hireDate: getTodayIso(),
@@ -102,6 +153,7 @@ const EMPTY_FORM: WorkerFormInput = {
   isRehab: false,
   photoUrl: '',
   idCardFrontImage: '',
+  medicalQuestionnaireImages: [],
 };
 
 export function WorkerFormModal({
@@ -117,8 +169,12 @@ export function WorkerFormModal({
   const [saving, setSaving] = useState(false);
   const [idCardProcessing, setIdCardProcessing] = useState(false);
   const [idCardError, setIdCardError] = useState<string | null>(null);
+  const [medProcessing, setMedProcessing] = useState(false);
+  const [medError, setMedError] = useState<string | null>(null);
+  const [registeredTeamCompanies, setRegisteredTeamCompanies] = useState<string[]>([]);
   const idCardCamInputRef = useRef<HTMLInputElement | null>(null);
   const idCardFileInputRef = useRef<HTMLInputElement | null>(null);
+  const medFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEdit = Boolean(editingWorker);
   const originalCode = editingWorker?.code;
@@ -127,14 +183,42 @@ export function WorkerFormModal({
     if (!open) return;
     setError(null);
     setIdCardError(null);
+    setMedError(null);
+
+    // Load registered companies from cached HSE Teams (0 reads when cached)
+    const cachedTeams = getCachedHseTeams();
+    if (cachedTeams?.companies?.length) {
+      setRegisteredTeamCompanies(
+        cachedTeams.companies.map((c) => (c.name || '').trim()).filter(Boolean),
+      );
+    } else {
+      void loadHseTeams(false)
+        .then((res) => {
+          setRegisteredTeamCompanies(
+            (res.snapshot.companies || []).map((c) => (c.name || '').trim()).filter(Boolean),
+          );
+        })
+        .catch(() => {
+          // Non-blocking: fall back to unique companies from workers list
+        });
+    }
+
     if (editingWorker) {
       setSeqInfo(null);
       const localIdCard = readLocalWorkerIdCardFront(editingWorker.code);
+      const rawNid = (editingWorker.nationalId || '').replace(/\s+/g, '').trim();
+      const inferredIdType: 'egyptian' | 'foreign' =
+        editingWorker.idType === 'foreign' ||
+        (rawNid.length > 0 && !/^\d{14}$/.test(rawNid))
+          ? 'foreign'
+          : 'egyptian';
       setForm({
         code: editingWorker.code,
         name: editingWorker.name || '',
         nameEn: editingWorker.nameEn || '',
         nationalId: editingWorker.nationalId || '',
+        idType: inferredIdType,
+        nationality: editingWorker.nationality || (inferredIdType === 'egyptian' ? 'مصري' : ''),
         job: editingWorker.job || '',
         company: editingWorker.company || '',
         hireDate: editingWorker.hireDate || '',
@@ -147,6 +231,9 @@ export function WorkerFormModal({
         isRehab: Boolean(editingWorker.isRehab),
         photoUrl: editingWorker.photoUrl || '',
         idCardFrontImage: editingWorker.idCardFrontImage || localIdCard || '',
+        medicalQuestionnaireImages: Array.isArray(editingWorker.medicalQuestionnaireImages)
+          ? editingWorker.medicalQuestionnaireImages.slice(0, 2)
+          : [],
       });
     } else {
       const nextSeq = computeNextSequentialWorkerCode(workers);
@@ -156,17 +243,59 @@ export function WorkerFormModal({
         code: nextSeq.nextCode,
         hireDate: getTodayIso(),
         idCardFrontImage: '',
+        medicalQuestionnaireImages: [],
       });
     }
     // Intentionally compute sequence on modal open/switch only so typing doesn't reset the field.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingWorker]);
 
+  const isForeign = form.idType === 'foreign';
+
   const nidAnalysis = useMemo(() => {
+    if (isForeign) return null;
     const cleaned = form.nationalId.replace(/[\s-]/g, '');
     if (!cleaned) return null;
     return parseEgyptianNationalId(cleaned);
-  }, [form.nationalId]);
+  }, [form.nationalId, isForeign]);
+
+  const foreignIdAnalysis = useMemo(() => {
+    if (!isForeign) return null;
+    const trimmed = form.nationalId.trim();
+    if (!trimmed) return null;
+    return validateForeignIdNumber(trimmed);
+  }, [form.nationalId, isForeign]);
+
+  const duplicateIdentityMatch = useMemo(() => {
+    const normalized = normalizeForeignIdNumber(form.nationalId);
+    if (!normalized) return null;
+    if (!isForeign && normalized.length < 14) return null;
+    if (isForeign && normalized.replace(/-/g, '').length < 5) return null;
+    const selfCode = isEdit ? normalizeWorkerCode(originalCode || '') : '';
+    return (
+      workers.find(
+        (w) =>
+          normalizeForeignIdNumber(w.nationalId || '') === normalized &&
+          (!isEdit || normalizeWorkerCode(w.code) !== selfCode),
+      ) || null
+    );
+  }, [form.nationalId, isForeign, workers, isEdit, originalCode]);
+
+  const availableCompanies = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const pushUnique = (raw: string | undefined | null) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    };
+    for (const name of registeredTeamCompanies) pushUnique(name);
+    for (const w of workers) pushUnique(w.company);
+    return out.sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [registeredTeamCompanies, workers]);
 
   const normalizedCodeValue = normalizeWorkerCode(form.code);
 
@@ -211,6 +340,52 @@ export function WorkerFormModal({
     }
   };
 
+  const handleMedicalFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    const currentImages = Array.isArray(form.medicalQuestionnaireImages)
+      ? form.medicalQuestionnaireImages
+      : [];
+    const remainingSlots = 2 - currentImages.length;
+    if (remainingSlots <= 0) {
+      setMedError('يمكن رفع صورتين كحد أقصى للاستبيان الطبي. احذف صورة أولاً لاستبدالها.');
+      return;
+    }
+
+    const toProcess = fileList.slice(0, remainingSlots);
+    setMedProcessing(true);
+    setMedError(
+      fileList.length > remainingSlots
+        ? `تم اختيار أول ${remainingSlots} صورة فقط (الحد الأقصى صورتان).`
+        : null,
+    );
+    try {
+      const compressedList: string[] = [];
+      for (const f of toProcess) {
+        const compressed = await compressMedicalQuestionnaireImage(f);
+        compressedList.push(compressed);
+      }
+      updateField('medicalQuestionnaireImages', [...currentImages, ...compressedList].slice(0, 2));
+    } catch (err) {
+      setMedError(err instanceof Error ? err.message : 'تعذّر معالجة صور الاستبيان الطبي.');
+    } finally {
+      setMedProcessing(false);
+    }
+  };
+
+  const handleRemoveMedicalImage = (index: number) => {
+    setMedError(null);
+    const currentImages = Array.isArray(form.medicalQuestionnaireImages)
+      ? form.medicalQuestionnaireImages
+      : [];
+    updateField(
+      'medicalQuestionnaireImages',
+      currentImages.filter((_, i) => i !== index),
+    );
+  };
+
   const handleRegenerateCode = () => {
     const nextSeq = computeNextSequentialWorkerCode(workers);
     setSeqInfo(nextSeq);
@@ -236,19 +411,28 @@ export function WorkerFormModal({
       setError('هذا الكود مستخدم لعامل آخر بالفعل — يرجى اختيار رقم مختلف');
       return;
     }
+    const normalizedIdentity = isForeign
+      ? normalizeForeignIdNumber(form.nationalId)
+      : form.nationalId.replace(/[\s-]/g, '');
+
     setSaving(true);
     try {
       await onSave(
         {
           ...form,
           code: normalizedCode,
-          nationalId: form.nationalId.replace(/[\s-]/g, ''),
+          nationalId: normalizedIdentity,
+          idType: isForeign ? 'foreign' : 'egyptian',
+          nationality: (form.nationality || (isForeign ? '' : 'مصري')).trim(),
           idCardFrontImage: form.idCardFrontImage || '',
+          medicalQuestionnaireImages: Array.isArray(form.medicalQuestionnaireImages)
+            ? form.medicalQuestionnaireImages.slice(0, 2)
+            : [],
         },
         isEdit,
         originalCode,
       );
-      // Only persist local ID card image AFTER Firestore save succeeds
+      // Only persist local ID card image AFTER save succeeds
       writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
       onClose();
     } catch (err) {
@@ -274,7 +458,7 @@ export function WorkerFormModal({
               {isEdit ? `تعديل بيانات العامل (${originalCode})` : 'تسجيل عامل جديد وربطه بـ QR'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              يتم التحقق من الرقم القومي المصري تلقائياً (السن 18–60 سنة)، ومنع التكرار مع تسجيل إعادة توعية تلقائية.
+              يدعم الرقم القومي المصري (14 رقم · 18–60 سنة) وجوازات السفر/الإقامة للعمالة الأجنبية مع فحص التكرار التلقائي.
             </p>
           </div>
           <button
@@ -412,6 +596,86 @@ export function WorkerFormModal({
             </div>
           </div>
 
+          {/* Medical Questionnaire Images (Optional, up to 2 compressed images — Admin-only) */}
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 space-y-3 text-white shadow-lg">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#f97316]/20 border border-[#f97316]/40 flex items-center justify-center shrink-0">
+                  <FileText className="w-5 h-5 text-[#f97316]" />
+                </div>
+                <div>
+                  <div className="text-xs font-extrabold text-white">
+                    صور الاستبيان الطبي (اختياري — حتى صورتين)
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    يتم ضغط الصور تلقائياً قبل الحفظ (حتى 1200px) وتظهر في ملف العامل فقط
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                <ShieldCheck className="w-3 h-3" />
+                محمية في QR العام — للمشرفين فقط
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {(form.medicalQuestionnaireImages || []).map((imgSrc, idx) => (
+                <div
+                  key={`medq-thumb-${idx}`}
+                  className="relative w-32 h-24 rounded-xl overflow-hidden border border-white/25 bg-slate-950 shrink-0 shadow-md"
+                >
+                  <img
+                    src={imgSrc}
+                    alt={`صورة الاستبيان الطبي ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveMedicalImage(idx)}
+                    className="absolute top-1.5 left-1.5 p-1 rounded-full bg-red-600/90 hover:bg-red-700 text-white shadow cursor-pointer"
+                    title="حذف الصورة"
+                    aria-label={`حذف صورة الاستبيان ${idx + 1}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white">
+                    صورة {idx + 1}
+                  </span>
+                </div>
+              ))}
+
+              {(form.medicalQuestionnaireImages?.length || 0) < 2 && (
+                <div className="flex flex-col gap-2">
+                  <input
+                    ref={medFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void handleMedicalFilesSelected(e)}
+                  />
+                  <button
+                    type="button"
+                    disabled={medProcessing}
+                    onClick={() => medFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-white/10 hover:bg-white/20 border border-dashed border-white/35 text-white disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-4 h-4 text-[#f97316]" />
+                    {medProcessing
+                      ? 'جاري ضغط الصور...'
+                      : `رفع صور الاستبيان (${form.medicalQuestionnaireImages?.length || 0}/2)`}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {medError && (
+              <div className="text-[11px] font-bold text-red-200 bg-red-500/20 border border-red-400/40 rounded-lg px-2.5 py-1.5">
+                {medError}
+              </div>
+            )}
+          </div>
+
           {/* Core Identity & National ID */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -506,85 +770,215 @@ export function WorkerFormModal({
               />
             </div>
 
-            {/* National ID spans full width for instant extraction readout */}
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                الرقم القومي (14 رقم — فحص تلقائي للعمر من 18 إلى 60 سنة) *
-              </label>
-              <input
-                type="text"
-                required
-                inputMode="numeric"
-                maxLength={14}
-                dir="ltr"
-                value={form.nationalId}
-                onChange={(e) =>
-                  updateField('nationalId', e.target.value.replace(/[^\d]/g, '').slice(0, 14))
-                }
-                placeholder="29105141234567"
-                className={`w-full px-3.5 py-2.5 text-sm font-mono tracking-wider border rounded-lg focus:outline-none focus:ring-2 ${
-                  nidAnalysis
-                    ? nidAnalysis.valid && nidAnalysis.ageEligible
-                      ? 'border-emerald-400 focus:ring-emerald-600 bg-emerald-50/30'
-                      : form.nationalId.length === 14
-                        ? 'border-red-400 focus:ring-red-600 bg-red-50/30'
-                        : 'border-slate-300 focus:ring-[#0f2a4d]'
-                    : 'border-slate-300 focus:ring-[#0f2a4d]'
-                }`}
-              />
+            {/* Identity Type Toggle + Egyptian National ID OR Foreign Passport/Residency */}
+            <div className="sm:col-span-2 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  نوع الهوية / الجنسية *
+                </label>
+                <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setForm((prev) => ({
+                        ...prev,
+                        idType: 'egyptian',
+                        nationality: prev.nationality || 'مصري',
+                        nationalId: prev.idType === 'foreign' ? '' : prev.nationalId,
+                      }));
+                    }}
+                    className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+                      !isForeign
+                        ? 'bg-[#0f2a4d] text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    مصري — رقم قومي 14 رقم
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setForm((prev) => ({
+                        ...prev,
+                        idType: 'foreign',
+                        nationality: prev.nationality === 'مصري' ? '' : prev.nationality,
+                        nationalId: prev.idType !== 'foreign' ? '' : prev.nationalId,
+                      }));
+                    }}
+                    className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+                      isForeign
+                        ? 'bg-[#0f2a4d] text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    أجنبي — جواز سفر / إقامة / هوية غير مصرية
+                  </button>
+                </div>
+              </div>
 
-              {nidAnalysis && nidAnalysis.valid && nidAnalysis.ageEligible && (
-                <div className="mt-2 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
-                  <div className="inline-flex items-center gap-1.5 font-bold">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>رقم قومي صحيح ومؤهل للعمل</span>
+              {!isForeign ? (
+                <>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    الرقم القومي (14 رقم — فحص تلقائي للعمر من 18 إلى 60 سنة) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    maxLength={14}
+                    dir="ltr"
+                    value={form.nationalId}
+                    onChange={(e) =>
+                      updateField('nationalId', e.target.value.replace(/[^\d]/g, '').slice(0, 14))
+                    }
+                    placeholder="29105141234567"
+                    className={`w-full px-3.5 py-2.5 text-sm font-mono tracking-wider border rounded-lg focus:outline-none focus:ring-2 ${
+                      duplicateIdentityMatch
+                        ? 'border-amber-500 focus:ring-amber-500 bg-amber-50/40'
+                        : nidAnalysis
+                          ? nidAnalysis.valid && nidAnalysis.ageEligible
+                            ? 'border-emerald-400 focus:ring-emerald-600 bg-emerald-50/30'
+                            : form.nationalId.length === 14
+                              ? 'border-red-400 focus:ring-red-600 bg-red-50/30'
+                              : 'border-slate-300 focus:ring-[#0f2a4d]'
+                          : 'border-slate-300 focus:ring-[#0f2a4d]'
+                    }`}
+                  />
+
+                  {nidAnalysis && nidAnalysis.valid && nidAnalysis.ageEligible && !duplicateIdentityMatch && (
+                    <div className="mt-2 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+                      <div className="inline-flex items-center gap-1.5 font-bold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>رقم قومي صحيح ومؤهل للعمل</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium">
+                        <span>
+                          الميلاد:{' '}
+                          <strong className="font-mono" dir="ltr">
+                            {nidAnalysis.birthDate}
+                          </strong>
+                        </span>
+                        <span>
+                          العمر: <strong className="font-mono">{nidAnalysis.age}</strong> سنة
+                        </span>
+                        <span>
+                          المحافظة: <strong>{nidAnalysis.governorate}</strong>
+                        </span>
+                        <span>
+                          النوع: <strong>{nidAnalysis.gender}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {nidAnalysis && !nidAnalysis.valid && form.nationalId.length === 14 && (
+                    <div className="mt-2 px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2 font-semibold">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{nidAnalysis.error}</span>
+                    </div>
+                  )}
+
+                  {nidAnalysis && nidAnalysis.valid && !nidAnalysis.ageEligible && (
+                    <div className="mt-2 px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
+                      <div className="flex items-center gap-2 font-bold">
+                        <AlertCircle className="w-4 h-4 shrink-0 text-red-700" />
+                        <span>{nidAnalysis.ageError}</span>
+                      </div>
+                      <div className="text-[11px] text-red-700 flex flex-wrap gap-x-4 gap-y-0.5 pr-6">
+                        <span>تاريخ الميلاد المستخرج: {nidAnalysis.birthDate}</span>
+                        <span>العمر: {nidAnalysis.age} سنة</span>
+                        <span>المحافظة: {nidAnalysis.governorate}</span>
+                        <span>النوع: {nidAnalysis.gender}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {nidAnalysis && form.nationalId.length > 0 && form.nationalId.length < 14 && (
+                    <p className="mt-1 text-[11px] text-slate-500 font-mono">
+                      تم إدخال {form.nationalId.length} / 14 رقم
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      رقم جواز السفر / الإقامة / الهوية غير المصرية (5–20 خانة) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={24}
+                      dir="ltr"
+                      value={form.nationalId}
+                      onChange={(e) =>
+                        updateField(
+                          'nationalId',
+                          e.target.value.replace(/[^A-Za-z0-9-]/g, '').toUpperCase().slice(0, 24),
+                        )
+                      }
+                      placeholder="P12345678 / A9876543"
+                      className={`w-full px-3.5 py-2.5 text-sm font-mono tracking-wider border rounded-lg focus:outline-none focus:ring-2 ${
+                        duplicateIdentityMatch
+                          ? 'border-amber-500 focus:ring-amber-500 bg-amber-50/40'
+                          : foreignIdAnalysis
+                            ? foreignIdAnalysis.valid
+                              ? 'border-emerald-400 focus:ring-emerald-600 bg-emerald-50/30'
+                              : 'border-red-400 focus:ring-red-600 bg-red-50/30'
+                            : 'border-slate-300 focus:ring-[#0f2a4d]'
+                      }`}
+                    />
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium">
-                    <span>
-                      الميلاد:{' '}
-                      <strong className="font-mono" dir="ltr">
-                        {nidAnalysis.birthDate}
-                      </strong>
-                    </span>
-                    <span>
-                      العمر: <strong className="font-mono">{nidAnalysis.age}</strong> سنة
-                    </span>
-                    <span>
-                      المحافظة: <strong>{nidAnalysis.governorate}</strong>
-                    </span>
-                    <span>
-                      النوع: <strong>{nidAnalysis.gender}</strong>
-                    </span>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      الجنسية (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={form.nationality || ''}
+                      onChange={(e) => updateField('nationality', e.target.value)}
+                      placeholder="مثال: سوداني / هندي"
+                      className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
+                    />
                   </div>
+
+                  {foreignIdAnalysis && foreignIdAnalysis.valid && !duplicateIdentityMatch && (
+                    <div className="sm:col-span-3 px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        صيغة صالحة (مطبّعة:{' '}
+                        <span className="font-mono" dir="ltr">
+                          {foreignIdAnalysis.idNumber}
+                        </span>
+                        ) — سيتم فحص التكرار في Supabase عند الحفظ
+                      </span>
+                    </div>
+                  )}
+
+                  {foreignIdAnalysis && !foreignIdAnalysis.valid && (
+                    <div className="sm:col-span-3 px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2 font-semibold">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{foreignIdAnalysis.error}</span>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {nidAnalysis && !nidAnalysis.valid && form.nationalId.length === 14 && (
-                <div className="mt-2 px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2 font-semibold">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{nidAnalysis.error}</span>
+              {duplicateIdentityMatch && (
+                <div className="mt-2 px-3.5 py-2 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2 font-bold">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                  <span>
+                    تنبيه تكرار: هذا {isForeign ? 'رقم الجواز/الإقامة' : 'الرقم القومي'} مسجّل مسبقاً للعامل «
+                    {duplicateIdentityMatch.name || duplicateIdentityMatch.code}» بكود (
+                    <span className="font-mono" dir="ltr">
+                      {duplicateIdentityMatch.code}
+                    </span>
+                    ). عند الحفظ سيتم منع التكرار وتسجيل إعادة توعية تلقائية.
+                  </span>
                 </div>
-              )}
-
-              {nidAnalysis && nidAnalysis.valid && !nidAnalysis.ageEligible && (
-                <div className="mt-2 px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
-                  <div className="flex items-center gap-2 font-bold">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-red-700" />
-                    <span>{nidAnalysis.ageError}</span>
-                  </div>
-                  <div className="text-[11px] text-red-700 flex flex-wrap gap-x-4 gap-y-0.5 pr-6">
-                    <span>تاريخ الميلاد المستخرج: {nidAnalysis.birthDate}</span>
-                    <span>العمر: {nidAnalysis.age} سنة</span>
-                    <span>المحافظة: {nidAnalysis.governorate}</span>
-                    <span>النوع: {nidAnalysis.gender}</span>
-                  </div>
-                </div>
-              )}
-
-              {nidAnalysis && form.nationalId.length > 0 && form.nationalId.length < 14 && (
-                <p className="mt-1 text-[11px] text-slate-500 font-mono">
-                  تم إدخال {form.nationalId.length} / 14 رقم
-                </p>
               )}
             </div>
 
@@ -624,15 +1018,26 @@ export function WorkerFormModal({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                الشركة / المقاول
+                الشركة / المقاول{' '}
+                {availableCompanies.length > 0 && (
+                  <span className="text-[10px] font-normal text-slate-500">
+                    ({availableCompanies.length} شركة مسجّلة)
+                  </span>
+                )}
               </label>
               <input
                 type="text"
+                list="rmed-companies-list"
                 value={form.company}
                 onChange={(e) => updateField('company', e.target.value)}
-                placeholder="RMED Contracting"
+                placeholder="اختر من الشركات المسجّلة أو اكتب اسماً جديداً..."
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0f2a4d]"
               />
+              <datalist id="rmed-companies-list">
+                {availableCompanies.map((comp) => (
+                  <option key={comp} value={comp} />
+                ))}
+              </datalist>
             </div>
 
             <div>

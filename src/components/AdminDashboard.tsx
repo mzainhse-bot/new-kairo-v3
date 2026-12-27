@@ -1175,6 +1175,8 @@ export function AdminDashboard({
       name: input.name,
       nameEn: input.nameEn || undefined,
       nationalId: input.nationalId || undefined,
+      idType: input.idType || undefined,
+      nationality: input.nationality || undefined,
       job: input.job,
       company: input.company || undefined,
       hireDate: input.hireDate || undefined,
@@ -1187,6 +1189,11 @@ export function AdminDashboard({
       isRehab: input.isRehab,
       photoUrl: input.photoUrl || undefined,
       idCardFrontImage: input.idCardFrontImage || undefined,
+      medicalQuestionnaireImages:
+        Array.isArray(input.medicalQuestionnaireImages) &&
+        input.medicalQuestionnaireImages.length > 0
+          ? input.medicalQuestionnaireImages.slice(0, 2)
+          : undefined,
       trainingCount: result.status === 'created' ? 1 : 0,
       incidentCount: 0,
       ppeCount: 0,

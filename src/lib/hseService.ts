@@ -46,6 +46,7 @@ import {
   normalizeWorkerCode,
   resolveWorkerQrId,
   safePhotoSrc,
+  validateForeignIdNumber,
   type RecordFormInput,
   type WorkerFormInput,
 } from './validation';
@@ -2111,33 +2112,74 @@ export async function saveWorkerAtomic(
     input.idCardFrontImage && input.idCardFrontImage.startsWith('data:image/')
       ? input.idCardFrontImage
       : '';
+  const cleanMedicalImages = Array.isArray(input.medicalQuestionnaireImages)
+    ? input.medicalQuestionnaireImages
+        .filter(
+          (img): img is string =>
+            typeof img === 'string' &&
+            (img.startsWith('data:image/') || /^https?:\/\//i.test(img)),
+        )
+        .slice(0, 2)
+    : undefined;
 
-  const nidInfo = parseEgyptianNationalId(input.nationalId);
-  if (!nidInfo.valid) {
-    throw new Error(nidInfo.error || 'رقم البطاقة غير صحيح.');
-  }
-  if (!nidInfo.ageEligible) {
-    throw new Error(nidInfo.ageError || 'العمر غير مسموح به (يجب أن يكون بين 18 و60 سنة).');
-  }
-
-  const normalizedNid = nidInfo.nationalId;
-  const extractedFields = {
-    nationalId: normalizedNid,
-    birthDate: nidInfo.birthDate || '',
-    age: nidInfo.age || 0,
-    governorate: nidInfo.governorate || '',
-    gender: nidInfo.gender || '',
+  const isForeign = input.idType === 'foreign';
+  let normalizedNid = '';
+  let extractedFields: {
+    nationalId: string;
+    idType: 'egyptian' | 'foreign';
+    nationality: string;
+    birthDate: string;
+    age: number;
+    governorate: string;
+    gender: string;
   };
 
+  if (isForeign) {
+    const fInfo = validateForeignIdNumber(input.nationalId);
+    if (!fInfo.valid) {
+      throw new Error(fInfo.error || 'رقم الجواز أو الإقامة غير صحيح.');
+    }
+    normalizedNid = fInfo.idNumber;
+    extractedFields = {
+      nationalId: normalizedNid,
+      idType: 'foreign',
+      nationality: (input.nationality || '').trim(),
+      birthDate: '',
+      age: 0,
+      governorate: '',
+      gender: '',
+    };
+  } else {
+    const nidInfo = parseEgyptianNationalId(input.nationalId);
+    if (!nidInfo.valid) {
+      throw new Error(nidInfo.error || 'رقم البطاقة غير صحيح.');
+    }
+    if (!nidInfo.ageEligible) {
+      throw new Error(nidInfo.ageError || 'العمر غير مسموح به (يجب أن يكون بين 18 و60 سنة).');
+    }
+    normalizedNid = nidInfo.nationalId;
+    extractedFields = {
+      nationalId: normalizedNid,
+      idType: 'egyptian',
+      nationality: (input.nationality || 'مصري').trim(),
+      birthDate: nidInfo.birthDate || '',
+      age: nidInfo.age || 0,
+      governorate: nidInfo.governorate || '',
+      gender: nidInfo.gender || '',
+    };
+  }
+
+  const idLabelAr = isForeign ? 'رقم الجواز/الإقامة' : 'الرقم القومي';
+
   try {
-    // 1) Duplicate National ID check: 30-min local cache FIRST, non-blocking migratedLegacy fallback.
+    // 1) Duplicate National ID / Passport / Residency check: local cache FIRST, Supabase/Firestore fallback.
     //    Never blocks worker save or throws Quota exceeded if the remote lookup fails.
     const selfCode = oldCode || newCode;
     const cachedWorkers = getCachedWorkersList();
     let existingWorker: Worker | null =
       cachedWorkers.find(
         (w) =>
-          (w.nationalId || '').trim() === normalizedNid &&
+          (w.nationalId || '').replace(/\s+/g, '').trim().toUpperCase() === normalizedNid &&
           (!isEdit || normalizeWorkerCode(w.code) !== selfCode),
       ) || null;
     let existingCode = existingWorker ? normalizeWorkerCode(existingWorker.code) : '';
@@ -2190,12 +2232,12 @@ export async function saveWorkerAtomic(
         workerCode: existingCode,
         workerName: existingWorker.name || existingCode,
         kind: 'training' as RecordKind,
-        title: 'إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بالرقم القومي)',
+        title: `إعادة توعية وتأهيل سلامة (محاولة تسجيل مكرر بـ${idLabelAr})`,
         subtitle: 'إعادة توعية تلقائية',
         location: 'مكتب السلامة / البوابة',
         quantity: 1,
         date: today,
-        notes: `تم رصد محاولة تسجيل جديدة بنفس الرقم القومي (${normalizedNid}) باسم: ${input.name.trim()}.`,
+        notes: `تم رصد محاولة تسجيل جديدة بنفس ${idLabelAr} (${normalizedNid}) باسم: ${input.name.trim()}.`,
         createdBy: uid,
       };
       const workerRehabPatch = {
@@ -2248,7 +2290,7 @@ export async function saveWorkerAtomic(
         status: 'duplicate_rehab',
         code: existingCode,
         workerName: existingWorker.name || existingCode,
-        message: `الرقم القومي (${normalizedNid}) مسجل مسبقاً للعامل "${existingWorker.name || existingCode}" بكود (${existingCode}). تم منع التكرار وتسجيل جلسة إعادة توعية وتفعيل شارة إعادة التأهيل تلقائياً.`,
+        message: `${idLabelAr} (${normalizedNid}) مسجل مسبقاً للعامل "${existingWorker.name || existingCode}" بكود (${existingCode}). تم منع التكرار وتسجيل جلسة إعادة توعية وتفعيل شارة إعادة التأهيل تلقائياً.`,
       };
     }
 
@@ -2318,6 +2360,9 @@ export async function saveWorkerAtomic(
             kin: input.kin.trim(),
             notes: input.notes.trim(),
             ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            ...(cleanMedicalImages !== undefined
+              ? { medicalQuestionnaireImages: cleanMedicalImages }
+              : {}),
             createdBy: uid,
             createdAt: nowIso,
             updatedAt: nowIso,
@@ -2344,6 +2389,9 @@ export async function saveWorkerAtomic(
             kin: input.kin.trim(),
             notes: input.notes.trim(),
             ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            ...(cleanMedicalImages !== undefined
+              ? { medicalQuestionnaireImages: cleanMedicalImages }
+              : {}),
             createdBy: uid,
             createdAt: now,
             ...migratedMeta(uid),
@@ -2407,6 +2455,9 @@ export async function saveWorkerAtomic(
         kin: input.kin.trim(),
         notes: input.notes.trim(),
         ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
+        ...(cleanMedicalImages !== undefined
+          ? { medicalQuestionnaireImages: cleanMedicalImages }
+          : {}),
       };
       const liveQrOriginEdit =
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
@@ -2533,6 +2584,9 @@ export async function saveWorkerAtomic(
       kin: input.kin.trim(),
       notes: input.notes.trim(),
       ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
+      ...(cleanMedicalImages && cleanMedicalImages.length > 0
+        ? { medicalQuestionnaireImages: cleanMedicalImages }
+        : {}),
       createdBy: uid,
       createdAt: now,
       ...migratedMeta(uid),
@@ -2659,6 +2713,9 @@ export async function saveWorkerAtomic(
       kin: input.kin.trim(),
       notes: input.notes.trim(),
       ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
+      ...(cleanMedicalImages !== undefined
+        ? { medicalQuestionnaireImages: cleanMedicalImages }
+        : {}),
       createdBy: uid,
     });
 

@@ -800,6 +800,13 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     name,
     nameEn: asStr(pick(raw, ['nameEn', 'fullNameEn', 'englishName']), 120) || undefined,
     nationalId: asStr(pick(raw, ['nationalId', 'nid', 'idNumber', 'NationalID', 'national_number']), 30) || undefined,
+    idType:
+      asStr(pick(raw, ['idType']), 20).toLowerCase() === 'foreign'
+        ? 'foreign'
+        : asStr(pick(raw, ['idType']), 20).toLowerCase() === 'egyptian'
+          ? 'egyptian'
+          : undefined,
+    nationality: asStr(pick(raw, ['nationality', 'country']), 60) || undefined,
     birthDate: normalizeDateStr(pick(raw, ['birthDate', 'dob'])) || undefined,
     age: asNum(pick(raw, ['age']), 0) || undefined,
     governorate: asStr(pick(raw, ['governorate', 'gov', 'city']), 60) || undefined,
@@ -816,6 +823,12 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     isRehab: Boolean(raw.isRehab) || /rehab|تأهيل/i.test(notes),
     photoUrl: safeImg(pick(raw, ['photoUrl', 'photo', 'img', 'image', 'avatar'])) || undefined,
     idCardFrontImage: safeImg(pick(raw, ['idCardFrontImage', 'idCardImage', 'nationalIdImage'])) || undefined,
+    medicalQuestionnaireImages: Array.isArray(raw.medicalQuestionnaireImages)
+      ? (raw.medicalQuestionnaireImages as unknown[])
+          .map((item) => safeImg(item))
+          .filter((s): s is string => Boolean(s))
+          .slice(0, 2)
+      : undefined,
     trainingCount: asNum(pick(raw, ['trainingCount', 'trainings']), 0),
     incidentCount: asNum(pick(raw, ['incidentCount', 'incidents']), 0),
     ppeCount: asNum(pick(raw, ['ppeCount', 'ppe']), 0),

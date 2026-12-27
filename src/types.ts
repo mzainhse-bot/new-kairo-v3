@@ -65,6 +65,8 @@ export interface Worker {
   name: string;
   nameEn?: string;
   nationalId?: string;
+  idType?: 'egyptian' | 'foreign';
+  nationality?: string;
   birthDate?: string;
   age?: number;
   governorate?: string;
@@ -81,6 +83,7 @@ export interface Worker {
   isRehab: boolean;
   photoUrl?: string;
   idCardFrontImage?: string;
+  medicalQuestionnaireImages?: string[];
   trainingCount: number;
   incidentCount: number;
   ppeCount: number;
