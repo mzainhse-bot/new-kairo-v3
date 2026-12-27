@@ -212,9 +212,9 @@ export function BadgeCard({
           </span>
         </div>
 
-        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-1.5 py-1.5 flex flex-col items-center justify-center gap-1.5">
+        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-1.5 py-1.5 flex flex-col items-center justify-center gap-1.5 min-w-0">
           <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap">RELATIONSHIP</span>
-          <span className="text-[9.5px] font-extrabold text-white leading-tight whitespace-normal break-words text-center max-w-full" dir="auto">
+          <span className="text-[8.5px] font-extrabold text-white leading-tight whitespace-nowrap text-center max-w-full" dir="auto">
             {relationship || '—'}
           </span>
         </div>
@@ -257,11 +257,11 @@ export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: {
       dir="rtl"
     >
       <div className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 border-b border-[#e2bc4b]/35">
-        <div className="text-right min-w-0 flex flex-col gap-1">
-          <div className="text-[10.5px] font-extrabold text-[#e8c65c] leading-snug mb-0.5">
+        <div className="flex-1 text-right min-w-0 flex flex-col gap-1.5">
+          <div className="text-[9.5px] sm:text-[10px] font-extrabold text-[#e8c65c] leading-snug whitespace-nowrap">
             تعليمات إدارة السلامة والصحة المهنية
           </div>
-          <div className="text-[7.5px] font-bold tracking-wider text-slate-200 uppercase leading-tight" dir="ltr">
+          <div className="text-[7.5px] font-bold tracking-wider text-slate-200 uppercase leading-tight whitespace-nowrap mt-0.5" dir="ltr">
             HSE MANAGEMENT SAFETY INSTRUCTIONS
           </div>
         </div>
