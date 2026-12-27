@@ -64,6 +64,7 @@ import {
   findCachedWorkerByAnyId,
   findDuplicateWorkerCodeLocal,
   isLikelyAssetQrCode,
+  isRecordOwnedByWorker,
   loadCompactSnapshot,
   loadMigratedDashboardBundle,
   loadMyReportsLowRead,
@@ -116,6 +117,7 @@ import type { AppUserRole } from './authErrors';
 import {
   CACHE_TTL,
   cachedFetch,
+  invalidateCache,
   isQuotaCircuitOpen,
   isQuotaError,
   PAGE_SIZES,
@@ -2112,6 +2114,10 @@ export async function saveWorkerAtomic(
     input.idCardFrontImage && input.idCardFrontImage.startsWith('data:image/')
       ? input.idCardFrontImage
       : '';
+  const cleanIdCardBack =
+    input.idCardBackImage && input.idCardBackImage.startsWith('data:image/')
+      ? input.idCardBackImage
+      : '';
   const cleanMedicalImages = Array.isArray(input.medicalQuestionnaireImages)
     ? input.medicalQuestionnaireImages
         .filter(
@@ -2306,16 +2312,127 @@ export async function saveWorkerAtomic(
       updatedAt: now,
     };
 
+    const syncMatchingInductionDocs = async (params: {
+      oldCode?: string;
+      newCode: string;
+      previousWorker?: Worker | null;
+      liveQrUrl: string;
+    }): Promise<number> => {
+      try {
+        const indDocs = await fetchMigratedDocsSafe('induction', USE_SUPABASE ? 5000 : 250, false);
+        if (!Array.isArray(indDocs) || indDocs.length === 0) return 0;
+
+        const targetBase = {
+          code: params.newCode,
+          docId: params.previousWorker?.docId || params.newCode,
+          workerId: params.previousWorker?.workerId || params.newCode,
+          employeeId: params.previousWorker?.employeeId || undefined,
+          qrCode: params.previousWorker?.qrCode || params.newCode,
+          legacyId: params.previousWorker?.legacyId || undefined,
+          nationalId: normalizedNid,
+        };
+        const prevTarget =
+          params.oldCode && params.oldCode !== params.newCode
+            ? {
+                code: params.oldCode,
+                docId: params.previousWorker?.docId || params.oldCode,
+                workerId: params.previousWorker?.workerId || params.oldCode,
+                employeeId: params.previousWorker?.employeeId || undefined,
+                qrCode: params.previousWorker?.qrCode || params.oldCode,
+                legacyId: params.previousWorker?.legacyId || params.oldCode,
+                nationalId: params.previousWorker?.nationalId || normalizedNid,
+              }
+            : null;
+
+        const matching = indDocs.filter(
+          (d) =>
+            isRecordOwnedByWorker(d.data, targetBase, { allowFullNameMatch: false }) ||
+            Boolean(
+              prevTarget &&
+                isRecordOwnedByWorker(d.data, prevTarget, { allowFullNameMatch: false }),
+            ),
+        );
+
+        if (matching.length === 0) return 0;
+
+        const nowIso = new Date().toISOString();
+        const indPatch: Record<string, unknown> = {
+          code: params.newCode,
+          workerCode: params.newCode,
+          workerId: params.newCode,
+          qrCode: params.newCode,
+          qrUrl: params.liveQrUrl,
+          name: input.name.trim(),
+          workerName: input.name.trim(),
+          nameEn: input.nameEn.trim(),
+          nationalId: normalizedNid,
+          idType: extractedFields.idType,
+          nationality: extractedFields.nationality,
+          company: input.company.trim(),
+          job: input.job.trim(),
+          phone: input.phone.trim(),
+          emergency: input.emergency.trim(),
+          kin: input.kin.trim(),
+          health: input.health.trim(),
+          status: input.status,
+          isRehab: Boolean(input.isRehab),
+          notes: input.notes.trim(),
+          photoUrl: cleanPhoto,
+          ...(input.hireDate.trim()
+            ? { date: input.hireDate.trim(), hireDate: input.hireDate.trim() }
+            : {}),
+          ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
+          ...(input.idCardBackImage !== undefined ? { idCardBackImage: cleanIdCardBack } : {}),
+          ...(cleanMedicalImages !== undefined
+            ? { medicalQuestionnaireImages: cleanMedicalImages }
+            : {}),
+          updatedAt: nowIso,
+        };
+
+        let syncedCount = 0;
+        for (const row of matching) {
+          if (USE_SUPABASE) {
+            await sbUpsertDoc('induction', row.id, indPatch, uid, { merge: true });
+          } else {
+            await setDoc(
+              doc(db, MIGRATED_ROOT, 'induction', 'docs', row.id),
+              {
+                ...indPatch,
+                ...migratedMeta(uid),
+              },
+              { merge: true },
+            );
+          }
+          upsertIntoMigratedColCache('induction', row.id, { ...row.data, ...indPatch });
+          syncedCount++;
+        }
+
+        invalidateCache('v3:migWorker360:');
+        invalidateCache('v3:mig360Q:induction:');
+        return syncedCount;
+      } catch (syncErr) {
+        if (typeof console !== 'undefined') {
+          console.warn('[RMED V3] Induction sync warning after worker edit:', syncErr);
+        }
+        return 0;
+      }
+    };
+
     // 2) Edit WITH Code Rename directly under migratedLegacy/workers/docs/{newCode}
     if (isEdit && oldCode && oldCode !== newCode) {
       const targetMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
       const oldMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', oldCode);
-      const cachedOld = cachedWorkers.find((w) => normalizeWorkerCode(w.code) === oldCode);
+      const cachedOld = cachedWorkers.find(
+        (w) => normalizeWorkerCode(w.code) === oldCode || w.docId === oldCode,
+      );
       let oldData: Worker | null = null;
       if (USE_SUPABASE) {
         const [sbTarget, sbOld] = await Promise.all([
           sbGetDoc('workers', newCode, { forceRefresh: true, useCache: false }).catch(() => null),
-          sbGetDoc('workers', oldCode, { forceRefresh: true, useCache: false }).catch(() => null),
+          sbGetDoc('workers', cachedOld?.docId || oldCode, {
+            forceRefresh: true,
+            useCache: false,
+          }).catch(() => null),
         ]);
         if (sbTarget) {
           throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
@@ -2360,6 +2477,7 @@ export async function saveWorkerAtomic(
             kin: input.kin.trim(),
             notes: input.notes.trim(),
             ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            ...(cleanIdCardBack ? { idCardBackImage: cleanIdCardBack } : { idCardBackImage: '' }),
             ...(cleanMedicalImages !== undefined
               ? { medicalQuestionnaireImages: cleanMedicalImages }
               : {}),
@@ -2389,6 +2507,7 @@ export async function saveWorkerAtomic(
             kin: input.kin.trim(),
             notes: input.notes.trim(),
             ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
+            ...(cleanIdCardBack ? { idCardBackImage: cleanIdCardBack } : { idCardBackImage: '' }),
             ...(cleanMedicalImages !== undefined
               ? { medicalQuestionnaireImages: cleanMedicalImages }
               : {}),
@@ -2400,6 +2519,13 @@ export async function saveWorkerAtomic(
         );
         console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (renamed from ${oldCode})`);
       }
+
+      const syncedIndCount = await syncMatchingInductionDocs({
+        oldCode,
+        newCode,
+        previousWorker: cachedOld || oldData,
+        liveQrUrl,
+      });
 
       void syncWorkerToHseTeamIfSafety(
         {
@@ -2432,6 +2558,9 @@ export async function saveWorkerAtomic(
         emergency: input.emergency.trim(),
         kin: input.kin.trim(),
         notes: input.notes.trim(),
+        idCardFrontImage: cleanIdCardFront || undefined,
+        idCardBackImage: cleanIdCardBack || undefined,
+        medicalQuestionnaireImages: cleanMedicalImages,
         createdBy: uid,
       });
 
@@ -2439,11 +2568,22 @@ export async function saveWorkerAtomic(
         status: 'renamed',
         code: newCode,
         workerName: input.name.trim(),
-        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode} في migratedLegacy/workers/docs.`,
+        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode}${syncedIndCount > 0 ? ` ومزامنة ${syncedIndCount} سجل محاضرة أولية` : ''}.`,
       };
     }
 
-    const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
+    const existingCachedForEdit = isEdit
+      ? cachedWorkers.find(
+          (w) =>
+            normalizeWorkerCode(w.code) === newCode ||
+            w.docId === newCode ||
+            (oldCode && normalizeWorkerCode(w.code) === oldCode),
+        ) || null
+      : null;
+    const targetWorkerDocId = isEdit
+      ? (existingCachedForEdit?.docId || newCode).trim()
+      : newCode;
+    const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', targetWorkerDocId);
 
     if (isEdit) {
       const workerDetails = {
@@ -2455,6 +2595,7 @@ export async function saveWorkerAtomic(
         kin: input.kin.trim(),
         notes: input.notes.trim(),
         ...(input.idCardFrontImage !== undefined ? { idCardFrontImage: cleanIdCardFront } : {}),
+        ...(input.idCardBackImage !== undefined ? { idCardBackImage: cleanIdCardBack } : {}),
         ...(cleanMedicalImages !== undefined
           ? { medicalQuestionnaireImages: cleanMedicalImages }
           : {}),
@@ -2465,12 +2606,12 @@ export async function saveWorkerAtomic(
       if (USE_SUPABASE) {
         await sbUpsertDoc(
           'workers',
-          newCode,
+          targetWorkerDocId,
           {
             ...workerDetails,
             code: newCode,
-            workerId: newCode,
-            qrCode: newCode,
+            workerId: existingCachedForEdit?.workerId || newCode,
+            qrCode: existingCachedForEdit?.qrCode || newCode,
             qrUrl: liveQrUrlEdit,
             updatedAt: new Date().toISOString(),
           },
@@ -2478,21 +2619,29 @@ export async function saveWorkerAtomic(
           { merge: true },
         );
       } else {
-        // Write directly to primary migratedLegacy/workers/docs/{code}
+        // Write directly to primary migratedLegacy/workers/docs/{targetWorkerDocId}
         await setDoc(
           migWorkerRef,
           {
             ...workerDetails,
             code: newCode,
-            workerId: newCode,
-            qrCode: newCode,
+            workerId: existingCachedForEdit?.workerId || newCode,
+            qrCode: existingCachedForEdit?.qrCode || newCode,
             qrUrl: liveQrUrlEdit,
             ...migratedMeta(uid),
           },
           { merge: true },
         );
-        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (updated)`);
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${targetWorkerDocId} (updated)`);
       }
+
+      const syncedIndCount = await syncMatchingInductionDocs({
+        oldCode,
+        newCode,
+        previousWorker: existingCachedForEdit,
+        liveQrUrl: liveQrUrlEdit,
+      });
+
       void syncWorkerToHseTeamIfSafety(
         {
           code: newCode,
@@ -2510,23 +2659,38 @@ export async function saveWorkerAtomic(
         updatedAt: undefined,
         ...extractedFields,
         gender: extractedFields.gender as Worker['gender'],
-        docId: newCode,
+        docId: targetWorkerDocId,
+        legacyId: existingCachedForEdit?.legacyId,
+        workerId: existingCachedForEdit?.workerId || newCode,
+        qrCode: existingCachedForEdit?.qrCode || newCode,
         code: newCode,
-        trainingCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.trainingCount || 0,
-        incidentCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.incidentCount || 0,
-        ppeCount: cachedWorkers.find((w) => normalizeWorkerCode(w.code) === newCode)?.ppeCount || 0,
+        trainingCount: existingCachedForEdit?.trainingCount || 0,
+        incidentCount: existingCachedForEdit?.incidentCount || 0,
+        ppeCount: existingCachedForEdit?.ppeCount || 0,
         health: input.health.trim(),
         phone: input.phone.trim(),
         emergency: input.emergency.trim(),
         kin: input.kin.trim(),
         notes: input.notes.trim(),
-        createdBy: uid,
+        idCardFrontImage:
+          input.idCardFrontImage !== undefined
+            ? cleanIdCardFront || undefined
+            : existingCachedForEdit?.idCardFrontImage,
+        idCardBackImage:
+          input.idCardBackImage !== undefined
+            ? cleanIdCardBack || undefined
+            : existingCachedForEdit?.idCardBackImage,
+        medicalQuestionnaireImages:
+          cleanMedicalImages !== undefined
+            ? cleanMedicalImages
+            : existingCachedForEdit?.medicalQuestionnaireImages,
+        createdBy: existingCachedForEdit?.createdBy || uid,
       });
       return {
         status: 'updated',
         code: newCode,
         workerName: input.name.trim(),
-        message: `تم تحديث بيانات العامل "${input.name.trim()}" ومزامنة كود الـ QR.`,
+        message: `تم تحديث بيانات العامل "${input.name.trim()}" ومزامنة كود الـ QR${syncedIndCount > 0 ? ` و${syncedIndCount} سجل محاضرة أولية` : ''}.`,
       };
     }
 
@@ -2584,6 +2748,7 @@ export async function saveWorkerAtomic(
       kin: input.kin.trim(),
       notes: input.notes.trim(),
       ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : {}),
+      ...(cleanIdCardBack ? { idCardBackImage: cleanIdCardBack } : {}),
       ...(cleanMedicalImages && cleanMedicalImages.length > 0
         ? { medicalQuestionnaireImages: cleanMedicalImages }
         : {}),

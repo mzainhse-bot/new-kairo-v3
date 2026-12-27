@@ -1189,6 +1189,7 @@ export function AdminDashboard({
       isRehab: input.isRehab,
       photoUrl: input.photoUrl || undefined,
       idCardFrontImage: input.idCardFrontImage || undefined,
+      idCardBackImage: input.idCardBackImage || undefined,
       medicalQuestionnaireImages:
         Array.isArray(input.medicalQuestionnaireImages) &&
         input.medicalQuestionnaireImages.length > 0
@@ -1202,10 +1203,16 @@ export function AdminDashboard({
     const applyWorkers = (prev: Worker[]) => {
       const targetCode = isEdit && originalCode ? originalCode : result.code;
       const existing = prev.find((w) => w.code === targetCode);
+      const isRenamed = Boolean(isEdit && originalCode && originalCode !== result.code);
       const merged: Worker = existing
         ? {
             ...existing,
             ...updatedWorker,
+            docId: isRenamed ? result.code : existing.docId || result.code,
+            legacyId: existing.legacyId,
+            workerId: isRenamed ? result.code : existing.workerId || result.code,
+            qrCode: isRenamed ? result.code : existing.qrCode || result.code,
+            createdBy: existing.createdBy || user.uid,
             trainingCount: existing.trainingCount,
             incidentCount: existing.incidentCount,
             ppeCount: existing.ppeCount,
@@ -2559,6 +2566,10 @@ export function AdminDashboard({
           qrBaseUrl={(typeof window !== 'undefined' && window.location?.origin) || qrSettings.baseUrl || ''}
           companyLabel={qrSettings.companyLabel}
           onOpenProfile={onOpenProfile}
+          onEditWorker={(worker) => {
+            setEditingWorker(worker);
+            setWorkerModalOpen(true);
+          }}
           canViewMedical={true}
           canViewPii={true}
           onPrintBadge={(code) => {

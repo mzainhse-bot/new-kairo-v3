@@ -34,7 +34,7 @@ import {
 } from '../lib/validation';
 import { WorkerPhotoPicker } from './WorkerPhotoPicker';
 
-async function compressIdCardFrontImage(file: File): Promise<string> {
+async function compressIdCardImage(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('الملف المختار ليس صورة. اختر صورة بصيغة JPG أو PNG أو WebP.');
   }
@@ -46,15 +46,16 @@ async function compressIdCardFrontImage(file: File): Promise<string> {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('تعذّر قراءة صورة البطاقة الشخصية.'));
+      el.onerror = () => reject(new Error('تعذّر قراءة صورة الهوية / الجواز.'));
       el.src = objectUrl;
     });
     const w0 = img.naturalWidth || img.width || 1;
     const h0 = img.naturalHeight || img.height || 1;
     const attempts: Array<{ maxDim: number; q: number }> = [
-      { maxDim: 720, q: 0.62 },
-      { maxDim: 620, q: 0.54 },
-      { maxDim: 520, q: 0.46 },
+      { maxDim: 1200, q: 0.72 },
+      { maxDim: 1000, q: 0.62 },
+      { maxDim: 800, q: 0.56 },
+      { maxDim: 640, q: 0.48 },
     ];
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -71,7 +72,7 @@ async function compressIdCardFrontImage(file: File): Promise<string> {
       const dataUrl = canvas.toDataURL('image/jpeg', q);
       if (dataUrl.length <= 210000) return dataUrl;
     }
-    throw new Error('حجم صورة البطاقة لا يزال كبيراً بعد الضغط. جرّب التقاط صورة أوضح.');
+    throw new Error('حجم صورة الهوية لا يزال كبيراً بعد الضغط. جرّب التقاط صورة أوضح.');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -153,6 +154,7 @@ const EMPTY_FORM: WorkerFormInput = {
   isRehab: false,
   photoUrl: '',
   idCardFrontImage: '',
+  idCardBackImage: '',
   medicalQuestionnaireImages: [],
 };
 
@@ -169,11 +171,15 @@ export function WorkerFormModal({
   const [saving, setSaving] = useState(false);
   const [idCardProcessing, setIdCardProcessing] = useState(false);
   const [idCardError, setIdCardError] = useState<string | null>(null);
+  const [idCardBackProcessing, setIdCardBackProcessing] = useState(false);
+  const [idCardBackError, setIdCardBackError] = useState<string | null>(null);
   const [medProcessing, setMedProcessing] = useState(false);
   const [medError, setMedError] = useState<string | null>(null);
   const [registeredTeamCompanies, setRegisteredTeamCompanies] = useState<string[]>([]);
   const idCardCamInputRef = useRef<HTMLInputElement | null>(null);
   const idCardFileInputRef = useRef<HTMLInputElement | null>(null);
+  const idCardBackCamInputRef = useRef<HTMLInputElement | null>(null);
+  const idCardBackFileInputRef = useRef<HTMLInputElement | null>(null);
   const medFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEdit = Boolean(editingWorker);
@@ -183,6 +189,7 @@ export function WorkerFormModal({
     if (!open) return;
     setError(null);
     setIdCardError(null);
+    setIdCardBackError(null);
     setMedError(null);
 
     // Load registered companies from cached HSE Teams (0 reads when cached)
@@ -231,6 +238,7 @@ export function WorkerFormModal({
         isRehab: Boolean(editingWorker.isRehab),
         photoUrl: editingWorker.photoUrl || '',
         idCardFrontImage: editingWorker.idCardFrontImage || localIdCard || '',
+        idCardBackImage: editingWorker.idCardBackImage || '',
         medicalQuestionnaireImages: Array.isArray(editingWorker.medicalQuestionnaireImages)
           ? editingWorker.medicalQuestionnaireImages.slice(0, 2)
           : [],
@@ -243,6 +251,7 @@ export function WorkerFormModal({
         code: nextSeq.nextCode,
         hireDate: getTodayIso(),
         idCardFrontImage: '',
+        idCardBackImage: '',
         medicalQuestionnaireImages: [],
       });
     }
@@ -324,19 +333,30 @@ export function WorkerFormModal({
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleIdCardFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleIdCardFileSelected = async (
+    e: ChangeEvent<HTMLInputElement>,
+    side: 'front' | 'back' = 'front',
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setIdCardProcessing(true);
-    setIdCardError(null);
+    if (side === 'back') {
+      setIdCardBackProcessing(true);
+      setIdCardBackError(null);
+    } else {
+      setIdCardProcessing(true);
+      setIdCardError(null);
+    }
     try {
-      const compressed = await compressIdCardFrontImage(file);
-      updateField('idCardFrontImage', compressed);
+      const compressed = await compressIdCardImage(file);
+      updateField(side === 'back' ? 'idCardBackImage' : 'idCardFrontImage', compressed);
     } catch (err) {
-      setIdCardError(err instanceof Error ? err.message : 'تعذّر معالجة صورة البطاقة.');
+      const msg = err instanceof Error ? err.message : 'تعذّر معالجة صورة البطاقة / الجواز.';
+      if (side === 'back') setIdCardBackError(msg);
+      else setIdCardError(msg);
     } finally {
-      setIdCardProcessing(false);
+      if (side === 'back') setIdCardBackProcessing(false);
+      else setIdCardProcessing(false);
     }
   };
 
@@ -425,6 +445,7 @@ export function WorkerFormModal({
           idType: isForeign ? 'foreign' : 'egyptian',
           nationality: (form.nationality || (isForeign ? '' : 'مصري')).trim(),
           idCardFrontImage: form.idCardFrontImage || '',
+          idCardBackImage: form.idCardBackImage || '',
           medicalQuestionnaireImages: Array.isArray(form.medicalQuestionnaireImages)
             ? form.medicalQuestionnaireImages.slice(0, 2)
             : [],
@@ -492,8 +513,8 @@ export function WorkerFormModal({
             onChange={(val) => updateField('photoUrl', val)}
           />
 
-          {/* National ID Card Front Image (Admin-only · protected from Public QR) */}
-          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 space-y-3 text-white shadow-lg">
+          {/* National ID Card / Passport Front & Back Images (Admin-only · protected from Public QR) */}
+          <div className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-4 space-y-4 text-white shadow-lg">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-start gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[#f97316]/20 border border-[#f97316]/40 flex items-center justify-center shrink-0">
@@ -501,10 +522,10 @@ export function WorkerFormModal({
                 </div>
                 <div>
                   <div className="text-xs font-extrabold text-white">
-                    صورة البطاقة الشخصية (الوجه الأمامي)
+                    صور البطاقة الشخصية / جواز السفر (الوجه الأمامي والخلفي)
                   </div>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    تُحفظ وتظهر تلقائياً ضمن بيانات ملف العامل
+                    تُضغط الصور تلقائياً (حتى 1200px) وتُحفظ في ملف العامل فقط
                   </p>
                 </div>
               </div>
@@ -514,46 +535,48 @@ export function WorkerFormModal({
               </span>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-              {form.idCardFrontImage ? (
-                <div className="relative w-44 aspect-[1.58/1] rounded-xl overflow-hidden border border-white/25 bg-slate-950 shrink-0 shadow-md">
-                  <img
-                    src={form.idCardFrontImage}
-                    alt="صورة البطاقة الشخصية (الوجه الأمامي)"
-                    className="w-full h-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => updateField('idCardFrontImage', '')}
-                    className="absolute top-1.5 left-1.5 p-1 rounded-full bg-red-600/90 hover:bg-red-700 text-white shadow cursor-pointer"
-                    title="حذف صورة البطاقة"
-                    aria-label="حذف صورة البطاقة"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div className="w-44 aspect-[1.58/1] rounded-xl border border-dashed border-white/25 bg-slate-950/45 flex flex-col items-center justify-center gap-1 text-slate-300 shrink-0">
-                  <CreditCard className="w-6 h-6 text-slate-400" />
-                  <span className="text-[10px] font-semibold">لا توجد صورة بعد</span>
-                </div>
-              )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Front Side */}
+              <div className="space-y-2.5 rounded-xl bg-slate-950/35 border border-white/15 p-3">
+                <div className="text-[11px] font-bold text-slate-200">الوجه الأمامي</div>
+                {form.idCardFrontImage ? (
+                  <div className="relative w-full aspect-[1.58/1] rounded-xl overflow-hidden border border-white/25 bg-slate-950 shadow-md">
+                    <img
+                      src={form.idCardFrontImage}
+                      alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateField('idCardFrontImage', '')}
+                      className="absolute top-1.5 left-1.5 p-1 rounded-full bg-red-600/90 hover:bg-red-700 text-white shadow cursor-pointer"
+                      title="حذف الوجه الأمامي"
+                      aria-label="حذف الوجه الأمامي"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-full aspect-[1.58/1] rounded-xl border border-dashed border-white/25 bg-slate-950/45 flex flex-col items-center justify-center gap-1 text-slate-300">
+                    <CreditCard className="w-6 h-6 text-slate-400" />
+                    <span className="text-[10px] font-semibold">لا توجد صورة أمامية</span>
+                  </div>
+                )}
 
-              <div className="flex-1 space-y-2.5 w-full">
                 <input
                   ref={idCardCamInputRef}
                   type="file"
                   accept="image/*"
                   capture="environment"
                   className="hidden"
-                  onChange={(e) => void handleIdCardFileSelected(e)}
+                  onChange={(e) => void handleIdCardFileSelected(e, 'front')}
                 />
                 <input
                   ref={idCardFileInputRef}
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) => void handleIdCardFileSelected(e)}
+                  onChange={(e) => void handleIdCardFileSelected(e, 'front')}
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -561,27 +584,27 @@ export function WorkerFormModal({
                     type="button"
                     disabled={idCardProcessing}
                     onClick={() => idCardCamInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white disabled:opacity-50 cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white disabled:opacity-50 cursor-pointer transition-colors"
                   >
-                    <Camera className="w-4 h-4" />
-                    {idCardProcessing ? 'جاري الضغط...' : 'التقاط بالكاميرا'}
+                    <Camera className="w-3.5 h-3.5" />
+                    {idCardProcessing ? 'جاري الضغط...' : 'كاميرا'}
                   </button>
                   <button
                     type="button"
                     disabled={idCardProcessing}
                     onClick={() => idCardFileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white disabled:opacity-50 cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white disabled:opacity-50 cursor-pointer transition-colors"
                   >
-                    <Upload className="w-4 h-4" />
-                    رفع من التليفون
+                    <Upload className="w-3.5 h-3.5" />
+                    رفع
                   </button>
                   {form.idCardFrontImage && (
                     <button
                       type="button"
                       onClick={() => updateField('idCardFrontImage', '')}
-                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 cursor-pointer transition-colors"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3 h-3" />
                       إزالة
                     </button>
                   )}
@@ -590,6 +613,87 @@ export function WorkerFormModal({
                 {idCardError && (
                   <div className="text-[11px] font-bold text-red-200 bg-red-500/20 border border-red-400/40 rounded-lg px-2.5 py-1.5">
                     {idCardError}
+                  </div>
+                )}
+              </div>
+
+              {/* Back Side */}
+              <div className="space-y-2.5 rounded-xl bg-slate-950/35 border border-white/15 p-3">
+                <div className="text-[11px] font-bold text-slate-200">الوجه الخلفي (اختياري)</div>
+                {form.idCardBackImage ? (
+                  <div className="relative w-full aspect-[1.58/1] rounded-xl overflow-hidden border border-white/25 bg-slate-950 shadow-md">
+                    <img
+                      src={form.idCardBackImage}
+                      alt="صورة البطاقة الشخصية (الوجه الخلفي)"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateField('idCardBackImage', '')}
+                      className="absolute top-1.5 left-1.5 p-1 rounded-full bg-red-600/90 hover:bg-red-700 text-white shadow cursor-pointer"
+                      title="حذف الوجه الخلفي"
+                      aria-label="حذف الوجه الخلفي"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-full aspect-[1.58/1] rounded-xl border border-dashed border-white/25 bg-slate-950/45 flex flex-col items-center justify-center gap-1 text-slate-300">
+                    <CreditCard className="w-6 h-6 text-slate-400" />
+                    <span className="text-[10px] font-semibold">لا توجد صورة خلفية</span>
+                  </div>
+                )}
+
+                <input
+                  ref={idCardBackCamInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => void handleIdCardFileSelected(e, 'back')}
+                />
+                <input
+                  ref={idCardBackFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleIdCardFileSelected(e, 'back')}
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={idCardBackProcessing}
+                    onClick={() => idCardBackCamInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {idCardBackProcessing ? 'جاري الضغط...' : 'كاميرا'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idCardBackProcessing}
+                    onClick={() => idCardBackFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    رفع
+                  </button>
+                  {form.idCardBackImage && (
+                    <button
+                      type="button"
+                      onClick={() => updateField('idCardBackImage', '')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-200 cursor-pointer transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                      إزالة
+                    </button>
+                  )}
+                </div>
+
+                {idCardBackError && (
+                  <div className="text-[11px] font-bold text-red-200 bg-red-500/20 border border-red-400/40 rounded-lg px-2.5 py-1.5">
+                    {idCardBackError}
                   </div>
                 )}
               </div>
@@ -1042,7 +1146,7 @@ export function WorkerFormModal({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                تاريخ التعيين / المباشرة
+                تاريخ التوعية / التعيين / المباشرة
               </label>
               <input
                 type="date"

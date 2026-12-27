@@ -208,6 +208,7 @@ export interface WorkerFormInput {
   isRehab: boolean;
   photoUrl: string;
   idCardFrontImage?: string;
+  idCardBackImage?: string;
   medicalQuestionnaireImages?: string[];
 }
 

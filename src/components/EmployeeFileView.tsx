@@ -7,6 +7,7 @@ import {
   FileText,
   Info,
   Maximize2,
+  Pencil,
   Printer,
   QrCode,
   RefreshCw,
@@ -45,6 +46,7 @@ interface EmployeeFileViewProps {
   companyLabel?: string;
   onOpenProfile: (code: string, worker?: Worker) => void;
   onPrintBadge: (code: string) => void;
+  onEditWorker?: (worker: Worker) => void;
   /** Authorized roles only (e.g., verified Admin / Medical). Defaults to false. */
   canViewMedical?: boolean;
   /** Authorized roles only (e.g., verified Admin). Defaults to false. */
@@ -69,6 +71,7 @@ export function EmployeeFileView({
   companyLabel = 'RMED HSE MANAGEMENT',
   onOpenProfile,
   onPrintBadge,
+  onEditWorker,
   canViewMedical = false,
   canViewPii = false,
 }: EmployeeFileViewProps) {
@@ -433,6 +436,16 @@ export function EmployeeFileView({
             </div>
 
             <div className="no-print flex flex-wrap items-center gap-2">
+              {onEditWorker && (
+                <button
+                  type="button"
+                  onClick={() => onEditWorker(worker)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#f97316] hover:bg-[#ea580c] text-white rounded-lg cursor-pointer transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  تعديل البيانات
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowBadgePreview((p) => !p)}
@@ -475,44 +488,79 @@ export function EmployeeFileView({
             </section>
           )}
 
-          {/* Admin-only National ID Card (Front Image) */}
+          {/* Admin-only National ID Card / Passport (Front & Back Images) */}
           {canViewPii && (() => {
             const idCardImg =
               worker.idCardFrontImage || readLocalWorkerIdCardFront(worker.code);
-            if (!idCardImg) return null;
+            const idCardBackImg = worker.idCardBackImage || '';
+            if (!idCardImg && !idCardBackImg) return null;
             return (
               <section className="no-print bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 text-white space-y-3 shadow-lg">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-extrabold text-white">
                     <CreditCard className="w-4 h-4 text-[#f97316]" />
-                    <span>صورة البطاقة الشخصية (الوجه الأمامي)</span>
+                    <span>صور البطاقة الشخصية / جواز السفر</span>
                   </div>
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
                     <ShieldCheck className="w-3 h-3" />
                     محمية في QR العام — للمشرفين فقط
                   </span>
                 </div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                  <img
-                    src={idCardImg}
-                    alt="صورة البطاقة الشخصية (الوجه الأمامي)"
-                    onClick={() => {
-                      setIdCardZoom(1);
-                      setIdCardLightboxOpen(true);
-                    }}
-                    className="w-full sm:w-64 aspect-[1.58/1] rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIdCardZoom(1);
-                      setIdCardLightboxOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer transition-colors shrink-0"
-                  >
-                    <Maximize2 className="w-4 h-4" />
-                    عرض بملء الشاشة
-                  </button>
+                <div className="flex flex-wrap items-start gap-4">
+                  {idCardImg && (
+                    <div className="flex flex-col gap-2 w-full sm:w-64">
+                      <img
+                        src={idCardImg}
+                        alt="صورة البطاقة الشخصية (الوجه الأمامي)"
+                        onClick={() => {
+                          setIdCardZoom(1);
+                          setIdCardLightboxOpen(true);
+                        }}
+                        className="w-full aspect-[1.58/1] rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIdCardZoom(1);
+                          setIdCardLightboxOpen(true);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-[11px] font-bold rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white cursor-pointer transition-colors"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        الوجه الأمامي بملء الشاشة
+                      </button>
+                    </div>
+                  )}
+                  {idCardBackImg && (
+                    <div className="flex flex-col gap-2 w-full sm:w-64">
+                      <img
+                        src={idCardBackImg}
+                        alt="صورة البطاقة الشخصية (الوجه الخلفي)"
+                        onClick={() => {
+                          setLightboxZoom(1);
+                          setLightboxImage({
+                            src: idCardBackImg,
+                            title: `صورة الهوية (الوجه الخلفي) — ${worker.name} (${worker.code})`,
+                          });
+                        }}
+                        className="w-full aspect-[1.58/1] rounded-xl object-cover border border-white/25 cursor-zoom-in shadow-md bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLightboxZoom(1);
+                          setLightboxImage({
+                            src: idCardBackImg,
+                            title: `صورة الهوية (الوجه الخلفي) — ${worker.name} (${worker.code})`,
+                          });
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-[11px] font-bold rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white cursor-pointer transition-colors"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        الوجه الخلفي بملء الشاشة
+                      </button>
+                    </div>
+                  )}
                 </div>
               </section>
             );

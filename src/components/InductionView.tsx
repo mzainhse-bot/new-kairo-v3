@@ -430,13 +430,19 @@ export function InductionView({
                       <div className="font-mono text-xs font-semibold text-slate-900" dir="ltr">
                         {worker.nationalId || '—'}
                       </div>
-                      {(worker.age || worker.birthDate || worker.governorate || worker.gender) && (
+                      {worker.idType === 'foreign' ? (
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {worker.age ? `${worker.age} سنة` : ''}
-                          {worker.gender ? ` · ${worker.gender}` : ''}
-                          {worker.governorate ? ` · ${worker.governorate}` : ''}
-                          {worker.birthDate ? ` (${worker.birthDate})` : ''}
+                          جواز سفر / إقامة{worker.nationality ? ` · ${worker.nationality}` : ''}
                         </div>
+                      ) : (
+                        (worker.age || worker.birthDate || worker.governorate || worker.gender) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {worker.age ? `${worker.age} سنة` : ''}
+                            {worker.gender ? ` · ${worker.gender}` : ''}
+                            {worker.governorate ? ` · ${worker.governorate}` : ''}
+                            {worker.birthDate ? ` (${worker.birthDate})` : ''}
+                          </div>
+                        )
                       )}
                     </td>
 
@@ -514,15 +520,19 @@ export function InductionView({
                         >
                           <QrCode className="w-4 h-4" />
                         </button>
-                        {perms.canEditRecord({ createdBy: worker.createdBy }) && (
-                        <button
-                          type="button"
-                          onClick={() => onEditWorker(worker)}
-                          className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
-                          title="تعديل البيانات أو الكود"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
+                        {(perms.isOwner ||
+                          perms.canManageOthersRecords ||
+                          perms.canCreateReports ||
+                          perms.canEditRecord({ createdBy: worker.createdBy })) && (
+                          <button
+                            type="button"
+                            onClick={() => onEditWorker(worker)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[#0f223d] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer transition-colors"
+                            title="تعديل بيانات العامل بالكامل"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </button>
                         )}
                         {perms.canManageRolesAndDelete && (
                         <button

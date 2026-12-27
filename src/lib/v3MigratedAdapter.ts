@@ -823,6 +823,7 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     isRehab: Boolean(raw.isRehab) || /rehab|تأهيل/i.test(notes),
     photoUrl: safeImg(pick(raw, ['photoUrl', 'photo', 'img', 'image', 'avatar'])) || undefined,
     idCardFrontImage: safeImg(pick(raw, ['idCardFrontImage', 'idCardImage', 'nationalIdImage'])) || undefined,
+    idCardBackImage: safeImg(pick(raw, ['idCardBackImage', 'idCardBack', 'nationalIdBackImage'])) || undefined,
     medicalQuestionnaireImages: Array.isArray(raw.medicalQuestionnaireImages)
       ? (raw.medicalQuestionnaireImages as unknown[])
           .map((item) => safeImg(item))

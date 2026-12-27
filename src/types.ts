@@ -83,6 +83,7 @@ export interface Worker {
   isRehab: boolean;
   photoUrl?: string;
   idCardFrontImage?: string;
+  idCardBackImage?: string;
   medicalQuestionnaireImages?: string[];
   trainingCount: number;
   incidentCount: number;
