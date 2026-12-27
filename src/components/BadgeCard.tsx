@@ -36,7 +36,8 @@ export function BadgeCard({
 }: BadgeCardProps) {
   const liveOrigin =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : qrBaseUrl;
-  const qrUrl = buildQrUrl(liveOrigin, resolveWorkerQrId(worker));
+  const officialCode = resolveWorkerQrId(worker) || worker.code;
+  const qrUrl = buildQrUrl(liveOrigin, officialCode);
   const displayName = worker.nameEn?.trim() || worker.name;
   const phone = getPrivateField(worker, 'phone');
   const nationalId = getPrivateField(worker, 'nationalId');
@@ -114,44 +115,56 @@ export function BadgeCard({
 
           {/* 3x2 bordered field grid */}
           <div className="grid grid-cols-2 gap-1.5 flex-1">
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Phone</span>
-              <span className="text-[11px] font-extrabold font-mono tabular-nums text-white mt-1 truncate">
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                PHONE
+              </span>
+              <span className="text-[10px] font-extrabold font-mono tabular-nums text-white leading-tight whitespace-nowrap">
                 {phone || '—'}
               </span>
             </div>
 
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Start Date</span>
-              <span className="text-[11px] font-extrabold font-mono tabular-nums text-white mt-1 truncate">
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                START DATE
+              </span>
+              <span className="text-[10px] font-extrabold font-mono tabular-nums text-white leading-tight whitespace-nowrap">
                 {worker.hireDate || '—'}
               </span>
             </div>
 
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">National ID</span>
-              <span className="text-[10.5px] font-extrabold font-mono tabular-nums text-white mt-1 truncate">
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                NATIONAL ID
+              </span>
+              <span className="text-[9.5px] font-extrabold font-mono tabular-nums text-white leading-tight whitespace-nowrap">
                 {nationalId || '—'}
               </span>
             </div>
 
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Employee Code</span>
-              <span className="text-[11px] font-extrabold font-mono tabular-nums text-white mt-1 truncate">
-                {worker.code}
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                EMPLOYEE ID
+              </span>
+              <span className="text-[10px] font-extrabold font-mono tabular-nums text-white leading-tight whitespace-nowrap">
+                {officialCode}
               </span>
             </div>
 
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Emergency</span>
-              <span className="text-[11px] font-extrabold font-mono tabular-nums text-white mt-1 truncate">
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                EMERGENCY
+              </span>
+              <span className="text-[10px] font-extrabold font-mono tabular-nums text-white leading-tight whitespace-nowrap">
                 {emergency || '—'}
               </span>
             </div>
 
-            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-2 py-1.5 text-center flex flex-col justify-center">
-              <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Company</span>
-              <span className="text-[11px] font-extrabold text-white mt-1 truncate" dir="auto">
+            <div className="border border-[#e2bc4b]/55 bg-[#123057]/75 rounded-md px-1.5 py-2 text-center flex flex-col justify-center gap-1">
+              <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap mb-0.5">
+                COMPANY
+              </span>
+              <span className="text-[9.5px] font-extrabold text-white leading-tight whitespace-normal break-words" dir="auto">
                 {worker.company || 'RMED'}
               </span>
             </div>
@@ -160,7 +173,7 @@ export function BadgeCard({
 
         {/* Right column: Photo + QR Card */}
         <div className="w-[104px] shrink-0 flex flex-col gap-2">
-          <div className="border-[2px] border-[#e2bc4b] rounded-lg overflow-hidden bg-white aspect-[4/4.6] flex items-center justify-center">
+          <div className="border-[2px] border-[#e2bc4b] rounded-lg overflow-hidden bg-white aspect-[4/4.4] flex items-center justify-center">
             <WorkerPhoto
               src={worker.photoUrl}
               alt={worker.name}
@@ -169,20 +182,20 @@ export function BadgeCard({
             />
           </div>
 
-          <div className="bg-white rounded-lg p-1.5 flex flex-col items-center justify-center flex-1">
+          <div className="bg-white rounded-lg p-1.5 pb-2 flex flex-col items-center justify-center gap-0.5 flex-1">
             <QRCodeSVG
               value={qrUrl}
-              size={74}
+              size={68}
               level="M"
               includeMargin={false}
               bgColor="#ffffff"
               fgColor="#0b1f3b"
             />
-            <span className="text-[9.5px] font-extrabold font-mono tabular-nums text-[#0b1f3b] leading-tight mt-1">
-              {worker.code}
+            <span className="text-[9px] font-extrabold font-mono tabular-nums text-[#0b1f3b] leading-tight mt-1 whitespace-nowrap">
+              {officialCode}
             </span>
-            <span className="text-[6.2px] font-extrabold text-[#9a720a] tracking-wide uppercase leading-none mt-0.5 whitespace-nowrap">
-              Scan For Full File
+            <span className="text-[5.8px] font-extrabold text-[#9a720a] tracking-wide uppercase leading-none mt-0.5 mb-0.5 whitespace-nowrap">
+              SCAN FOR FULL FILE
             </span>
           </div>
         </div>
@@ -190,26 +203,26 @@ export function BadgeCard({
 
       {/* Bottom 3-column Status / Relationship / Health row */}
       <div className="px-3.5 pb-2.5 grid grid-cols-3 gap-2">
-        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-2 py-1.5 flex flex-col items-center justify-center gap-1">
-          <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Status</span>
+        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-1.5 py-1.5 flex flex-col items-center justify-center gap-1.5">
+          <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap">STATUS</span>
           <span
-            className={`w-full rounded-full py-0.5 px-1.5 text-center text-[10px] font-extrabold text-white truncate ${statusPillBg}`}
+            className={`w-full rounded-full py-0.5 px-1.5 text-center text-[9.5px] font-extrabold text-white whitespace-nowrap ${statusPillBg}`}
           >
             {statusLabel}
           </span>
         </div>
 
-        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-2 py-1.5 flex flex-col items-center justify-center gap-1">
-          <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Relationship</span>
-          <span className="text-[11px] font-extrabold text-white truncate max-w-full" dir="auto">
+        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-1.5 py-1.5 flex flex-col items-center justify-center gap-1.5">
+          <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap">RELATIONSHIP</span>
+          <span className="text-[9.5px] font-extrabold text-white leading-tight whitespace-normal break-words text-center max-w-full" dir="auto">
             {relationship || '—'}
           </span>
         </div>
 
-        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-2 py-1.5 flex flex-col items-center justify-center gap-1">
-          <span className="text-[8.5px] font-bold text-[#e8c65c] leading-none">Health</span>
+        <div className="border border-[#e2bc4b]/55 bg-[#123057]/60 rounded-md px-1.5 py-1.5 flex flex-col items-center justify-center gap-1.5">
+          <span className="text-[8px] font-bold text-[#e8c65c] leading-tight whitespace-nowrap">HEALTH</span>
           <span
-            className={`w-full rounded-full py-0.5 px-1.5 text-center text-[10px] font-extrabold text-white truncate ${healthPillBg}`}
+            className={`w-full rounded-full py-0.5 px-1.5 text-center text-[9.5px] font-extrabold text-white whitespace-nowrap ${healthPillBg}`}
             dir="auto"
           >
             {healthLabel}
@@ -244,12 +257,12 @@ export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: {
       dir="rtl"
     >
       <div className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 border-b border-[#e2bc4b]/35">
-        <div className="text-right min-w-0">
-          <div className="text-[11px] font-extrabold text-[#e8c65c] leading-tight">
-            تعليمات إدارة السلامة
+        <div className="text-right min-w-0 flex flex-col gap-1">
+          <div className="text-[10.5px] font-extrabold text-[#e8c65c] leading-snug mb-0.5">
+            تعليمات إدارة السلامة والصحة المهنية
           </div>
-          <div className="text-[8px] font-bold tracking-wider text-slate-200 uppercase" dir="ltr">
-            HSE Management Instructions
+          <div className="text-[7.5px] font-bold tracking-wider text-slate-200 uppercase leading-tight" dir="ltr">
+            HSE MANAGEMENT SAFETY INSTRUCTIONS
           </div>
         </div>
         <div className="bg-white border border-[#e2bc4b] rounded-md px-2 py-0.5 shrink-0">

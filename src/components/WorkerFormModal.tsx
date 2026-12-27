@@ -132,6 +132,7 @@ interface WorkerFormModalProps {
     input: WorkerFormInput,
     isEdit: boolean,
     originalCode?: string,
+    originalDocId?: string,
   ) => Promise<SaveWorkerResult>;
 }
 
@@ -184,6 +185,9 @@ export function WorkerFormModal({
 
   const isEdit = Boolean(editingWorker);
   const originalCode = editingWorker?.code;
+  const originalDocId = editingWorker
+    ? String(editingWorker.docId || editingWorker.workerId || editingWorker.code || '').trim() || undefined
+    : undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -285,10 +289,12 @@ export function WorkerFormModal({
       workers.find(
         (w) =>
           normalizeForeignIdNumber(w.nationalId || '') === normalized &&
-          (!isEdit || normalizeWorkerCode(w.code) !== selfCode),
+          (!isEdit ||
+            (normalizeWorkerCode(w.code) !== selfCode &&
+              (!originalDocId || w.docId !== originalDocId))),
       ) || null
     );
-  }, [form.nationalId, isForeign, workers, isEdit, originalCode]);
+  }, [form.nationalId, isForeign, workers, isEdit, originalCode, originalDocId]);
 
   const availableCompanies = useMemo(() => {
     const seen = new Set<string>();
@@ -452,13 +458,16 @@ export function WorkerFormModal({
         },
         isEdit,
         originalCode,
+        originalDocId,
       );
       // Only persist local ID card image AFTER save succeeds
       writeLocalWorkerIdCardFront(normalizedCode, form.idCardFrontImage || '', originalCode);
       onClose();
     } catch (err) {
       console.error('[SAVE ERROR]', err);
-      setError(formatFirestoreSaveError(err, `migratedLegacy/workers/docs/${normalizedCode}`));
+      setError(
+        formatFirestoreSaveError(err, `workers/${isEdit ? originalDocId || normalizedCode : normalizedCode}`),
+      );
     } finally {
       setSaving(false);
     }

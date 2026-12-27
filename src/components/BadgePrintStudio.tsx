@@ -13,6 +13,7 @@ interface BadgePrintStudioProps {
   focusedWorkerCode?: string | null;
   onSaveSettings: (baseUrl: string, companyLabel: string) => Promise<void>;
   onOpenProfile: (code: string, worker?: Worker) => void;
+  onBatchQrUpdated?: () => void;
 }
 
 export function BadgePrintStudio({
@@ -21,8 +22,11 @@ export function BadgePrintStudio({
   focusedWorkerCode,
   onSaveSettings,
   onOpenProfile,
+  onBatchQrUpdated,
 }: BadgePrintStudioProps) {
   const perms = usePermissions();
+  const canRegenerateQr =
+    perms.isOwner || perms.canManageRolesAndDelete;
   const liveOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const [baseUrl, setBaseUrl] = useState(liveOrigin || qrSettings.baseUrl || '');
   const [companyLabel, setCompanyLabel] = useState(qrSettings.companyLabel || 'RMED HSE MANAGEMENT');
@@ -98,7 +102,7 @@ export function BadgePrintStudio({
       : workers;
 
   const handleBatchQrUpdate = async () => {
-    if (!perms.isOwner) return;
+    if (!canRegenerateQr) return;
     setBatchQrBusy(true);
     setStatusMsg(null);
     setBatchQrProgress('0 / ...');
@@ -106,14 +110,15 @@ export function BadgePrintStudio({
       const res = await batchUpdateMigratedWorkerQrUrls(workers, (done, total) => {
         setBatchQrProgress(`${done} / ${total}`);
       });
+      onBatchQrUpdated?.();
       setStatusMsg({
         type: 'ok',
-        text: `تم تحديث روابط QR للعمال المرحّلين بنجاح (${res.updatedCount} عامل عبر ${res.batchesCommitted} دفعة · 0 قراءات إضافية)${res.skippedCount > 0 ? ` — تم تخطي ${res.skippedCount}` : ''}. النطاق: ${res.origin}`,
+        text: `تم تحديث وتوليد أكواد QR الجديدة في Supabase بنجاح (${res.updatedCount} عامل و${res.inductionUpdatedCount} سجل محاضرة عبر ${res.batchesCommitted} دفعة · مع الإبقاء على جميع أكواد العمال الحالية كما هي)${res.skippedCount > 0 ? ` — تم تخطي ${res.skippedCount}` : ''}. النطاق: ${res.origin}`,
       });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'تعذّر تحديث روابط QR للعمال المرحّلين.',
+        text: err instanceof Error ? err.message : 'تعذّر تحديث وتوليد أكواد QR الجديدة.',
       });
     } finally {
       setBatchQrBusy(false);
@@ -271,13 +276,13 @@ export function BadgePrintStudio({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {perms.isOwner && (
+            {canRegenerateQr && (
               <button
                 type="button"
                 onClick={() => void handleBatchQrUpdate()}
                 disabled={batchQrBusy || workers.length === 0}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                title="تحديث حقول qrUrl و qrCode داخل migratedLegacy/workers/docs عبر writeBatch بدون أي قراءات إضافية"
+                title="تحديث وتوليد روابط QR الجديدة في Supabase على دفعات (10 سجلات) للعمال والمحاضرة مع الإبقاء على الأكواد الحالية كما هي"
               >
                 {batchQrBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
@@ -285,8 +290,8 @@ export function BadgePrintStudio({
                   <RefreshCw className="w-3.5 h-3.5 text-amber-300" />
                 )}
                 {batchQrBusy
-                  ? `جاري تحديث الروابط (${batchQrProgress})`
-                  : 'تحديث روابط QR للعمال المرحّلين'}
+                  ? `جاري تحديث وتوليد أكواد QR (${batchQrProgress})`
+                  : 'تحديث وتوليد أكواد QR الجديدة'}
               </button>
             )}
             <button

@@ -86,7 +86,7 @@ import {
   type ManagedRole,
   type UserRoleRecord,
 } from '../lib/userRolesService';
-import type { RecordFormInput, WorkerFormInput } from '../lib/validation';
+import { resolveWorkerQrId, type RecordFormInput, type WorkerFormInput } from '../lib/validation';
 import type { AppUserRole } from '../lib/authErrors';
 import { usePermissions, type PermissionsMatrix } from '../lib/permissionsService';
 import {
@@ -150,6 +150,7 @@ import {
   type MigrationProgressReport,
   type MigrationSummary,
 } from '../lib/supabaseAdapter';
+import { SUPABASE_KEY_CONFIG_ERROR } from '../lib/supabaseClient';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -1057,7 +1058,8 @@ export function AdminDashboard({
     if (!canRunSupabaseMigration || sbMigrationBusy) return;
     if (!USE_SUPABASE) {
       setSbMigrationError(
-        'متغيرات Supabase غير مهيّأة حالياً (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).',
+        SUPABASE_KEY_CONFIG_ERROR ||
+          'متغيرات Supabase غير مهيّأة حالياً (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).',
       );
       return;
     }
@@ -1259,71 +1261,131 @@ export function AdminDashboard({
     input: WorkerFormInput,
     isEdit: boolean,
     originalCode?: string,
+    originalDocId?: string,
   ): Promise<SaveWorkerResult> => {
     let result: SaveWorkerResult;
     try {
-      result = await saveWorkerAtomic(input, isEdit, originalCode);
+      result = await saveWorkerAtomic(input, isEdit, originalCode, originalDocId);
     } catch (err) {
       console.error('[SAVE ERROR]', err);
       throw err;
     }
-    const updatedWorker: Worker = {
-      docId: result.code,
-      workerId: result.code,
-      qrCode: result.code,
-      code: result.code,
-      name: input.name,
-      nameEn: input.nameEn || undefined,
-      nationalId: input.nationalId || undefined,
-      idType: input.idType || undefined,
-      nationality: input.nationality || undefined,
-      job: input.job,
-      company: input.company || undefined,
-      hireDate: input.hireDate || undefined,
-      health: input.health || undefined,
-      phone: input.phone || undefined,
-      emergency: input.emergency || undefined,
-      kin: input.kin || undefined,
-      status: input.status,
-      notes: input.notes || undefined,
-      isRehab: input.isRehab,
-      photoUrl: input.photoUrl || undefined,
-      idCardFrontImage: input.idCardFrontImage || undefined,
-      idCardBackImage: input.idCardBackImage || undefined,
-      medicalQuestionnaireImages:
-        Array.isArray(input.medicalQuestionnaireImages) &&
-        input.medicalQuestionnaireImages.length > 0
-          ? input.medicalQuestionnaireImages.slice(0, 2)
-          : undefined,
-      trainingCount: result.status === 'created' ? 1 : 0,
-      incidentCount: 0,
-      ppeCount: 0,
-      createdBy: user.uid,
+
+    const cleanOrigDocId = String(originalDocId || '').trim();
+    const cleanOrigCode = String(originalCode || '').trim();
+    const savedDocId = String(result.docId || cleanOrigDocId || result.code).trim();
+
+    const isSameWorkerEntry = (w: Worker): boolean => {
+      if (savedDocId && w.docId && w.docId === savedDocId) return true;
+      if (cleanOrigDocId && w.docId && w.docId === cleanOrigDocId) return true;
+      if (cleanOrigCode && (w.code === cleanOrigCode || w.workerId === cleanOrigCode)) return true;
+      if (!isEdit && w.code === result.code) return true;
+      return false;
     };
-    const applyWorkers = (prev: Worker[]) => {
-      const targetCode = isEdit && originalCode ? originalCode : result.code;
-      const existing = prev.find((w) => w.code === targetCode);
-      const isRenamed = Boolean(isEdit && originalCode && originalCode !== result.code);
-      const merged: Worker = existing
-        ? {
-            ...existing,
-            ...updatedWorker,
-            docId: isRenamed ? result.code : existing.docId || result.code,
-            legacyId: existing.legacyId,
-            workerId: isRenamed ? result.code : existing.workerId || result.code,
-            qrCode: isRenamed ? result.code : existing.qrCode || result.code,
-            createdBy: existing.createdBy || user.uid,
-            trainingCount: existing.trainingCount,
-            incidentCount: existing.incidentCount,
-            ppeCount: existing.ppeCount,
+
+    const buildUpdatedWorker = (existing?: Worker): Worker => {
+      const preservedDocId = existing?.docId || savedDocId || result.code;
+      const base: Worker = {
+        docId: preservedDocId,
+        legacyId: existing?.legacyId,
+        workerId: result.code,
+        qrCode: result.code,
+        code: result.code,
+        name: input.name,
+        nameEn: input.nameEn || undefined,
+        nationalId: input.nationalId || undefined,
+        idType: input.idType || undefined,
+        nationality: input.nationality || undefined,
+        job: input.job,
+        company: input.company || undefined,
+        hireDate: input.hireDate || undefined,
+        health: input.health || undefined,
+        phone: input.phone || undefined,
+        emergency: input.emergency || undefined,
+        kin: input.kin || undefined,
+        status: input.status,
+        notes: input.notes || undefined,
+        isRehab: input.isRehab,
+        photoUrl: input.photoUrl || undefined,
+        idCardFrontImage: input.idCardFrontImage || undefined,
+        idCardBackImage: input.idCardBackImage || undefined,
+        medicalQuestionnaireImages:
+          Array.isArray(input.medicalQuestionnaireImages) &&
+          input.medicalQuestionnaireImages.length > 0
+            ? input.medicalQuestionnaireImages.slice(0, 2)
+            : undefined,
+        trainingCount: existing ? existing.trainingCount : result.status === 'created' ? 1 : 0,
+        incidentCount: existing ? existing.incidentCount : 0,
+        ppeCount: existing ? existing.ppeCount : 0,
+        createdBy: existing?.createdBy || user.uid,
+      };
+      return base;
+    };
+
+    const applyWorkers = (prev: Worker[]): Worker[] => {
+      const existing = prev.find(isSameWorkerEntry);
+      const merged = buildUpdatedWorker(existing);
+      if (isEdit) {
+        let replaced = false;
+        const next: Worker[] = [];
+        for (const w of prev) {
+          if (isSameWorkerEntry(w) || (w.code === result.code && w.docId === merged.docId)) {
+            if (!replaced) {
+              next.push(merged);
+              replaced = true;
+            }
+            continue;
           }
-        : updatedWorker;
-      const withoutOld = prev.filter((w) => w.code !== targetCode && w.code !== result.code);
-      return [merged, ...withoutOld];
+          next.push(w);
+        }
+        if (!replaced) next.unshift(merged);
+        return next;
+      }
+      const withoutDup = prev.filter((w) => !isSameWorkerEntry(w) && w.code !== result.code);
+      return [merged, ...withoutDup];
     };
+
+    const applyInductionRecords = (prev: HseRecord[]): HseRecord[] => {
+      if (!isEdit) return prev;
+      const targetIdentity = {
+        code: cleanOrigCode || result.code,
+        docId: savedDocId,
+        workerId: cleanOrigDocId || cleanOrigCode || result.code,
+        nationalId: input.nationalId,
+      };
+      return prev.map((r) => {
+        if (!r.id.startsWith('mig-induction-')) return r;
+        const owned = isRecordOwnedByWorker(
+          {
+            workerCode: r.workerCode,
+            workerId: r.workerId,
+            nationalId: r.nationalId,
+            legacyId: r.legacyId,
+            code: r.workerCode,
+          },
+          targetIdentity,
+          { allowFullNameMatch: false },
+        );
+        if (!owned) return r;
+        return {
+          ...r,
+          workerCode: result.code,
+          workerId: savedDocId,
+          workerName: input.name,
+          nationalId: input.nationalId || r.nationalId,
+          subtitle: input.company || r.subtitle,
+          date: input.hireDate || r.date,
+        };
+      });
+    };
+
     setWorkers((prev) => applyWorkers(prev));
+    if (isEdit) {
+      setRecords((prev) => applyInductionRecords(prev));
+    }
+
     const restoreKeys = new Set(
-      [result.code, originalCode]
+      [result.code, originalCode, savedDocId]
         .map((v) => String(v || '').trim().toLowerCase())
         .filter(Boolean),
     );
@@ -1334,9 +1396,13 @@ export function AdminDashboard({
         return next;
       });
     }
-    updateCacheEntry<{ workers: Worker[]; [k: string]: unknown }>(
+    updateCacheEntry<{ workers: Worker[]; records: HseRecord[]; [k: string]: unknown }>(
       'dashboard:initialSnapshot:v3',
-      (cur) => ({ ...cur, workers: applyWorkers(cur.workers || []) }),
+      (cur) => ({
+        ...cur,
+        workers: applyWorkers(cur.workers || []),
+        records: isEdit ? applyInductionRecords(cur.records || []) : cur.records || [],
+      }),
     );
     setActionBanner({
       type: result.status === 'duplicate_rehab' ? 'warning' : 'success',
@@ -2798,6 +2864,14 @@ export function AdminDashboard({
           focusedWorkerCode={focusedBadgeCode}
           onSaveSettings={handleSaveSettings}
           onOpenProfile={onOpenProfile}
+          onBatchQrUpdated={() => {
+            setWorkers((prev) =>
+              prev.map((w) => ({
+                ...w,
+                qrCode: resolveWorkerQrId(w),
+              })),
+            );
+          }}
         />
       );
     }

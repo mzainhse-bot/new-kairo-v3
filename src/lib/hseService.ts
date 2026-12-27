@@ -1979,16 +1979,17 @@ export async function loadPublicQrProfile(
       for (const code of lookupIds) {
         let migDoc: { id: string; data: Record<string, unknown> } | null = null;
         try {
-          // Step 2: 1 direct getDoc on migratedLegacy/workers/docs/{code}
+          // Step 2: Direct id + bounded JSONB field fallback on Supabase / Firestore
           if (USE_SUPABASE) {
-            const sbWorker = await sbGetDoc('workers', code, {
-              forceRefresh,
-              useCache: false,
-            });
-            if (sbWorker) {
-              migDoc = { id: sbWorker.id, data: sbWorker.data };
-              setCacheEntry(`v3:migDoc:workers:${migDoc.id}:v1`, migDoc, CACHE_TTL.WORKER_PROFILE_MS, true);
-            }
+            migDoc = await fetchMigratedDocById('workers', code, forceRefresh, [
+              'code',
+              'qrCode',
+              'workerCode',
+              'workerId',
+              'employeeCode',
+              'empCode',
+              'nationalId',
+            ]);
           } else if (guestMode) {
             const directSnap = await getDoc(doc(db, MIGRATED_ROOT, 'workers', 'docs', code));
             recordNetworkQuery(1, false, `${MIGRATED_ROOT}/workers/docs/${code}`, 'getDoc');
@@ -2206,6 +2207,7 @@ export function subscribePublicCard(
 
 export interface SaveWorkerResult {
   status: 'created' | 'updated' | 'renamed' | 'duplicate_rehab';
+  docId?: string;
   code: string;
   workerName: string;
   message: string;
@@ -2264,6 +2266,7 @@ export async function saveWorkerAtomic(
   input: WorkerFormInput,
   isEdit: boolean,
   originalCode?: string,
+  originalDocId?: string,
 ): Promise<SaveWorkerResult> {
   assertWritesAllowed(isEdit ? 'update worker' : 'create worker');
   const uid = auth.currentUser?.uid;
@@ -2271,6 +2274,7 @@ export async function saveWorkerAtomic(
 
   const newCode = normalizeWorkerCode(input.code);
   const oldCode = normalizeWorkerCode(originalCode || '');
+  const cleanOriginalDocId = String(originalDocId || '').trim();
   const now = serverTimestamp();
   const cleanPhoto = safePhotoSrc(input.photoUrl);
   const cleanIdCardFront =
@@ -2345,21 +2349,73 @@ export async function saveWorkerAtomic(
     //    Never blocks worker save or throws Quota exceeded if the remote lookup fails.
     const selfCode = oldCode || newCode;
     const cachedWorkers = getCachedWorkersList();
+    let existingCachedForEdit: Worker | null = isEdit
+      ? cachedWorkers.find(
+          (w) =>
+            (cleanOriginalDocId &&
+              (w.docId === cleanOriginalDocId || w.workerId === cleanOriginalDocId)) ||
+            (oldCode && normalizeWorkerCode(w.code) === oldCode) ||
+            normalizeWorkerCode(w.code) === newCode ||
+            w.docId === newCode,
+        ) || null
+      : null;
+
+    if (isEdit && !existingCachedForEdit && USE_SUPABASE) {
+      const remoteExisting = await fetchMigratedDocById(
+        'workers',
+        cleanOriginalDocId || oldCode || newCode,
+        false,
+      ).catch(() => null);
+      if (remoteExisting) {
+        existingCachedForEdit = mapMigratedWorker(remoteExisting.id, remoteExisting.data);
+      }
+    }
+
+    const originalWorkerId = isEdit
+      ? String(
+          cleanOriginalDocId ||
+            existingCachedForEdit?.docId ||
+            oldCode ||
+            newCode,
+        ).trim()
+      : newCode;
+
+    const isSelfWorkerRecord = (candidateId: string, candidateData: Record<string, unknown>): boolean => {
+      if (!isEdit) return false;
+      const cid = String(candidateId || '').trim();
+      if (cid && (cid === originalWorkerId || cid === selfCode || cid === oldCode)) return true;
+      const cCode = normalizeWorkerCode(String(candidateData.code || ''));
+      if (cCode && (cCode === selfCode || cCode === oldCode)) return true;
+      return isRecordOwnedByWorker(
+        candidateData,
+        {
+          docId: originalWorkerId,
+          code: oldCode || selfCode,
+          workerId: existingCachedForEdit?.workerId,
+          nationalId: existingCachedForEdit?.nationalId,
+        },
+        { allowFullNameMatch: false },
+      );
+    };
+
     let existingWorker: Worker | null =
       cachedWorkers.find(
         (w) =>
           (w.nationalId || '').replace(/\s+/g, '').trim().toUpperCase() === normalizedNid &&
-          (!isEdit || normalizeWorkerCode(w.code) !== selfCode),
+          (!isEdit ||
+            (w.docId !== originalWorkerId &&
+              normalizeWorkerCode(w.code) !== selfCode &&
+              normalizeWorkerCode(w.code) !== oldCode)),
       ) || null;
     let existingCode = existingWorker ? normalizeWorkerCode(existingWorker.code) : '';
 
     if (!existingWorker) {
       try {
         if (USE_SUPABASE) {
-          const matches = await sbQueryByField('workers', 'nationalId', normalizedNid, 2);
-          const conflicting = matches.find((d) => !isEdit || d.id !== selfCode);
+          const matches = await sbQueryByField('workers', 'nationalId', normalizedNid, 3);
+          const conflicting = matches.find((d) => !isSelfWorkerRecord(d.id, d.data));
           if (conflicting) {
-            existingWorker = conflicting.data as unknown as Worker;
+            existingWorker = mapMigratedWorker(conflicting.id, conflicting.data);
             existingCode = conflicting.id;
           }
         } else {
@@ -2367,11 +2423,13 @@ export async function saveWorkerAtomic(
             query(
               collection(db, MIGRATED_ROOT, 'workers', 'docs'),
               where('nationalId', '==', normalizedNid),
-              limit(2),
+              limit(3),
             ),
           );
           recordNetworkQuery(Math.max(1, dupQuery.size));
-          const conflictingDoc = dupQuery.docs.find((d) => !isEdit || d.id !== selfCode);
+          const conflictingDoc = dupQuery.docs.find(
+            (d) => !isSelfWorkerRecord(d.id, d.data() as Record<string, unknown>),
+          );
           if (conflictingDoc) {
             existingWorker = conflictingDoc.data() as Worker;
             existingCode = conflictingDoc.id;
@@ -2478,6 +2536,7 @@ export async function saveWorkerAtomic(
     const syncMatchingInductionDocs = async (params: {
       oldCode?: string;
       newCode: string;
+      originalWorkerId: string;
       previousWorker?: Worker | null;
       liveQrUrl: string;
     }): Promise<number> => {
@@ -2487,33 +2546,35 @@ export async function saveWorkerAtomic(
 
         const targetBase = {
           code: params.newCode,
-          docId: params.previousWorker?.docId || params.newCode,
+          docId: params.originalWorkerId,
           workerId: params.previousWorker?.workerId || params.newCode,
           employeeId: params.previousWorker?.employeeId || undefined,
           qrCode: params.previousWorker?.qrCode || params.newCode,
           legacyId: params.previousWorker?.legacyId || undefined,
           nationalId: normalizedNid,
         };
-        const prevTarget =
-          params.oldCode && params.oldCode !== params.newCode
-            ? {
-                code: params.oldCode,
-                docId: params.previousWorker?.docId || params.oldCode,
-                workerId: params.previousWorker?.workerId || params.oldCode,
-                employeeId: params.previousWorker?.employeeId || undefined,
-                qrCode: params.previousWorker?.qrCode || params.oldCode,
-                legacyId: params.previousWorker?.legacyId || params.oldCode,
-                nationalId: params.previousWorker?.nationalId || normalizedNid,
-              }
-            : null;
+        const prevTarget = {
+          code: params.oldCode || params.previousWorker?.code || params.newCode,
+          docId: params.originalWorkerId,
+          workerId: params.previousWorker?.workerId || params.oldCode || params.originalWorkerId,
+          employeeId: params.previousWorker?.employeeId || undefined,
+          qrCode: params.previousWorker?.qrCode || params.oldCode || params.originalWorkerId,
+          legacyId: params.previousWorker?.legacyId || params.oldCode,
+          nationalId: params.previousWorker?.nationalId || normalizedNid,
+        };
+        const candidateIndIds = new Set(
+          [
+            params.oldCode ? `ind-${params.oldCode}` : '',
+            params.originalWorkerId ? `ind-${params.originalWorkerId}` : '',
+            params.newCode ? `ind-${params.newCode}` : '',
+          ].filter(Boolean),
+        );
 
         const matching = indDocs.filter(
           (d) =>
-            isRecordOwnedByWorker(d.data, targetBase, { allowFullNameMatch: false }) ||
-            Boolean(
-              prevTarget &&
-                isRecordOwnedByWorker(d.data, prevTarget, { allowFullNameMatch: false }),
-            ),
+            candidateIndIds.has(d.id) ||
+            isRecordOwnedByWorker(d.data, prevTarget, { allowFullNameMatch: false }) ||
+            isRecordOwnedByWorker(d.data, targetBase, { allowFullNameMatch: false }),
         );
 
         if (matching.length === 0) return 0;
@@ -2522,7 +2583,11 @@ export async function saveWorkerAtomic(
         const indPatch: Record<string, unknown> = {
           code: params.newCode,
           workerCode: params.newCode,
-          workerId: params.newCode,
+          workerId:
+            params.previousWorker?.workerId &&
+            params.previousWorker.workerId !== params.oldCode
+              ? params.previousWorker.workerId
+              : params.newCode,
           qrCode: params.newCode,
           qrUrl: params.liveQrUrl,
           name: input.name.trim(),
@@ -2554,8 +2619,9 @@ export async function saveWorkerAtomic(
 
         let syncedCount = 0;
         for (const row of matching) {
+          const mergedIndRow = { ...row.data, ...indPatch };
           if (USE_SUPABASE) {
-            await sbUpsertDoc('induction', row.id, indPatch, uid, { merge: true });
+            await sbUpsertDoc('induction', row.id, mergedIndRow, uid);
           } else {
             await setDoc(
               doc(db, MIGRATED_ROOT, 'induction', 'docs', row.id),
@@ -2566,7 +2632,7 @@ export async function saveWorkerAtomic(
               { merge: true },
             );
           }
-          upsertIntoMigratedColCache('induction', row.id, { ...row.data, ...indPatch });
+          upsertIntoMigratedColCache('induction', row.id, mergedIndRow);
           syncedCount++;
         }
 
@@ -2581,174 +2647,44 @@ export async function saveWorkerAtomic(
       }
     };
 
-    // 2) Edit WITH Code Rename directly under migratedLegacy/workers/docs/{newCode}
-    if (isEdit && oldCode && oldCode !== newCode) {
-      const targetMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode);
-      const oldMigRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', oldCode);
-      const cachedOld = cachedWorkers.find(
-        (w) => normalizeWorkerCode(w.code) === oldCode || w.docId === oldCode,
-      );
-      let oldData: Worker | null = null;
-      if (USE_SUPABASE) {
-        const [sbTarget, sbOld] = await Promise.all([
-          sbGetDoc('workers', newCode, { forceRefresh: true, useCache: false }).catch(() => null),
-          sbGetDoc('workers', cachedOld?.docId || oldCode, {
-            forceRefresh: true,
-            useCache: false,
-          }).catch(() => null),
-        ]);
-        if (sbTarget) {
-          throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
-        }
-        oldData = (sbOld?.data as unknown as Worker) || cachedOld || null;
-      } else {
-        const [targetExists, oldWorkerSnap] = await Promise.all([
-          getDoc(targetMigRef).catch(() => null),
-          getDoc(oldMigRef).catch(() => null),
-        ]);
-        if (targetExists?.exists()) {
-          throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
-        }
-        oldData = (oldWorkerSnap?.exists() ? (oldWorkerSnap.data() as Worker) : cachedOld) || null;
-      }
-      if (!oldData) {
-        throw new Error(`لم يتم العثور على العامل الأصلي (${oldCode}).`);
-      }
+    const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', originalWorkerId);
 
-      const liveQrOrigin =
-        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-      const liveQrUrl = buildQrUrl(liveQrOrigin, newCode);
-
-      if (USE_SUPABASE) {
-        const nowIso = new Date().toISOString();
-        await sbUpsertDoc(
-          'workers',
-          newCode,
-          {
-            ...commonProfile,
-            ...extractedFields,
-            trainingCount: oldData.trainingCount || 0,
-            incidentCount: oldData.incidentCount || 0,
-            ppeCount: oldData.ppeCount || 0,
-            code: newCode,
-            workerId: newCode,
-            qrCode: newCode,
-            qrUrl: liveQrUrl,
-            health: input.health.trim(),
-            phone: input.phone.trim(),
-            emergency: input.emergency.trim(),
-            kin: input.kin.trim(),
-            notes: input.notes.trim(),
-            ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
-            ...(cleanIdCardBack ? { idCardBackImage: cleanIdCardBack } : { idCardBackImage: '' }),
-            ...(cleanMedicalImages !== undefined
-              ? { medicalQuestionnaireImages: cleanMedicalImages }
-              : {}),
-            createdBy: uid,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
-          uid,
-          { merge: true },
-        );
-      } else {
-        await setDoc(
-          targetMigRef,
-          {
-            ...commonProfile,
-            ...extractedFields,
-            trainingCount: oldData.trainingCount || 0,
-            incidentCount: oldData.incidentCount || 0,
-            ppeCount: oldData.ppeCount || 0,
-            code: newCode,
-            workerId: newCode,
-            qrCode: newCode,
-            qrUrl: liveQrUrl,
-            health: input.health.trim(),
-            phone: input.phone.trim(),
-            emergency: input.emergency.trim(),
-            kin: input.kin.trim(),
-            notes: input.notes.trim(),
-            ...(cleanIdCardFront ? { idCardFrontImage: cleanIdCardFront } : { idCardFrontImage: '' }),
-            ...(cleanIdCardBack ? { idCardBackImage: cleanIdCardBack } : { idCardBackImage: '' }),
-            ...(cleanMedicalImages !== undefined
-              ? { medicalQuestionnaireImages: cleanMedicalImages }
-              : {}),
-            createdBy: uid,
-            createdAt: now,
-            ...migratedMeta(uid),
-          },
-          { merge: true },
-        );
-        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${newCode} (renamed from ${oldCode})`);
-      }
-
-      const syncedIndCount = await syncMatchingInductionDocs({
-        oldCode,
-        newCode,
-        previousWorker: cachedOld || oldData,
-        liveQrUrl,
-      });
-
-      void syncWorkerToHseTeamIfSafety(
-        {
-          code: newCode,
-          name: input.name.trim(),
-          job: input.job.trim(),
-          company: input.company.trim(),
-          phone: input.phone.trim(),
-          photoUrl: cleanPhoto,
-          nationalId: normalizedNid,
-        },
-        uid,
-      );
-
-      optimisticUpsertWorkerInCache({
-        ...commonProfile,
-        updatedAt: undefined,
-        ...extractedFields,
-        gender: extractedFields.gender as Worker['gender'],
-        docId: newCode,
-        workerId: newCode,
-        qrCode: newCode,
-        code: newCode,
-        legacyId: oldData.legacyId || oldData.docId || oldCode,
-        trainingCount: oldData.trainingCount || 0,
-        incidentCount: oldData.incidentCount || 0,
-        ppeCount: oldData.ppeCount || 0,
-        health: input.health.trim(),
-        phone: input.phone.trim(),
-        emergency: input.emergency.trim(),
-        kin: input.kin.trim(),
-        notes: input.notes.trim(),
-        idCardFrontImage: cleanIdCardFront || undefined,
-        idCardBackImage: cleanIdCardBack || undefined,
-        medicalQuestionnaireImages: cleanMedicalImages,
-        createdBy: uid,
-      });
-
-      return {
-        status: 'renamed',
-        code: newCode,
-        workerName: input.name.trim(),
-        message: `تم تحديث كود العامل من ${oldCode} إلى ${newCode}${syncedIndCount > 0 ? ` ومزامنة ${syncedIndCount} سجل محاضرة أولية` : ''}.`,
-      };
-    }
-
-    const existingCachedForEdit = isEdit
-      ? cachedWorkers.find(
-          (w) =>
-            normalizeWorkerCode(w.code) === newCode ||
-            w.docId === newCode ||
-            (oldCode && normalizeWorkerCode(w.code) === oldCode),
-        ) || null
-      : null;
-    const targetWorkerDocId = isEdit
-      ? (existingCachedForEdit?.docId || newCode).trim()
-      : newCode;
-    const migWorkerRef = doc(db, MIGRATED_ROOT, 'workers', 'docs', targetWorkerDocId);
-
+    // 2) STRICT EDIT MODE: ALWAYS update the SAME document/row `id = originalWorkerId`
+    //    (even when worker code `code` / `workerCode` or `nationalId` changes — NEVER create a new doc!)
     if (isEdit) {
+      const isCodeRenamed = Boolean(oldCode && oldCode !== newCode);
+      if (isCodeRenamed) {
+        const dupOther = cachedWorkers.find(
+          (w) =>
+            normalizeWorkerCode(w.code) === newCode &&
+            w.docId !== originalWorkerId &&
+            normalizeWorkerCode(w.code) !== oldCode,
+        );
+        if (dupOther) {
+          throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+        }
+        if (USE_SUPABASE) {
+          const [sbById, sbByCode] = await Promise.all([
+            sbGetDoc('workers', newCode, { forceRefresh: true, useCache: false }).catch(() => null),
+            sbQueryByField('workers', 'code', newCode, 2).catch(() => []),
+          ]);
+          const conflictId = sbById && sbById.id !== originalWorkerId;
+          const conflictField = sbByCode.some((r) => r.id !== originalWorkerId);
+          if (conflictId || conflictField) {
+            throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+          }
+        } else {
+          const targetExists = await getDoc(doc(db, MIGRATED_ROOT, 'workers', 'docs', newCode)).catch(() => null);
+          if (targetExists?.exists() && targetExists.id !== originalWorkerId) {
+            throw new Error(`لا يمكن تعديل الكود إلى ${newCode} لأنه مستخدم بالفعل لعامل آخر.`);
+          }
+        }
+      }
+
+      const resolvedWorkerId =
+        existingCachedForEdit?.workerId && existingCachedForEdit.workerId !== oldCode
+          ? existingCachedForEdit.workerId
+          : newCode;
       const workerDetails = {
         ...commonProfile,
         ...extractedFields,
@@ -2765,42 +2701,49 @@ export async function saveWorkerAtomic(
       };
       const liveQrOriginEdit =
         typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-      const liveQrUrlEdit = buildQrUrl(liveQrOriginEdit, newCode);
+      const qrTokenEdit = resolveWorkerQrId({
+        docId: originalWorkerId,
+        workerId: resolvedWorkerId,
+        code: newCode,
+      });
+      const liveQrUrlEdit = buildQrUrl(liveQrOriginEdit, qrTokenEdit);
+
       if (USE_SUPABASE) {
         await sbUpsertDoc(
           'workers',
-          targetWorkerDocId,
+          originalWorkerId,
           {
             ...workerDetails,
             code: newCode,
-            workerId: existingCachedForEdit?.workerId || newCode,
-            qrCode: existingCachedForEdit?.qrCode || newCode,
+            workerId: resolvedWorkerId,
+            qrCode: qrTokenEdit,
             qrUrl: liveQrUrlEdit,
+            qrBackend: 'supabase',
             updatedAt: new Date().toISOString(),
           },
           uid,
           { merge: true },
         );
       } else {
-        // Write directly to primary migratedLegacy/workers/docs/{targetWorkerDocId}
         await setDoc(
           migWorkerRef,
           {
             ...workerDetails,
             code: newCode,
-            workerId: existingCachedForEdit?.workerId || newCode,
-            qrCode: existingCachedForEdit?.qrCode || newCode,
+            workerId: resolvedWorkerId,
+            qrCode: qrTokenEdit,
             qrUrl: liveQrUrlEdit,
             ...migratedMeta(uid),
           },
           { merge: true },
         );
-        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${targetWorkerDocId} (updated)`);
+        console.log(`[SAVE OK] ${MIGRATED_ROOT}/workers/docs/${originalWorkerId} (updated)`);
       }
 
       const syncedIndCount = await syncMatchingInductionDocs({
-        oldCode,
+        oldCode: oldCode || existingCachedForEdit?.code,
         newCode,
+        originalWorkerId,
         previousWorker: existingCachedForEdit,
         liveQrUrl: liveQrUrlEdit,
       });
@@ -2817,43 +2760,51 @@ export async function saveWorkerAtomic(
         },
         uid,
       );
-      optimisticUpsertWorkerInCache({
-        ...commonProfile,
-        updatedAt: undefined,
-        ...extractedFields,
-        gender: extractedFields.gender as Worker['gender'],
-        docId: targetWorkerDocId,
-        legacyId: existingCachedForEdit?.legacyId,
-        workerId: existingCachedForEdit?.workerId || newCode,
-        qrCode: existingCachedForEdit?.qrCode || newCode,
-        code: newCode,
-        trainingCount: existingCachedForEdit?.trainingCount || 0,
-        incidentCount: existingCachedForEdit?.incidentCount || 0,
-        ppeCount: existingCachedForEdit?.ppeCount || 0,
-        health: input.health.trim(),
-        phone: input.phone.trim(),
-        emergency: input.emergency.trim(),
-        kin: input.kin.trim(),
-        notes: input.notes.trim(),
-        idCardFrontImage:
-          input.idCardFrontImage !== undefined
-            ? cleanIdCardFront || undefined
-            : existingCachedForEdit?.idCardFrontImage,
-        idCardBackImage:
-          input.idCardBackImage !== undefined
-            ? cleanIdCardBack || undefined
-            : existingCachedForEdit?.idCardBackImage,
-        medicalQuestionnaireImages:
-          cleanMedicalImages !== undefined
-            ? cleanMedicalImages
-            : existingCachedForEdit?.medicalQuestionnaireImages,
-        createdBy: existingCachedForEdit?.createdBy || uid,
-      });
+
+      optimisticUpsertWorkerInCache(
+        {
+          ...commonProfile,
+          updatedAt: undefined,
+          ...extractedFields,
+          gender: extractedFields.gender as Worker['gender'],
+          docId: originalWorkerId,
+          legacyId: existingCachedForEdit?.legacyId,
+          workerId: resolvedWorkerId,
+          qrCode: qrTokenEdit,
+          code: newCode,
+          trainingCount: existingCachedForEdit?.trainingCount || 0,
+          incidentCount: existingCachedForEdit?.incidentCount || 0,
+          ppeCount: existingCachedForEdit?.ppeCount || 0,
+          health: input.health.trim(),
+          phone: input.phone.trim(),
+          emergency: input.emergency.trim(),
+          kin: input.kin.trim(),
+          notes: input.notes.trim(),
+          idCardFrontImage:
+            input.idCardFrontImage !== undefined
+              ? cleanIdCardFront || undefined
+              : existingCachedForEdit?.idCardFrontImage,
+          idCardBackImage:
+            input.idCardBackImage !== undefined
+              ? cleanIdCardBack || undefined
+              : existingCachedForEdit?.idCardBackImage,
+          medicalQuestionnaireImages:
+            cleanMedicalImages !== undefined
+              ? cleanMedicalImages
+              : existingCachedForEdit?.medicalQuestionnaireImages,
+          createdBy: existingCachedForEdit?.createdBy || uid,
+        },
+        oldCode,
+      );
+
       return {
-        status: 'updated',
+        status: isCodeRenamed ? 'renamed' : 'updated',
+        docId: originalWorkerId,
         code: newCode,
         workerName: input.name.trim(),
-        message: `تم تحديث بيانات العامل "${input.name.trim()}" ومزامنة كود الـ QR${syncedIndCount > 0 ? ` و${syncedIndCount} سجل محاضرة أولية` : ''}.`,
+        message: isCodeRenamed
+          ? `تم تحديث كود العامل من ${oldCode} إلى ${newCode} على نفس السجل${syncedIndCount > 0 ? ` ومزامنة ${syncedIndCount} سجل محاضرة أولية` : ''}.`
+          : `تم تحديث بيانات العامل "${input.name.trim()}" ومزامنة كود الـ QR${syncedIndCount > 0 ? ` و${syncedIndCount} سجل محاضرة أولية` : ''}.`,
       };
     }
 
@@ -3624,16 +3575,17 @@ const VALID_LEGACY_DOC_ID_RE = /^[a-zA-Z0-9_:\-\.]{1,128}$/;
 
 export interface BatchQrUpdateResult {
   updatedCount: number;
+  inductionUpdatedCount: number;
   skippedCount: number;
   origin: string;
   batchesCommitted: number;
 }
 
 /**
- * Write-Only (0 extra Firestore reads): updates `qrUrl` and `qrCode` inside
- * `migratedLegacy/workers/docs/{docId}` using chunked `writeBatch`, reading
- * worker targets strictly from memory / 60-min local cache, then refreshes
- * the local cache immediately. Never touches `rmed-c2cbd`.
+ * Regenerates QR URLs/tokens for all `workers` and linked `induction` records
+ * using their EXISTING official worker codes (`code` / `workerCode` are NEVER modified),
+ * clearing any stale Firebase / legacy QR links and pointing to Supabase on the live origin
+ * in small batches (`BATCH_SIZE = 10` on Supabase to avoid `57014` timeout).
  */
 export async function batchUpdateMigratedWorkerQrUrls(
   workersInput?: Worker[],
@@ -3642,11 +3594,11 @@ export async function batchUpdateMigratedWorkerQrUrls(
   assertWritesAllowed('batch update worker QR URLs');
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
-    throw new Error('يجب تسجيل الدخول بحساب المالك (Owner) لتحديث روابط الـ QR.');
+    throw new Error('يجب تسجيل الدخول بحساب الأدمن أو المالك لتحديث وتوليد أكواد QR.');
   }
   const adminOk = await checkIsAdmin(currentUser.uid, currentUser.email, currentUser.emailVerified);
   if (!adminOk) {
-    throw new Error('تحديث روابط الـ QR متاح للمالك (Owner) فقط.');
+    throw new Error('تحديث وتوليد أكواد QR الجديدة متاح للأدمن والمالك فقط.');
   }
 
   const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
@@ -3654,38 +3606,316 @@ export async function batchUpdateMigratedWorkerQrUrls(
     throw new Error('تعذّر تحديد رابط النطاق الحالي للموقع.');
   }
 
-  // Merge provided workers with local cached workers (0 extra reads)
+  const asTrimStr = (val: unknown): string => (typeof val === 'string' ? val.trim() : '');
+
+  if (USE_SUPABASE) {
+    const [rawWorkers, rawInduction] = await Promise.all([
+      fetchMigratedDocsSafe('workers', 5000, false),
+      fetchMigratedDocsSafe('induction', 5000, false),
+    ]);
+
+    const workerMap = new Map<
+      string,
+      { id: string; data: Record<string, unknown>; worker: Worker; hasFullData: boolean }
+    >();
+
+    for (const row of rawWorkers) {
+      const id = String(row.id || '').trim();
+      if (!id) continue;
+      workerMap.set(id, {
+        id,
+        data: row.data || {},
+        worker: mapMigratedWorker(id, row.data || {}),
+        hasFullData: true,
+      });
+    }
+
+    const fallbackList = [
+      ...(Array.isArray(workersInput) ? workersInput : []),
+      ...getCachedWorkersList(),
+    ];
+    for (const w of fallbackList) {
+      const docId = String(w.docId || w.code || w.workerId || '').trim();
+      if (!docId || workerMap.has(docId)) continue;
+      workerMap.set(docId, {
+        id: docId,
+        data: {},
+        worker: w,
+        hasFullData: false,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    type SbQrOp = {
+      col: 'workers' | 'induction';
+      id: string;
+      data: Record<string, unknown>;
+      createdBy?: string | null;
+      hasFullData: boolean;
+      qrToken: string;
+      qrUrl: string;
+      worker?: Worker;
+    };
+
+    const workerOps: SbQrOp[] = [];
+    const workerTokenIndex = new Map<string, { qrToken: string; qrUrl: string }>();
+    let skippedCount = 0;
+
+    for (const entry of workerMap.values()) {
+      const { id: docId, data: rawData, worker, hasFullData } = entry;
+      if (!docId || !VALID_LEGACY_DOC_ID_RE.test(docId)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      // Preserve existing official worker code 100% unchanged; resolve QR token prioritizing official RM/short code
+      const existingCode =
+        asTrimStr(rawData.code) ||
+        asTrimStr(rawData.empCode) ||
+        asTrimStr(rawData.employeeCode) ||
+        asTrimStr(rawData.workerCode) ||
+        asTrimStr(worker.code) ||
+        docId;
+      const qrToken = resolveWorkerQrId({
+        docId,
+        workerId: asTrimStr(rawData.workerId) || worker.workerId,
+        qrCode: asTrimStr(rawData.qrCode) || worker.qrCode,
+        code: existingCode,
+      });
+      if (!qrToken) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const qrUrl = buildQrUrl(origin, qrToken);
+      const nextWorkerData: Record<string, unknown> = {
+        ...rawData,
+        qrCode: qrToken,
+        qrUrl,
+        qrBackend: 'supabase',
+        qrRegeneratedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      if ('qrLink' in nextWorkerData) {
+        nextWorkerData.qrLink = qrUrl;
+      }
+      if ('legacyQrUrl' in nextWorkerData) {
+        delete nextWorkerData.legacyQrUrl;
+      }
+
+      workerOps.push({
+        col: 'workers',
+        id: docId,
+        data: nextWorkerData,
+        createdBy: asTrimStr(rawData.createdBy) || worker.createdBy || currentUser.uid,
+        hasFullData,
+        qrToken,
+        qrUrl,
+        worker: { ...worker, docId, qrCode: qrToken },
+      });
+
+      for (const k of [docId, existingCode, worker.code, worker.workerId, worker.nationalId]) {
+        const cleanK = String(k || '').trim().toLowerCase();
+        if (cleanK) workerTokenIndex.set(cleanK, { qrToken, qrUrl });
+      }
+    }
+
+    const inductionOps: SbQrOp[] = [];
+    for (const indRow of rawInduction) {
+      const indId = String(indRow.id || '').trim();
+      if (!indId || !VALID_LEGACY_DOC_ID_RE.test(indId)) continue;
+      const rawInd = indRow.data || {};
+      const indCodeRaw =
+        asTrimStr(rawInd.workerCode) ||
+        asTrimStr(rawInd.code) ||
+        asTrimStr(rawInd.empCode) ||
+        asTrimStr(rawInd.employeeCode) ||
+        (indId.startsWith('ind-') ? indId.slice(4) : '');
+      const indLookupKeys = [
+        indCodeRaw,
+        asTrimStr(rawInd.workerId),
+        asTrimStr(rawInd.nationalId),
+        indId.startsWith('ind-') ? indId.slice(4) : indId,
+      ]
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+
+      let resolvedPair: { qrToken: string; qrUrl: string } | undefined;
+      for (const k of indLookupKeys) {
+        const hit = workerTokenIndex.get(k);
+        if (hit) {
+          resolvedPair = hit;
+          break;
+        }
+      }
+      if (!resolvedPair && indCodeRaw) {
+        const fallbackToken = resolveWorkerQrId({
+          docId: indId,
+          workerId: asTrimStr(rawInd.workerId),
+          qrCode: asTrimStr(rawInd.qrCode),
+          code: indCodeRaw,
+        });
+        if (fallbackToken) {
+          resolvedPair = { qrToken: fallbackToken, qrUrl: buildQrUrl(origin, fallbackToken) };
+        }
+      }
+      if (!resolvedPair) continue;
+
+      const nextIndData: Record<string, unknown> = {
+        ...rawInd,
+        qrCode: resolvedPair.qrToken,
+        qrUrl: resolvedPair.qrUrl,
+        qrBackend: 'supabase',
+        qrRegeneratedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      if ('qrLink' in nextIndData) {
+        nextIndData.qrLink = resolvedPair.qrUrl;
+      }
+      if ('legacyQrUrl' in nextIndData) {
+        delete nextIndData.legacyQrUrl;
+      }
+
+      inductionOps.push({
+        col: 'induction',
+        id: indId,
+        data: nextIndData,
+        createdBy: asTrimStr(rawInd.createdBy) || currentUser.uid,
+        hasFullData: true,
+        qrToken: resolvedPair.qrToken,
+        qrUrl: resolvedPair.qrUrl,
+      });
+    }
+
+    const allOps = [...workerOps, ...inductionOps];
+    if (allOps.length === 0) {
+      return {
+        updatedCount: 0,
+        inductionUpdatedCount: 0,
+        skippedCount,
+        origin,
+        batchesCommitted: 0,
+      };
+    }
+
+    const BATCH_SIZE = 10;
+    let processedCount = 0;
+    let batchesCommitted = 0;
+
+    for (let i = 0; i < allOps.length; i += BATCH_SIZE) {
+      const slice = allOps.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        slice.map((op) =>
+          sbUpsertDoc(
+            op.col,
+            op.id,
+            op.data,
+            op.createdBy,
+            op.hasFullData ? undefined : { merge: true },
+          ),
+        ),
+      );
+      batchesCommitted += 1;
+      processedCount += slice.length;
+      onProgress?.(processedCount, allOps.length);
+    }
+
+    const workerPatchById = new Map<string, { qrUrl: string; qrCode: string; qrBackend: string }>();
+    for (const op of workerOps) {
+      workerPatchById.set(op.id, {
+        qrUrl: op.qrUrl,
+        qrCode: op.qrToken,
+        qrBackend: 'supabase',
+      });
+      if (op.worker) {
+        optimisticUpsertWorkerInCache(op.worker);
+      }
+    }
+    const indPatchById = new Map<string, { qrUrl: string; qrCode: string; qrBackend: string }>();
+    for (const op of inductionOps) {
+      indPatchById.set(op.id, {
+        qrUrl: op.qrUrl,
+        qrCode: op.qrToken,
+        qrBackend: 'supabase',
+      });
+      upsertIntoMigratedColCache('induction', op.id, op.data);
+    }
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const prefix = 'rmed_ro_cache_v2:';
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith(prefix)) continue;
+          const inner = k.slice(prefix.length);
+          if (inner.startsWith('v3:migCol:workers:') || inner.startsWith('v3:sbCol:workers:')) {
+            const raw = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+            if (!Array.isArray(raw)) continue;
+            const patched = raw.map((row) => {
+              const hit = workerPatchById.get(row.id);
+              return hit ? { ...row, data: { ...row.data, ...hit } } : row;
+            });
+            setCacheEntry(inner, patched, CACHE_TTL.COLLECTION_PAGE_MS, true);
+          } else if (
+            inner.startsWith('v3:migCol:induction:') ||
+            inner.startsWith('v3:sbCol:induction:')
+          ) {
+            const raw = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
+            if (!Array.isArray(raw)) continue;
+            const patched = raw.map((row) => {
+              const hit = indPatchById.get(row.id);
+              return hit ? { ...row, data: { ...row.data, ...hit } } : row;
+            });
+            setCacheEntry(inner, patched, CACHE_TTL.COLLECTION_PAGE_MS, true);
+          }
+        }
+      }
+      invalidateCache('qr:');
+    } catch {
+      // Ignore restricted localStorage
+    }
+
+    return {
+      updatedCount: workerOps.length,
+      inductionUpdatedCount: inductionOps.length,
+      skippedCount,
+      origin,
+      batchesCommitted,
+    };
+  }
+
+  // Legacy Firestore fallback when USE_SUPABASE is false
   const seen = new Map<string, Worker>();
   const addWorker = (w: Worker | undefined | null) => {
     if (!w) return;
-    const targetDocId = resolveWorkerQrId(w);
-    if (!targetDocId || !seen.has(targetDocId)) {
-      seen.set(targetDocId, w);
-    }
+    const key = String(w.docId || w.code || w.workerId || '').trim();
+    if (key && !seen.has(key)) seen.set(key, w);
   };
   if (Array.isArray(workersInput)) {
     for (const w of workersInput) addWorker(w);
   }
   for (const w of getCachedWorkersList()) addWorker(w);
 
-  const validTargets: Array<{ worker: Worker; docId: string; qrUrl: string }> = [];
+  const validTargets: Array<{ worker: Worker; docId: string; qrToken: string; qrUrl: string }> = [];
   let skippedCount = 0;
 
   for (const worker of seen.values()) {
     const docId = String(worker.docId || worker.workerId || worker.code || '').trim();
-    if (!docId || !VALID_LEGACY_DOC_ID_RE.test(docId)) {
+    const qrToken = resolveWorkerQrId(worker);
+    if (!docId || !qrToken || !VALID_LEGACY_DOC_ID_RE.test(docId)) {
       skippedCount += 1;
       continue;
     }
     validTargets.push({
       worker,
       docId,
-      qrUrl: buildQrUrl(origin, docId),
+      qrToken,
+      qrUrl: buildQrUrl(origin, qrToken),
     });
   }
 
   if (validTargets.length === 0) {
-    return { updatedCount: 0, skippedCount, origin, batchesCommitted: 0 };
+    return { updatedCount: 0, inductionUpdatedCount: 0, skippedCount, origin, batchesCommitted: 0 };
   }
 
   const CHUNK_SIZE = 400;
@@ -3702,7 +3932,7 @@ export async function batchUpdateMigratedWorkerQrUrls(
         ref,
         {
           qrUrl: item.qrUrl,
-          qrCode: item.docId,
+          qrCode: item.qrToken,
           ...meta,
         },
         { merge: true },
@@ -3714,39 +3944,13 @@ export async function batchUpdateMigratedWorkerQrUrls(
     onProgress?.(updatedCount, validTargets.length);
   }
 
-  // Update local cache optimistically (0 reads)
-  const updatedByDocId = new Map<string, { qrUrl: string; qrCode: string }>();
   for (const item of validTargets) {
-    const patch = { qrUrl: item.qrUrl, qrCode: item.docId };
-    updatedByDocId.set(item.docId, patch);
     optimisticUpsertWorkerInCache({
       ...item.worker,
       docId: item.worker.docId || item.docId,
-      qrCode: item.docId,
+      qrCode: item.qrToken,
     });
   }
 
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const prefix = 'rmed_ro_cache_v2:';
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (!k || !k.startsWith(prefix)) continue;
-        const inner = k.slice(prefix.length);
-        if (!inner.startsWith('v3:migCol:workers:')) continue;
-        const raw = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
-        if (!Array.isArray(raw)) continue;
-        const patched = raw.map((row) => {
-          const hit = updatedByDocId.get(row.id);
-          if (!hit) return row;
-          return { ...row, data: { ...row.data, ...hit } };
-        });
-        setCacheEntry(inner, patched, CACHE_TTL.COLLECTION_PAGE_MS, true);
-      }
-    }
-  } catch {
-    // Ignore restricted localStorage
-  }
-
-  return { updatedCount, skippedCount, origin, batchesCommitted };
+  return { updatedCount, inductionUpdatedCount: 0, skippedCount, origin, batchesCommitted };
 }

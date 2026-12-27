@@ -176,9 +176,10 @@ function Cr80FrontTemplate({
     ? companyLabel.toUpperCase()
     : `RMED • ${companyLabel.toUpperCase()}`;
 
+  const officialCode = resolveWorkerQrId(worker) || worker.code || worker.docId || '—';
   const font = getPreferredFontFamily();
   const fields: Array<{ label: string; value: string; mono?: boolean; dir?: 'ltr' | 'rtl' | 'auto' }> = [
-    { label: 'EMPLOYEE CODE', value: worker.code || worker.docId || '—', mono: true, dir: 'ltr' },
+    { label: 'EMPLOYEE ID', value: officialCode, mono: true, dir: 'ltr' },
     { label: 'NATIONAL ID', value: nationalId || '—', mono: true, dir: 'ltr' },
     { label: 'PHONE', value: phone || '—', mono: true, dir: 'ltr' },
     { label: 'EMERGENCY', value: emergency || '—', mono: true, dir: 'ltr' },
@@ -293,7 +294,7 @@ function Cr80FrontTemplate({
         style: {
           flex: 1,
           display: 'flex',
-          padding: '18px 28px 14px',
+          padding: '16px 28px 16px',
           gap: '22px',
           alignItems: 'stretch',
           minHeight: 0,
@@ -392,23 +393,27 @@ function Cr80FrontTemplate({
                   border: '2px solid rgba(226,188,75,0.55)',
                   backgroundColor: 'rgba(18,48,87,0.82)',
                   borderRadius: '12px',
-                  padding: '8px 12px',
+                  padding: '7px 10px',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'center',
                   alignItems: 'center',
-                  minHeight: '58px',
+                  gap: '6px',
+                  minHeight: '62px',
                 },
               },
               createElement(
                 'span',
                 {
                   style: {
-                    fontSize: '12px',
+                    fontSize: '11.5px',
                     fontWeight: 800,
                     color: '#f2d06b',
                     letterSpacing: '0.06em',
-                    lineHeight: 1.1,
+                    lineHeight: 1.2,
+                    whiteSpace: 'nowrap',
+                    display: 'block',
+                    marginBottom: '2px',
                   },
                 },
                 f.label,
@@ -418,15 +423,24 @@ function Cr80FrontTemplate({
                 {
                   dir: f.dir || 'auto',
                   style: {
-                    fontSize: f.label === 'NATIONAL ID' ? '18px' : '19px',
+                    fontSize: f.mono
+                      ? f.value.length > 18
+                        ? '13.5px'
+                        : f.value.length > 13
+                          ? '15.5px'
+                          : '17.5px'
+                      : f.value.length > 26
+                        ? '13px'
+                        : f.value.length > 18
+                          ? '15px'
+                          : '17px',
                     fontWeight: 800,
                     color: '#ffffff',
-                    marginTop: '4px',
-                    lineHeight: 1.15,
+                    lineHeight: 1.2,
                     fontFamily: f.mono ? 'monospace' : font,
-                    overflow: 'hidden',
-                    whiteSpace: 'nowrap',
-                    textOverflow: 'ellipsis',
+                    whiteSpace: f.mono ? 'nowrap' : 'normal',
+                    wordBreak: f.mono ? 'normal' : 'break-word',
+                    textAlign: 'center',
                     maxWidth: '100%',
                   },
                 },
@@ -456,10 +470,24 @@ function Cr80FrontTemplate({
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: '5px',
+                justifyContent: 'center',
+                gap: '6px',
               },
             },
-            createElement('span', { style: { fontSize: '11px', fontWeight: 800, color: '#f2d06b' } }, 'STATUS'),
+            createElement(
+              'span',
+              {
+                style: {
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  color: '#f2d06b',
+                  whiteSpace: 'nowrap',
+                  lineHeight: 1.2,
+                  marginBottom: '1px',
+                },
+              },
+              'STATUS',
+            ),
             createElement(
               'span',
               {
@@ -468,11 +496,12 @@ function Cr80FrontTemplate({
                   borderRadius: '999px',
                   backgroundColor: statusBg,
                   color: '#ffffff',
-                  fontSize: '15px',
+                  fontSize: '14.5px',
                   fontWeight: 800,
                   textAlign: 'center',
                   padding: '3px 8px',
                   boxSizing: 'border-box',
+                  whiteSpace: 'nowrap',
                 },
               },
               statusLabel,
@@ -489,21 +518,36 @@ function Cr80FrontTemplate({
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: '5px',
+                justifyContent: 'center',
+                gap: '6px',
               },
             },
-            createElement('span', { style: { fontSize: '11px', fontWeight: 800, color: '#f2d06b' } }, 'RELATIONSHIP'),
+            createElement(
+              'span',
+              {
+                style: {
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  color: '#f2d06b',
+                  whiteSpace: 'nowrap',
+                  lineHeight: 1.2,
+                  marginBottom: '1px',
+                },
+              },
+              'RELATIONSHIP',
+            ),
             createElement(
               'span',
               {
                 dir: 'auto',
                 style: {
-                  fontSize: '16px',
+                  fontSize: relationship.length > 18 ? '12.5px' : relationship.length > 12 ? '14px' : '15.5px',
                   fontWeight: 800,
                   color: '#ffffff',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  whiteSpace: 'normal',
+                  wordBreak: 'break-word',
+                  textAlign: 'center',
+                  lineHeight: 1.2,
                   maxWidth: '100%',
                 },
               },
@@ -555,7 +599,7 @@ function Cr80FrontTemplate({
             flexShrink: 0,
             display: 'flex',
             flexDirection: 'column',
-            gap: '14px',
+            gap: '10px',
           },
         },
         // Photo frame
@@ -564,7 +608,7 @@ function Cr80FrontTemplate({
           {
             style: {
               width: '220px',
-              height: '234px',
+              height: '218px',
               border: '4px solid #e2bc4b',
               borderRadius: '16px',
               overflow: 'hidden',
@@ -604,17 +648,18 @@ function Cr80FrontTemplate({
               flex: 1,
               backgroundColor: '#ffffff',
               borderRadius: '16px',
-              padding: '10px',
+              padding: '8px 10px 10px',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: '3px',
               border: '2px solid #e2bc4b',
             },
           },
           createElement(QRCodeSVG, {
             value: qrUrl,
-            size: 162,
+            size: 146,
             level: 'M',
             includeMargin: false,
             bgColor: '#ffffff',
@@ -624,26 +669,30 @@ function Cr80FrontTemplate({
             'div',
             {
               style: {
-                fontSize: '15px',
+                fontSize: '14px',
                 fontWeight: 900,
                 color: '#0b1f3b',
                 fontFamily: 'monospace',
-                marginTop: '4px',
-                lineHeight: 1.1,
+                marginTop: '3px',
+                lineHeight: 1.15,
+                whiteSpace: 'nowrap',
               },
             },
-            worker.code || worker.docId || '',
+            officialCode,
           ),
           createElement(
             'div',
             {
               style: {
-                fontSize: '9.5px',
+                fontSize: '8.5px',
                 fontWeight: 800,
                 color: '#9a720a',
-                letterSpacing: '0.06em',
+                letterSpacing: '0.05em',
                 textTransform: 'uppercase',
-                marginTop: '2px',
+                whiteSpace: 'nowrap',
+                lineHeight: 1.15,
+                marginTop: '1px',
+                marginBottom: '2px',
               },
             },
             'SCAN FOR FULL FILE',
@@ -706,23 +755,47 @@ function Cr80BackTemplate({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '14px 28px 12px',
+          padding: '12px 28px 10px',
           borderBottom: '2px solid rgba(226,188,75,0.45)',
+          gap: '16px',
         },
       },
       createElement(
         'div',
-        { style: { textAlign: 'right' } },
+        {
+          style: {
+            textAlign: 'right',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: '6px',
+          },
+        },
         createElement(
           'div',
-          { style: { fontSize: '23px', fontWeight: 900, color: '#f2d06b', lineHeight: 1.2 } },
+          {
+            style: {
+              fontSize: '20px',
+              fontWeight: 900,
+              color: '#f2d06b',
+              lineHeight: 1.35,
+              marginBottom: '4px',
+            },
+          },
           'تعليمات إدارة السلامة والصحة المهنية',
         ),
         createElement(
           'div',
           {
             dir: 'ltr',
-            style: { fontSize: '13px', fontWeight: 700, color: '#e2e8f0', letterSpacing: '0.1em', textAlign: 'right' },
+            style: {
+              fontSize: '12px',
+              fontWeight: 700,
+              color: '#e2e8f0',
+              letterSpacing: '0.09em',
+              lineHeight: 1.25,
+              textAlign: 'right',
+            },
           },
           'HSE MANAGEMENT SAFETY INSTRUCTIONS',
         ),

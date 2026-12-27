@@ -165,12 +165,27 @@ export function formatTimestamp(value?: Timestamp | string | null, withTime = fa
   }
 }
 
+const OFFICIAL_WORKER_CODE_RE = /^(?:RM|EMP|WK|HSE)[-_]?\d+/i;
+const RANDOM_FIRESTORE_ID_RE = /^[A-Za-z0-9]{18,}$/;
+
 export function resolveWorkerQrId(worker: {
   docId?: string;
   workerId?: string;
+  qrCode?: string;
   code: string;
 }): string {
-  return String(worker.docId || worker.workerId || worker.code || '').trim();
+  const cleanCode = String(worker.code || '').trim();
+  const cleanWorkerId = String(worker.workerId || '').trim();
+  const cleanDocId = String(worker.docId || '').trim();
+  const cleanQrCode = String(worker.qrCode || '').trim();
+
+  for (const cand of [cleanCode, cleanWorkerId, cleanDocId, cleanQrCode]) {
+    if (cand && OFFICIAL_WORKER_CODE_RE.test(cand)) return cand;
+  }
+  for (const cand of [cleanCode, cleanWorkerId, cleanDocId, cleanQrCode]) {
+    if (cand && !RANDOM_FIRESTORE_ID_RE.test(cand)) return cand;
+  }
+  return cleanCode || cleanWorkerId || cleanDocId || cleanQrCode || '';
 }
 
 export function buildQrUrl(baseUrl: string, workerCode: string): string {

@@ -29,6 +29,7 @@ import {
   cachedFetch,
   computeTrainingTotalHours,
   computeWeeklyTotalHours,
+  invalidateCache,
   isQuotaCircuitOpen,
   isQuotaError,
   normalizeLegacyRecord,
@@ -723,7 +724,7 @@ export async function fetchMigratedDocById(
         fallbackFields && fallbackFields.length > 0
           ? fallbackFields
           : cleanCol === 'workers'
-            ? ['workerId', 'qrCode', 'code', 'nationalId']
+            ? ['code', 'qrCode', 'workerCode', 'workerId', 'employeeCode', 'nationalId']
             : [];
       for (const field of sbFields) {
         const matches = await sbQueryByField(cleanCol, field, cleanId, 1);
@@ -2817,25 +2818,57 @@ function invalidateWorker360CachesForWorker(tokens: Array<string | undefined>): 
   }
 }
 
-export function optimisticUpsertWorkerInCache(worker: Worker): void {
+export function optimisticUpsertWorkerInCache(worker: Worker, previousCode?: string): void {
   const realKey = worker.docId || worker.code;
+  const prevNorm = normalizeMatchKey(previousCode);
+  const currNorm = normalizeMatchKey(worker.code);
+  const docNorm = normalizeMatchKey(worker.docId);
+
   if (realKey) {
     setCacheEntry(`workerPrivate:${realKey}:v2`, worker, CACHE_TTL.WORKER_PROFILE_MS, true);
   }
   if (worker.code) {
     setCacheEntry(`workerPrivate:${worker.code}:v2`, worker, CACHE_TTL.WORKER_PROFILE_MS, true);
   }
-  const updateList = (list: Worker[] | undefined): Worker[] => {
-    const arr = Array.isArray(list) ? [...list] : [];
-    const idx = arr.findIndex(
-      (w) =>
-        (worker.docId && w.docId === worker.docId) ||
-        normalizeMatchKey(w.code) === normalizeMatchKey(worker.code),
-    );
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...worker };
-    else arr.unshift(worker);
-    return arr;
+  if (previousCode && previousCode !== worker.code) {
+    invalidateCache(`workerPrivate:${previousCode}:`);
+    invalidateCache(`qr:${previousCode}:`);
+  }
+  if (worker.code) {
+    invalidateCache(`qr:${worker.code}:`);
+  }
+  if (worker.docId) {
+    invalidateCache(`qr:${worker.docId}:`);
+  }
+
+  const isSameWorker = (w: Worker): boolean => {
+    if (worker.docId && w.docId && w.docId === worker.docId) return true;
+    const wCodeNorm = normalizeMatchKey(w.code);
+    const wDocNorm = normalizeMatchKey(w.docId);
+    if (currNorm && (wCodeNorm === currNorm || (docNorm && wDocNorm === docNorm))) return true;
+    if (prevNorm && (wCodeNorm === prevNorm || wDocNorm === prevNorm)) return true;
+    return false;
   };
+
+  const updateList = (list: Worker[] | undefined): Worker[] => {
+    const arr = Array.isArray(list) ? list : [];
+    const matchedIdx = arr.findIndex(isSameWorker);
+    if (matchedIdx < 0) {
+      return [worker, ...arr];
+    }
+    const existing = arr[matchedIdx];
+    const merged: Worker = { ...existing, ...worker, docId: worker.docId || existing.docId };
+    const next: Worker[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      if (i === matchedIdx) {
+        next.push(merged);
+      } else if (!isSameWorker(arr[i])) {
+        next.push(arr[i]);
+      }
+    }
+    return next;
+  };
+
   const dash = peekCache<MigratedDashboardBundle & Record<string, unknown>>('dashboard:initialSnapshot:v3');
   if (dash) {
     setCacheEntry(
@@ -2851,22 +2884,23 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
       setCacheEntry(key, { ...b, workers: updateList(b.workers) }, CACHE_TTL.COLLECTION_PAGE_MS, true);
     }
   }
-  // Keep unified collection cache (v3:migCol:workers:*) synchronized immediately (0 Reads)
+  // Keep unified collection cache (v3:migCol:workers:* and v3:sbCol:workers:*) synchronized in-place by row.id (0 Reads)
   try {
     if (typeof localStorage !== 'undefined') {
       const prefix = 'rmed_ro_cache_v2:';
       const docKey = String(worker.docId || worker.workerId || worker.code || '').trim();
-      const normalizedCode = normalizeMatchKey(worker.code);
       if (docKey) {
         const rawPatch: Record<string, unknown> = {
           id: docKey,
           docId: docKey,
-          workerId: worker.workerId || docKey,
+          workerId: worker.workerId || worker.code || docKey,
           code: worker.code || docKey,
-          qrCode: worker.qrCode || docKey,
+          qrCode: worker.qrCode || worker.code || docKey,
           name: worker.name,
           nameEn: worker.nameEn || '',
           nationalId: worker.nationalId || '',
+          idType: worker.idType || 'egyptian',
+          nationality: worker.nationality || '',
           job: worker.job || '',
           company: worker.company || '',
           hireDate: worker.hireDate || '',
@@ -2882,26 +2916,38 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
           incidentCount: worker.incidentCount ?? 0,
           ppeCount: worker.ppeCount ?? 0,
         };
+        const isMatchingRow = (row: { id: string; data: Record<string, unknown> }): boolean => {
+          if (row.id === docKey) return true;
+          const rCode = normalizeMatchKey(row.data?.code);
+          const rWid = normalizeMatchKey(row.data?.workerId);
+          if (currNorm && (rCode === currNorm || rWid === currNorm)) return true;
+          if (prevNorm && (rCode === prevNorm || rWid === prevNorm || normalizeMatchKey(row.id) === prevNorm)) {
+            return true;
+          }
+          return false;
+        };
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (!k || !k.startsWith(prefix)) continue;
           const inner = k.slice(prefix.length);
-          if (!inner.startsWith('v3:migCol:workers:')) continue;
+          if (!inner.startsWith('v3:migCol:workers:') && !inner.startsWith('v3:sbCol:workers:')) continue;
           const arr = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(inner);
           if (!Array.isArray(arr)) continue;
-          const idx = arr.findIndex(
-            (row) =>
-              row.id === docKey ||
-              normalizeMatchKey(row.data?.code) === normalizedCode ||
-              normalizeMatchKey(row.data?.workerId) === normalizedCode,
-          );
-          const next = [...arr];
-          if (idx >= 0) {
-            next[idx] = { id: next[idx].id, data: { ...next[idx].data, ...rawPatch } };
+          const matchedIdx = arr.findIndex(isMatchingRow);
+          if (matchedIdx < 0) {
+            setCacheEntry(inner, [{ id: docKey, data: rawPatch }, ...arr], CACHE_TTL.COLLECTION_PAGE_MS, true);
           } else {
-            next.unshift({ id: docKey, data: rawPatch });
+            const existingRow = arr[matchedIdx];
+            const mergedRow = {
+              ...existingRow,
+              id: existingRow.id || docKey,
+              data: { ...existingRow.data, ...rawPatch, id: existingRow.id || docKey },
+            };
+            const next = arr
+              .map((row, idx) => (idx === matchedIdx ? mergedRow : row))
+              .filter((row, idx) => idx === matchedIdx || !isMatchingRow(row));
+            setCacheEntry(inner, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
           }
-          setCacheEntry(inner, next, CACHE_TTL.COLLECTION_PAGE_MS, true);
         }
       }
     }
@@ -2913,14 +2959,23 @@ export function optimisticUpsertWorkerInCache(worker: Worker): void {
     const snap = peekCache<CompactPublicSnapshot>(PUBLIC_SNAPSHOT_CACHE_KEY);
     if (snap && Array.isArray(snap.workers)) {
       const compactItem = workerToCompactSnapshotWorker(worker);
-      const nextWorkers = [...snap.workers];
-      const idx = nextWorkers.findIndex(
-        (w) =>
-          (compactItem.id && w.id === compactItem.id) ||
-          normalizeMatchKey(w.code) === normalizeMatchKey(compactItem.code),
-      );
-      if (idx >= 0) nextWorkers[idx] = { ...nextWorkers[idx], ...compactItem };
-      else nextWorkers.unshift(compactItem);
+      const isMatchingCompact = (w: CompactPublicSnapshot['workers'][number]): boolean => {
+        if (compactItem.id && w.id === compactItem.id) return true;
+        const wCode = normalizeMatchKey(w.code);
+        if (currNorm && wCode === currNorm) return true;
+        if (prevNorm && wCode === prevNorm) return true;
+        return false;
+      };
+      const idx = snap.workers.findIndex(isMatchingCompact);
+      let nextWorkers: CompactPublicSnapshot['workers'];
+      if (idx >= 0) {
+        const mergedCompact = { ...snap.workers[idx], ...compactItem };
+        nextWorkers = snap.workers
+          .map((w, i) => (i === idx ? mergedCompact : w))
+          .filter((w, i) => i === idx || !isMatchingCompact(w));
+      } else {
+        nextWorkers = [compactItem, ...snap.workers];
+      }
       const nextSnap: CompactPublicSnapshot = {
         ...snap,
         workers: nextWorkers,
