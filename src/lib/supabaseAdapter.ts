@@ -535,10 +535,97 @@ function extractCreatedBy(data: Record<string, unknown>, fallback: string | null
   return null;
 }
 
+function isRetryableMigrationError(err: unknown): boolean {
+  if (!err) return false;
+  const e = err as { code?: string; status?: number; message?: string; details?: string };
+  const code = String(e.code || '').trim();
+  const status = Number(e.status || 0);
+  const combined = `${code} ${status} ${e.message || ''} ${e.details || ''} ${String(err)}`.toLowerCase();
+  return (
+    code === '57014' ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    combined.includes('57014') ||
+    combined.includes('statement timeout') ||
+    combined.includes('canceling statement') ||
+    combined.includes('internal server error') ||
+    combined.includes('500') ||
+    combined.includes('timeout') ||
+    combined.includes('fetch failed')
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function upsertSingleBatchWithRetry(
+  client: ReturnType<typeof getSupabaseClientOrThrow>,
+  colName: string,
+  batch: SupabaseHseRecordRow[],
+  maxRetries = 2,
+): Promise<void> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const { error } = await client
+        .from(SUPABASE_TABLE)
+        .upsert(batch, { onConflict: 'collection_name,id' });
+      if (!error) return;
+      lastError = error;
+      if (!isRetryableMigrationError(error) || attempt >= maxRetries) {
+        throw error;
+      }
+    } catch (err) {
+      lastError = err;
+      if (!isRetryableMigrationError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+    }
+    const waitMs = 600 * (attempt + 1);
+    console.warn(
+      `[MIGRATE RETRY] ${colName} (${batch.length} doc${batch.length === 1 ? '' : 's'}) attempt ${attempt + 1}/${maxRetries} after ${waitMs}ms`,
+    );
+    await sleepMs(waitMs);
+  }
+  throw lastError;
+}
+
+async function upsertMigrationChunkWithFallback(
+  client: ReturnType<typeof getSupabaseClientOrThrow>,
+  colName: string,
+  chunk: SupabaseHseRecordRow[],
+  maxRetries = 2,
+  onUploaded?: (count: number) => void,
+): Promise<number> {
+  try {
+    await upsertSingleBatchWithRetry(client, colName, chunk, maxRetries);
+    onUploaded?.(chunk.length);
+    return chunk.length;
+  } catch (err) {
+    if (chunk.length <= 1 || !isRetryableMigrationError(err)) {
+      throw err;
+    }
+    console.warn(
+      `[MIGRATE FALLBACK] ${colName}: batch of ${chunk.length} failed (${formatSupabaseError(err, colName)}), retrying 1 doc at a time`,
+    );
+    let uploaded = 0;
+    for (const singleRow of chunk) {
+      await upsertSingleBatchWithRetry(client, colName, [singleRow], maxRetries);
+      uploaded += 1;
+      onUploaded?.(1);
+    }
+    return uploaded;
+  }
+}
+
 /**
  * One-time Owner-only migration tool:
  * Reads all 19 collections from Firebase Firestore (`migratedLegacy/{col}/docs`)
- * in bounded pages, then batch-upserts (75 docs/chunk) into Supabase `public.hse_records`
+ * in bounded pages, then batch-upserts (5 docs/chunk, falling back to 1 doc/request
+ * with 2 retries on 57014/500 errors) into Supabase `public.hse_records`
  * preserving exact original document IDs (idempotent on re-run).
  * Never touches `rmed-c2cbd`. Clears stale local caches after completion.
  */
@@ -552,7 +639,7 @@ export async function migrateAllFirestoreToSupabase(
   }
 
   const client = getSupabaseClientOrThrow();
-  const batchSize = Math.max(50, Math.min(100, Math.round(options?.batchSize ?? 75)));
+  const batchSize = Math.max(1, Math.min(100, Math.round(options?.batchSize ?? 5)));
   const pageSize = Math.max(100, Math.min(500, Math.round(options?.pageSize ?? 500)));
   const startedAt = Date.now();
   const nowIso = new Date().toISOString();
@@ -645,25 +732,21 @@ export async function migrateAllFirestoreToSupabase(
 
       for (let start = 0; start < rows.length; start += batchSize) {
         const chunk = rows.slice(start, start + batchSize);
-        const { error } = await client
-          .from(SUPABASE_TABLE)
-          .upsert(chunk, { onConflict: 'collection_name,id' });
-        if (error) {
-          throw error;
-        }
-        colUploaded += chunk.length;
-        totalDocsUploaded += chunk.length;
+        await upsertMigrationChunkWithFallback(client, colName, chunk, 2, (uploadedCount) => {
+          colUploaded += uploadedCount;
+          totalDocsUploaded += uploadedCount;
 
-        onProgress?.({
-          collection: colName,
-          index,
-          totalCollections,
-          docsRead: colRead,
-          docsUploaded: colUploaded,
-          status: 'uploading',
-          totalDocsReadSoFar: totalDocsRead,
-          totalDocsUploadedSoFar: totalDocsUploaded,
-          perCollectionCounts: { ...perCollectionCounts },
+          onProgress?.({
+            collection: colName,
+            index,
+            totalCollections,
+            docsRead: colRead,
+            docsUploaded: colUploaded,
+            status: 'uploading',
+            totalDocsReadSoFar: totalDocsRead,
+            totalDocsUploadedSoFar: totalDocsUploaded,
+            perCollectionCounts: { ...perCollectionCounts },
+          });
         });
       }
 
