@@ -1,5 +1,20 @@
 import {
+  collection,
+  documentId,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  startAfter,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
+} from 'firebase/firestore';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db } from './firebase';
+import {
   CACHE_TTL,
+  invalidateCache,
   peekCache,
   recordNetworkQuery,
   setCacheEntry,
@@ -421,6 +436,282 @@ export async function sbDeleteDoc(
     console.error(`[DELETE ERROR] supabase/${cleanCol}/${cleanId}`, err);
     throw new Error(msg);
   }
+}
+
+/**
+ * Exact 19 Firestore collections under `migratedLegacy/{collection}/docs`
+ * migrated to `public.hse_records` by the Owner-only one-time tool.
+ */
+export const MIGRATION_COLLECTIONS = [
+  'workers',
+  'employeeFileExtras',
+  'induction',
+  'train',
+  'employeeViolations',
+  'violations',
+  'permits',
+  'ncr',
+  'observations',
+  'nearMiss',
+  'storeTransactions',
+  'powerTools',
+  'electricPanels',
+  'fireExtinguishers',
+  'liftingEquipment',
+  'heavyEquipment',
+  'vehicles',
+  'scaffolds',
+  'hseTeams',
+] as const;
+
+export type MigrationCollectionName = (typeof MIGRATION_COLLECTIONS)[number];
+
+export type MigrationCollectionStatus = 'reading' | 'uploading' | 'done' | 'error';
+
+export interface MigrationProgressReport {
+  collection: string;
+  index: number;
+  totalCollections: number;
+  docsRead: number;
+  docsUploaded: number;
+  status: MigrationCollectionStatus;
+  error?: string;
+  totalDocsReadSoFar: number;
+  totalDocsUploadedSoFar: number;
+  perCollectionCounts: Record<string, number>;
+}
+
+export interface MigrationSummary {
+  totalDocsRead: number;
+  totalDocsUploaded: number;
+  perCollectionCounts: Record<string, number>;
+  errors: Array<{ collection: string; message: string }>;
+  durationMs: number;
+}
+
+function toValidIsoTimestamp(value: unknown, fallbackIso: string): string {
+  if (!value) return fallbackIso;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString();
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.toDate === 'function') {
+      try {
+        const d = (obj.toDate as () => Date)();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) {
+          return d.toISOString();
+        }
+      } catch {
+        return fallbackIso;
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return new Date(obj.seconds * 1000).toISOString();
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return fallbackIso;
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return fallbackIso;
+}
+
+function extractCreatedBy(data: Record<string, unknown>, fallback: string | null): string | null {
+  const candidates = [data.createdBy, data._migratedBy, data.updatedBy, fallback];
+  for (const c of candidates) {
+    if (typeof c === 'string') {
+      const clean = c.trim();
+      if (clean) return clean.slice(0, 200);
+    }
+  }
+  return null;
+}
+
+/**
+ * One-time Owner-only migration tool:
+ * Reads all 19 collections from Firebase Firestore (`migratedLegacy/{col}/docs`)
+ * in bounded pages, then batch-upserts (75 docs/chunk) into Supabase `public.hse_records`
+ * preserving exact original document IDs (idempotent on re-run).
+ * Never touches `rmed-c2cbd`. Clears stale local caches after completion.
+ */
+export async function migrateAllFirestoreToSupabase(
+  onProgress?: (report: MigrationProgressReport) => void,
+  options?: { batchSize?: number; pageSize?: number },
+): Promise<MigrationSummary> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    throw new Error('يجب تسجيل الدخول بحساب المالك (Owner) الموثّق قبل تشغيل الترحيل.');
+  }
+
+  const client = getSupabaseClientOrThrow();
+  const batchSize = Math.max(50, Math.min(100, Math.round(options?.batchSize ?? 75)));
+  const pageSize = Math.max(100, Math.min(500, Math.round(options?.pageSize ?? 500)));
+  const startedAt = Date.now();
+  const nowIso = new Date().toISOString();
+  const fallbackActor =
+    currentUser.email?.trim() || currentUser.uid || BOOTSTRAPPED_ADMIN_EMAIL;
+
+  let totalDocsRead = 0;
+  let totalDocsUploaded = 0;
+  const perCollectionCounts: Record<string, number> = {};
+  const errors: Array<{ collection: string; message: string }> = [];
+
+  const totalCollections = MIGRATION_COLLECTIONS.length;
+
+  for (let i = 0; i < totalCollections; i += 1) {
+    const colName = MIGRATION_COLLECTIONS[i];
+    const index = i + 1;
+    let colRead = 0;
+    let colUploaded = 0;
+
+    onProgress?.({
+      collection: colName,
+      index,
+      totalCollections,
+      docsRead: 0,
+      docsUploaded: 0,
+      status: 'reading',
+      totalDocsReadSoFar: totalDocsRead,
+      totalDocsUploadedSoFar: totalDocsUploaded,
+      perCollectionCounts: { ...perCollectionCounts },
+    });
+
+    try {
+      const colRef = collection(db, 'migratedLegacy', colName, 'docs');
+      const rows: SupabaseHseRecordRow[] = [];
+      let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+      while (true) {
+        const q: Query<DocumentData> = lastDoc
+          ? query(colRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+          : query(colRef, orderBy(documentId()), limit(pageSize));
+        const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+        recordNetworkQuery(
+          Math.max(1, snap.size),
+          false,
+          `migratedLegacy/${colName}/docs`,
+          'migrate:getDocs',
+        );
+
+        if (snap.empty) break;
+
+        for (const docSnap of snap.docs) {
+          const raw = docSnap.data() as Record<string, unknown>;
+          const cleanData = (sanitizeForJsonb(raw) || {}) as Record<string, unknown>;
+          const createdAt = toValidIsoTimestamp(
+            raw.createdAt ?? raw._migratedAt ?? cleanData.createdAt,
+            nowIso,
+          );
+          const updatedAt = toValidIsoTimestamp(
+            raw.updatedAt ?? raw._migratedAt ?? cleanData.updatedAt ?? createdAt,
+            createdAt,
+          );
+          rows.push({
+            collection_name: colName,
+            id: docSnap.id,
+            data: cleanData,
+            created_by: extractCreatedBy(cleanData, fallbackActor),
+            created_at: createdAt,
+            updated_at: updatedAt,
+          });
+        }
+
+        colRead += snap.docs.length;
+        totalDocsRead += snap.docs.length;
+
+        if (snap.docs.length < pageSize) break;
+        lastDoc = snap.docs[snap.docs.length - 1];
+      }
+
+      onProgress?.({
+        collection: colName,
+        index,
+        totalCollections,
+        docsRead: colRead,
+        docsUploaded: 0,
+        status: 'uploading',
+        totalDocsReadSoFar: totalDocsRead,
+        totalDocsUploadedSoFar: totalDocsUploaded,
+        perCollectionCounts: { ...perCollectionCounts },
+      });
+
+      for (let start = 0; start < rows.length; start += batchSize) {
+        const chunk = rows.slice(start, start + batchSize);
+        const { error } = await client
+          .from(SUPABASE_TABLE)
+          .upsert(chunk, { onConflict: 'collection_name,id' });
+        if (error) {
+          throw error;
+        }
+        colUploaded += chunk.length;
+        totalDocsUploaded += chunk.length;
+
+        onProgress?.({
+          collection: colName,
+          index,
+          totalCollections,
+          docsRead: colRead,
+          docsUploaded: colUploaded,
+          status: 'uploading',
+          totalDocsReadSoFar: totalDocsRead,
+          totalDocsUploadedSoFar: totalDocsUploaded,
+          perCollectionCounts: { ...perCollectionCounts },
+        });
+      }
+
+      perCollectionCounts[colName] = colUploaded;
+      console.log(`[MIGRATE OK] ${colName}: ${colUploaded} docs`);
+
+      onProgress?.({
+        collection: colName,
+        index,
+        totalCollections,
+        docsRead: colRead,
+        docsUploaded: colUploaded,
+        status: 'done',
+        totalDocsReadSoFar: totalDocsRead,
+        totalDocsUploadedSoFar: totalDocsUploaded,
+        perCollectionCounts: { ...perCollectionCounts },
+      });
+    } catch (err) {
+      const msg = formatSupabaseError(err, `migrate/${colName}`);
+      console.error(`[MIGRATE ERROR] ${colName}:`, err);
+      errors.push({ collection: colName, message: msg });
+      perCollectionCounts[colName] = colUploaded;
+
+      onProgress?.({
+        collection: colName,
+        index,
+        totalCollections,
+        docsRead: colRead,
+        docsUploaded: colUploaded,
+        status: 'error',
+        error: msg,
+        totalDocsReadSoFar: totalDocsRead,
+        totalDocsUploadedSoFar: totalDocsUploaded,
+        perCollectionCounts: { ...perCollectionCounts },
+      });
+    }
+  }
+
+  // Clear stale cached snapshots/collections so the app immediately reads fresh Supabase data.
+  invalidateCache();
+
+  return {
+    totalDocsRead,
+    totalDocsUploaded,
+    perCollectionCounts,
+    errors,
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 export { USE_SUPABASE };

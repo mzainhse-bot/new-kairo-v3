@@ -139,6 +139,12 @@ import {
   peekCompactSnapshot,
   type CompactPublicSnapshot,
 } from '../lib/v3MigratedAdapter';
+import {
+  migrateAllFirestoreToSupabase,
+  USE_SUPABASE,
+  type MigrationProgressReport,
+  type MigrationSummary,
+} from '../lib/supabaseAdapter';
 import { RmedLogo } from './RmedLogo';
 
 interface SidebarItem {
@@ -693,6 +699,12 @@ export function AdminDashboard({
     peekCompactSnapshot(),
   );
   const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [sbMigrationBusy, setSbMigrationBusy] = useState(false);
+  const [sbMigrationProgress, setSbMigrationProgress] =
+    useState<MigrationProgressReport | null>(null);
+  const [sbMigrationSummary, setSbMigrationSummary] =
+    useState<MigrationSummary | null>(null);
+  const [sbMigrationError, setSbMigrationError] = useState<string | null>(null);
   const [myReports, setMyReports] = useState<PortalEntry[]>(
     () => peekCache<PortalEntry[]>(myReportsCacheKey(user.uid)) || [],
   );
@@ -934,6 +946,47 @@ export function AdminDashboard({
     user.email,
     user.uid,
   ]);
+
+  const handleMigrateToSupabase = useCallback(async () => {
+    if (!perms.isOwner || sbMigrationBusy) return;
+    if (!USE_SUPABASE) {
+      setSbMigrationError(
+        'متغيرات Supabase غير مهيّأة حالياً (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).',
+      );
+      return;
+    }
+    setSbMigrationBusy(true);
+    setSbMigrationError(null);
+    setSbMigrationSummary(null);
+    setSbMigrationProgress(null);
+    setError(null);
+    try {
+      const summary = await migrateAllFirestoreToSupabase((report) => {
+        setSbMigrationProgress(report);
+      });
+      setSbMigrationSummary(summary);
+      if (summary.errors.length > 0) {
+        setSbMigrationError(
+          `اكتمل الترحيل مع ${summary.errors.length} أخطاء في: ${summary.errors.map((e) => e.collection).join('، ')}`,
+        );
+      } else {
+        setNotice(
+          `تم ترحيل ${summary.totalDocsUploaded.toLocaleString('en-US')} سجل من Firebase إلى Supabase وتحديث الكاش المحلي بنجاح.`,
+        );
+        setTimeout(() => setNotice(null), 7000);
+      }
+      if (summary.totalDocsUploaded > 0 || summary.errors.length === 0) {
+        await refreshAll(true);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'تعذّر ترحيل البيانات من Firebase إلى Supabase.';
+      setSbMigrationError(msg);
+      setError(msg);
+    } finally {
+      setSbMigrationBusy(false);
+    }
+  }, [perms.isOwner, sbMigrationBusy, refreshAll]);
 
   const didInitDashboardRef = useRef(false);
 
@@ -2354,7 +2407,90 @@ export function AdminDashboard({
                   {snapshotMetaText}
                 </span>
               )}
+              {perms.isOwner && (
+                <button
+                  type="button"
+                  disabled={sbMigrationBusy || !USE_SUPABASE}
+                  onClick={() => void handleMigrateToSupabase()}
+                  title={
+                    !USE_SUPABASE
+                      ? 'متغيرات Supabase غير مهيّأة بعد'
+                      : 'نقل المجموعات الـ 19 من migratedLegacy إلى public.hse_records'
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 border border-sky-400/40 rounded-xl px-4 py-2 transition-colors cursor-pointer"
+                >
+                  <Database className={`w-3.5 h-3.5 ${sbMigrationBusy ? 'animate-pulse' : ''}`} />
+                  {sbMigrationBusy
+                    ? 'جاري الترحيل...'
+                    : 'ترحيل البيانات من Firebase إلى Supabase'}
+                </button>
+              )}
             </div>
+            {perms.isOwner && (sbMigrationBusy || sbMigrationProgress || sbMigrationSummary || sbMigrationError) && (
+              <div className="bg-slate-900/90 border border-sky-400/30 rounded-xl p-4 space-y-2.5 text-right">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-sky-200 flex items-center gap-2">
+                    <Database className="w-4 h-4 text-sky-400 shrink-0" />
+                    {sbMigrationBusy && sbMigrationProgress
+                      ? `(${sbMigrationProgress.index}/${sbMigrationProgress.totalCollections}) ${sbMigrationProgress.collection} — ${
+                          sbMigrationProgress.status === 'reading'
+                            ? 'جاري القراءة من Firebase...'
+                            : sbMigrationProgress.status === 'uploading'
+                              ? `جاري الرفع (${sbMigrationProgress.docsUploaded}/${sbMigrationProgress.docsRead})...`
+                              : sbMigrationProgress.status === 'error'
+                                ? 'خطأ'
+                                : 'تم'
+                        }`
+                      : sbMigrationSummary
+                        ? `انتهى الترحيل: ${sbMigrationSummary.totalDocsUploaded.toLocaleString('en-US')} / ${sbMigrationSummary.totalDocsRead.toLocaleString('en-US')} سجل (${Math.max(1, Math.round(sbMigrationSummary.durationMs / 1000))} ثانية)`
+                        : 'حالة ترحيل البيانات إلى Supabase'}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-300" dir="ltr">
+                    {sbMigrationProgress
+                      ? `${sbMigrationProgress.totalDocsUploadedSoFar} docs`
+                      : sbMigrationSummary
+                        ? `${sbMigrationSummary.totalDocsUploaded} docs`
+                        : ''}
+                  </span>
+                </div>
+                {sbMigrationProgress && (
+                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        sbMigrationError ? 'bg-amber-400' : 'bg-sky-400'
+                      }`}
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (sbMigrationProgress.index /
+                              Math.max(1, sbMigrationProgress.totalCollections)) *
+                              100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+                {sbMigrationSummary && !sbMigrationBusy && (
+                  <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-300" dir="ltr">
+                    {Object.entries(sbMigrationSummary.perCollectionCounts).map(([col, cnt]) => (
+                      <span
+                        key={col}
+                        className="px-2 py-0.5 rounded bg-slate-800/90 border border-white/10"
+                      >
+                        {col}: {cnt}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {sbMigrationError && (
+                  <div className="text-xs font-semibold text-red-300 bg-red-950/50 border border-red-500/30 rounded-lg px-3 py-2">
+                    {sbMigrationError}
+                  </div>
+                )}
+              </div>
+            )}
             {showStatsPublisher && (
               <PublicStatsPublisherCard
                 currentAdmin={user}
