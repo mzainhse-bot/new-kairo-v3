@@ -527,7 +527,7 @@ export async function sbDeleteDoc(
 }
 
 /**
- * Exact 19 Firestore collections under `migratedLegacy/{collection}/docs`
+ * Exact 20 Firestore collections under `migratedLegacy/{collection}/docs`
  * migrated to `public.hse_records` by the Owner-only one-time tool.
  */
 export const MIGRATION_COLLECTIONS = [
@@ -542,6 +542,7 @@ export const MIGRATION_COLLECTIONS = [
   'observations',
   'nearMiss',
   'storeTransactions',
+  'clinicTransactions',
   'powerTools',
   'electricPanels',
   'fireExtinguishers',
@@ -711,7 +712,7 @@ async function upsertMigrationChunkWithFallback(
 
 /**
  * One-time Owner-only migration tool:
- * Reads all 19 collections from Firebase Firestore (`migratedLegacy/{col}/docs`)
+ * Reads all 20 collections from Firebase Firestore (`migratedLegacy/{col}/docs`)
  * in bounded pages, then batch-upserts (5 docs/chunk, falling back to 1 doc/request
  * with 2 retries on 57014/500 errors) into Supabase `public.hse_records`
  * preserving exact original document IDs (idempotent on re-run).
