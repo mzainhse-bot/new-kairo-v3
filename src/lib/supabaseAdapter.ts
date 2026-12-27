@@ -38,6 +38,7 @@ export interface SupabaseDocResult {
   createdBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
+  [key: string]: unknown;
 }
 
 export interface SupabaseReadOptions {
@@ -126,23 +127,21 @@ function formatSupabaseError(err: unknown, context: string): string {
 }
 
 function mapRow(row: SupabaseHseRecordRow): SupabaseDocResult {
-  const rawData =
+  const baseData =
     row.data && typeof row.data === 'object' ? { ...row.data } : {};
-  if (!rawData.id) {
-    rawData.id = row.id;
-  }
-  if (row.created_by && !rawData.createdBy) {
-    rawData.createdBy = row.created_by;
-  }
-  if (row.created_at && !rawData.createdAt) {
-    rawData.createdAt = row.created_at;
-  }
-  if (row.updated_at && !rawData.updatedAt) {
-    rawData.updatedAt = row.updated_at;
+  const unpacked: Record<string, unknown> = {
+    ...baseData,
+    id: row.id,
+    createdAt: row.created_at ?? baseData.createdAt,
+    updatedAt: row.updated_at ?? baseData.updatedAt,
+  };
+  if (row.created_by && !unpacked.createdBy) {
+    unpacked.createdBy = row.created_by;
   }
   return {
+    ...unpacked,
     id: row.id,
-    data: rawData,
+    data: unpacked,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -239,7 +238,7 @@ export async function sbGetCollection(
 
   if (useCache && !forceRefresh) {
     const cached = peekCache<SupabaseDocResult[]>(key);
-    if (Array.isArray(cached)) return cached;
+    if (Array.isArray(cached) && (!USE_SUPABASE || cached.length > 0)) return cached;
   }
 
   const client = getSupabaseClientOrThrow();
@@ -277,7 +276,7 @@ export async function sbGetCollection(
     `select(limit ${maxRows})`,
   );
 
-  if (useCache) {
+  if (useCache && (!USE_SUPABASE || rows.length > 0)) {
     setCacheEntry(key, rows, CACHE_TTL.COLLECTION_PAGE_MS, true);
   }
   return rows;

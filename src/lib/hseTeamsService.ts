@@ -357,7 +357,7 @@ export async function loadHseTeams(forceRefresh = false): Promise<{
 
       if (USE_SUPABASE) {
         const sbRows = await sbGetCollection(HSE_TEAMS_COL, {
-          limit: 250,
+          limit: 1000,
           forceRefresh,
           useCache: false,
         });

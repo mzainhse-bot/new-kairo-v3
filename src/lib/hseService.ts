@@ -389,7 +389,8 @@ export async function loadWorkersPage(
       },
       {
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
+        shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
       },
     );
     return {
@@ -434,7 +435,8 @@ export async function loadWorkerRecordsTargeted(
       },
       {
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
+        shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
       },
     );
     return {
@@ -472,7 +474,8 @@ export async function loadPortalModulePage(
       },
       {
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
+        shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
       },
     );
     return {
@@ -669,12 +672,34 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
         if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
       }
 
-      return { workers, records, permits, portalEntries, dailyCounts, inventoryItems, qrSettings };
+      return {
+        workers,
+        records,
+        permits,
+        portalEntries,
+        dailyCounts,
+        inventoryItems,
+        qrSettings,
+        sourceBackend: USE_SUPABASE ? ('supabase' as const) : ('firebase' as const),
+      };
     },
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+      isValidCache: (v) =>
+        !USE_SUPABASE ||
+        ((v as { sourceBackend?: string })?.sourceBackend === 'supabase' &&
+          ((v.workers?.length || 0) > 0 ||
+            (v.records?.length || 0) > 0 ||
+            (v.permits?.length || 0) > 0 ||
+            (v.portalEntries?.length || 0) > 0)),
+      shouldCache: (v) =>
+        USE_SUPABASE
+          ? (v.workers?.length || 0) > 0 ||
+            (v.records?.length || 0) > 0 ||
+            (v.permits?.length || 0) > 0 ||
+            (v.portalEntries?.length || 0) > 0
+          : !isQuotaCircuitOpen(),
     },
   );
 
@@ -699,7 +724,8 @@ export async function loadPermitsForDate(date: string, forceRefresh = false): Pr
       {
         forceRefresh,
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
+        shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
       },
     );
     return res.data;

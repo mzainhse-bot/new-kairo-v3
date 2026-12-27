@@ -437,7 +437,7 @@ export async function fetchMigratedDocsSafe(
   // Unified 6-hour localStorage cache per migratedLegacy collection (0 Reads on refresh/reopen)
   if (!forceRefresh) {
     const cached = peekCache<Array<{ id: string; data: Record<string, unknown> }>>(colCacheKey);
-    if (Array.isArray(cached)) {
+    if (Array.isArray(cached) && (!USE_SUPABASE || cached.length > 0)) {
       return sortDocsNewestFirst(cached);
     }
   }
@@ -482,8 +482,9 @@ export async function fetchMigratedDocsSafe(
       {
         forceRefresh,
         persistLocal: true,
-        // Cache even legitimate empty collections for 6 hours so we don't re-query them on every load
-        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
+        // Avoid caching empty arrays in Supabase mode so migrated/new data always appears immediately
+        shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
       },
     );
     return sortDocsNewestFirst(res.data);
@@ -2084,6 +2085,7 @@ export interface MigratedDashboardBundle {
   records: HseRecord[];
   permits: Permit[];
   portalEntries: PortalEntry[];
+  sourceBackend?: 'supabase' | 'firebase';
 }
 
 export const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap: number }> = [
@@ -2153,12 +2155,31 @@ export async function loadMigratedDashboardBundle(options?: {
       records.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       portalEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-      return { workers, records, permits, portalEntries };
+      return {
+        workers,
+        records,
+        permits,
+        portalEntries,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+      };
     },
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+      isValidCache: (v) =>
+        !USE_SUPABASE ||
+        (v?.sourceBackend === 'supabase' &&
+          ((v.workers?.length || 0) > 0 ||
+            (v.records?.length || 0) > 0 ||
+            (v.permits?.length || 0) > 0 ||
+            (v.portalEntries?.length || 0) > 0)),
+      shouldCache: (v) =>
+        USE_SUPABASE
+          ? (v.workers?.length || 0) > 0 ||
+            (v.records?.length || 0) > 0 ||
+            (v.permits?.length || 0) > 0 ||
+            (v.portalEntries?.length || 0) > 0
+          : !isQuotaCircuitOpen(),
     },
   );
 
