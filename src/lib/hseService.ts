@@ -70,6 +70,7 @@ import {
   loadMyReportsLowRead,
   loadPublicQrAssetByCode,
   loadWorker360FromMigrated,
+  type MigratedDashboardBundle,
   mapMigratedPermit,
   mapMigratedPortalDoc,
   mapMigratedTrainingToRecord,
@@ -122,6 +123,7 @@ import {
   isQuotaError,
   PAGE_SIZES,
   peekCache,
+  peekCacheStale,
   QUOTA_EXCEEDED_MESSAGE_AR,
   QuotaExceededError,
   recordNetworkQuery,
@@ -234,17 +236,25 @@ export async function checkIsAdmin(uid: string, email?: string | null, emailVeri
   if (isUserBootstrappedAdmin(email, emailVerified)) return true;
   if (!uid) return false;
   const cacheKey = `auth:isAdmin:${uid}:v1`;
-  if (isQuotaCircuitOpen()) return peekCache<boolean>(cacheKey) === true;
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) return peekCache<boolean>(cacheKey) === true;
   try {
     const res = await cachedFetch<boolean>(
       cacheKey,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbAdmin = await sbGetDoc('admins', uid, { useCache: false });
+          return Boolean(sbAdmin);
+        }
         const snap = await getDoc(doc(db, 'admins', uid));
         recordNetworkQuery(1, false, `admins/${uid}`, 'getDoc');
         return snap.exists();
       },
-      { persistLocal: true, shouldCache: () => !isQuotaCircuitOpen() },
+      {
+        persistLocal: true,
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+      },
     );
     return res.data;
   } catch {
@@ -266,12 +276,37 @@ export async function resolveUserRole(
   if (isUserBootstrappedAdmin(email, emailVerified)) return 'ADMIN';
   if (!uid) return 'VISITOR';
   const cacheKey = `auth:role:${uid}:${emailVerified ? 'v' : 'u'}:v1`;
-  if (isQuotaCircuitOpen()) return peekCache<AppUserRole>(cacheKey) || 'VISITOR';
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) return peekCache<AppUserRole>(cacheKey) || 'VISITOR';
   try {
     const res = await cachedFetch<AppUserRole>(
       cacheKey,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
+        if (USE_SUPABASE) {
+          try {
+            const sbAdmin = await sbGetDoc('admins', uid, { useCache: false });
+            if (sbAdmin) return 'ADMIN';
+          } catch {
+            // Fall through safely to userRoles check / VISITOR default
+          }
+          if (emailVerified !== true) return 'VISITOR';
+          try {
+            const sbRole = await sbGetDoc('userRoles', uid, { useCache: false });
+            if (sbRole?.data) {
+              const data = sbRole.data as { role?: unknown; active?: unknown };
+              if (data.active === true && typeof data.role === 'string') {
+                const normalized = data.role.trim().toUpperCase() as AppUserRole;
+                if (APPROVED_ROLES.has(normalized)) {
+                  return normalized;
+                }
+              }
+            }
+          } catch {
+            // Default safely to VISITOR
+          }
+          return 'VISITOR';
+        }
+
         try {
           const adminSnap = await getDoc(doc(db, 'admins', uid));
           recordNetworkQuery(1, false, `admins/${uid}`, 'getDoc');
@@ -299,7 +334,11 @@ export async function resolveUserRole(
         }
         return 'VISITOR';
       },
-      { persistLocal: true, shouldCache: () => !isQuotaCircuitOpen() },
+      {
+        persistLocal: true,
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+      },
     );
     return res.data;
   } catch {
@@ -498,7 +537,7 @@ export async function loadPortalModulePage(
  * - Controlled TTL cache (2 min) + in-flight promise deduplication (0 reads on cache hit)
  * - Quota circuit breaker prevents auto-retry loops on HTTP 429
  */
-export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): Promise<{
+export interface AdminDashboardSnapshot {
   workers: Worker[];
   records: HseRecord[];
   permits: Permit[];
@@ -506,9 +545,132 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
   dailyCounts: DailyCountRecord[];
   inventoryItems: InventoryItem[];
   qrSettings: QrSettings;
+  sourceBackend?: 'supabase' | 'firebase';
+}
+
+export interface AdminDashboardResult extends AdminDashboardSnapshot {
   cacheSource: 'cache' | 'network';
   fetchedAt: number;
-}> {
+}
+
+function isValidAdminDashboardSnapshot(v: AdminDashboardSnapshot | null | undefined): v is AdminDashboardSnapshot {
+  if (!v) return false;
+  const hasData =
+    (v.workers?.length || 0) > 0 ||
+    (v.records?.length || 0) > 0 ||
+    (v.permits?.length || 0) > 0 ||
+    (v.portalEntries?.length || 0) > 0;
+  if (!USE_SUPABASE) return hasData;
+  return v.sourceBackend === 'supabase' && hasData;
+}
+
+/**
+ * Returns valid cached dashboard snapshot synchronously (0ms) even if TTL expired,
+ * enabling immediate Stale-While-Revalidate rendering before background Supabase sync.
+ */
+export function peekCachedAdminDashboard(): AdminDashboardResult | null {
+  const entry = peekCacheStale<AdminDashboardSnapshot>('dashboard:initialSnapshot:v3');
+  if (!entry || !isValidAdminDashboardSnapshot(entry.value)) return null;
+  return {
+    ...entry.value,
+    cacheSource: 'cache',
+    fetchedAt: entry.fetchedAt,
+  };
+}
+
+function mergeDashboardPayload(params: {
+  rootWorkers: Worker[];
+  rootRecords: HseRecord[];
+  rootPermits: Permit[];
+  rootPortalEntries: PortalEntry[];
+  dailyCounts: DailyCountRecord[];
+  inventoryItems: InventoryItem[];
+  qrSettings: QrSettings;
+  migrated: MigratedDashboardBundle;
+}): AdminDashboardSnapshot {
+  const workers = [...params.rootWorkers];
+  const workerCodes = new Set(workers.map((w) => w.code));
+  for (const mw of params.migrated.workers) {
+    if (!workerCodes.has(mw.code)) {
+      workerCodes.add(mw.code);
+      workers.push(mw);
+    }
+  }
+
+  const permits = [...params.rootPermits];
+  const permitIds = new Set(permits.map((p) => p.permitNo || p.id));
+  for (const mp of params.migrated.permits) {
+    if (!permitIds.has(mp.permitNo) && !permitIds.has(mp.id)) {
+      permitIds.add(mp.permitNo);
+      permits.push(mp);
+    }
+  }
+
+  const records = [...params.rootRecords];
+  const recordIds = new Set(records.map((r) => r.id));
+  for (const mr of params.migrated.records) {
+    if (!recordIds.has(mr.id)) {
+      recordIds.add(mr.id);
+      records.push(mr);
+    }
+  }
+
+  const portalEntries = [...params.rootPortalEntries];
+  const portalIds = new Set(portalEntries.map((e) => e.id));
+  for (const me of params.migrated.portalEntries) {
+    if (!portalIds.has(me.id)) {
+      portalIds.add(me.id);
+      portalEntries.push(me);
+    }
+  }
+
+  // Compute worker training/incident/ppe counts honestly when migrated docs don't carry counters
+  const trainingByCode = new Map<string, number>();
+  for (const r of records) {
+    if (r.kind === 'training' && r.workerCode) {
+      trainingByCode.set(r.workerCode, (trainingByCode.get(r.workerCode) || 0) + 1);
+    }
+  }
+  const incByCode = new Map<string, number>();
+  const ppeByCode = new Map<string, number>();
+  for (const e of portalEntries) {
+    if (e.workerCode && (e.module === 'employee_violation' || e.module === 'accident')) {
+      incByCode.set(e.workerCode, (incByCode.get(e.workerCode) || 0) + 1);
+    }
+    if (e.workerCode && e.module === 'store_stock') {
+      ppeByCode.set(e.workerCode, (ppeByCode.get(e.workerCode) || 0) + Math.max(1, e.quantity || 1));
+    }
+  }
+  const enrichedWorkers = workers.map((w) => ({
+    ...w,
+    trainingCount: w.trainingCount || trainingByCode.get(w.code) || 0,
+    incidentCount: w.incidentCount || incByCode.get(w.code) || 0,
+    ppeCount: w.ppeCount || ppeByCode.get(w.code) || 0,
+  }));
+
+  return {
+    workers: enrichedWorkers,
+    records,
+    permits,
+    portalEntries,
+    dailyCounts: params.dailyCounts,
+    inventoryItems: params.inventoryItems,
+    qrSettings: params.qrSettings,
+    sourceBackend: USE_SUPABASE ? ('supabase' as const) : ('firebase' as const),
+  };
+}
+
+/**
+ * Quota-optimized Admin Dashboard loader with Stale-While-Revalidate + two-phase heavy deferral:
+ * - Fast path renders light collections immediately while `workers`, `induction`, `powerTools` finish quietly.
+ * - Controlled TTL cache (6h) + in-flight promise deduplication.
+ */
+export async function loadAdminDashboard(options?: {
+  forceRefresh?: boolean;
+  deferHeavy?: boolean;
+  onHeavyReady?: (data: AdminDashboardResult) => void;
+  onHeavyError?: (err: unknown) => void;
+}): Promise<AdminDashboardResult> {
   const defaultSettings: QrSettings = {
     baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
     companyLabel: 'RMED HSE MANAGEMENT',
@@ -516,146 +678,57 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
   };
 
   console.log('[SB MODE]', USE_SUPABASE);
-  const cached = await cachedFetch(
-    'dashboard:initialSnapshot:v3',
-    CACHE_TTL.COLLECTION_PAGE_MS,
-    async () => {
-      // Empty root collections are disabled while all migrated data lives under `migratedLegacy/{col}/docs`.
-      // Toggle READ_EMPTY_ROOT_COLLECTIONS to true only after live root writes resume.
-      const READ_EMPTY_ROOT_COLLECTIONS = false;
 
-      let workers: Worker[] = [];
-      let records: HseRecord[] = [];
-      let permits: Permit[] = [];
-      let portalEntries: PortalEntry[] = [];
-      let dailyCounts: DailyCountRecord[] = [];
-      let inventoryItems: InventoryItem[] = [];
-      let qrSettings: QrSettings = defaultSettings;
+  const loadSnapshotPayload = async (): Promise<AdminDashboardSnapshot> => {
+    const READ_EMPTY_ROOT_COLLECTIONS = false;
 
-      const fetchRootCol = async (colName: string, orderField: string, maxDocs: number) => {
-        if (!READ_EMPTY_ROOT_COLLECTIONS) return [];
-        try {
-          const orderedSnap = await getDocs(
-            query(collection(db, colName), orderBy(orderField, 'desc'), limit(maxDocs)),
-          );
-          if (orderedSnap.size > 0) {
-            recordNetworkQuery(orderedSnap.size);
-            return orderedSnap.docs;
-          }
-        } catch (err) {
-          if (isQuotaError(err)) {
-            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
-            return [];
-          }
+    const fetchRootCol = async (colName: string, orderField: string, maxDocs: number) => {
+      if (!READ_EMPTY_ROOT_COLLECTIONS) return [];
+      try {
+        const orderedSnap = await getDocs(
+          query(collection(db, colName), orderBy(orderField, 'desc'), limit(maxDocs)),
+        );
+        if (orderedSnap.size > 0) {
+          recordNetworkQuery(orderedSnap.size);
+          return orderedSnap.docs;
         }
-        try {
-          const plainSnap = await getDocs(query(collection(db, colName), limit(maxDocs)));
-          recordNetworkQuery(Math.max(1, plainSnap.size));
-          return plainSnap.docs;
-        } catch (err) {
-          if (isQuotaError(err)) tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+      } catch (err) {
+        if (isQuotaError(err)) {
+          tripQuotaCircuit(err instanceof Error ? err.message : String(err));
           return [];
         }
-      };
-
-      const [workerDocs, recordDocs, permitDocs, entryDocs, countDocs, invDocs, migrated] =
-        await Promise.all([
-          fetchRootCol('workers', 'updatedAt', PAGE_SIZES.WORKERS),
-          fetchRootCol('records', 'createdAt', PAGE_SIZES.RECORDS),
-          fetchRootCol('permits', 'createdAt', PAGE_SIZES.PERMITS),
-          fetchRootCol('portalEntries', 'createdAt', PAGE_SIZES.PORTAL_ENTRIES),
-          fetchRootCol('dailyCounts', 'updatedAt', PAGE_SIZES.DAILY_COUNTS),
-          fetchRootCol('inventoryItems', 'updatedAt', PAGE_SIZES.INVENTORY),
-          loadMigratedDashboardBundle({ includeClinic: true, forceRefresh: options?.forceRefresh }),
-        ]);
-
-      workers = workerDocs.map((d) => ({
-        ...(d.data() as Worker),
-        code: d.id,
-      }));
-      records = recordDocs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<HseRecord, 'id'>),
-      }));
-      permits = permitDocs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Permit, 'id'>),
-      }));
-      portalEntries = entryDocs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<PortalEntry, 'id'>),
-      }));
-      dailyCounts = countDocs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<DailyCountRecord, 'id'>),
-      }));
-      inventoryItems = invDocs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<InventoryItem, 'id'>),
-      }));
-
-      // Merge live root records FIRST (authoritative) + migrated legacy records (deduplicated by code/id)
-      const workerCodes = new Set(workers.map((w) => w.code));
-      for (const mw of migrated.workers) {
-        if (!workerCodes.has(mw.code)) {
-          workerCodes.add(mw.code);
-          workers.push(mw);
-        }
       }
-
-      const permitIds = new Set(permits.map((p) => p.permitNo || p.id));
-      for (const mp of migrated.permits) {
-        if (!permitIds.has(mp.permitNo) && !permitIds.has(mp.id)) {
-          permitIds.add(mp.permitNo);
-          permits.push(mp);
-        }
+      try {
+        const plainSnap = await getDocs(query(collection(db, colName), limit(maxDocs)));
+        recordNetworkQuery(Math.max(1, plainSnap.size));
+        return plainSnap.docs;
+      } catch (err) {
+        if (isQuotaError(err)) tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+        return [];
       }
+    };
 
-      const recordIds = new Set(records.map((r) => r.id));
-      for (const mr of migrated.records) {
-        if (!recordIds.has(mr.id)) {
-          recordIds.add(mr.id);
-          records.push(mr);
-        }
-      }
-
-      const portalIds = new Set(portalEntries.map((e) => e.id));
-      for (const me of migrated.portalEntries) {
-        if (!portalIds.has(me.id)) {
-          portalIds.add(me.id);
-          portalEntries.push(me);
-        }
-      }
-
-      // Compute worker training/incident/ppe counts honestly when migrated docs don't carry counters
-      const trainingByCode = new Map<string, number>();
-      for (const r of records) {
-        if (r.kind === 'training' && r.workerCode) {
-          trainingByCode.set(r.workerCode, (trainingByCode.get(r.workerCode) || 0) + 1);
-        }
-      }
-      const incByCode = new Map<string, number>();
-      const ppeByCode = new Map<string, number>();
-      for (const e of portalEntries) {
-        if (e.workerCode && (e.module === 'employee_violation' || e.module === 'accident')) {
-          incByCode.set(e.workerCode, (incByCode.get(e.workerCode) || 0) + 1);
-        }
-        if (e.workerCode && e.module === 'store_stock') {
-          ppeByCode.set(e.workerCode, (ppeByCode.get(e.workerCode) || 0) + Math.max(1, e.quantity || 1));
-        }
-      }
-      workers = workers.map((w) => ({
-        ...w,
-        trainingCount: w.trainingCount || trainingByCode.get(w.code) || 0,
-        incidentCount: w.incidentCount || incByCode.get(w.code) || 0,
-        ppeCount: w.ppeCount || ppeByCode.get(w.code) || 0,
-      }));
-
+    const settingsPromise = (async () => {
       try {
         const settingsRes = await cachedFetch(
           'settings:qr:v1',
           CACHE_TTL.SETTINGS_MS,
           async () => {
+            if (USE_SUPABASE) {
+              const sbDoc = await sbGetDoc('settings', 'qr', {
+                forceRefresh: options?.forceRefresh,
+                useCache: false,
+              });
+              if (!sbDoc) return defaultSettings;
+              const data = sbDoc.data as Partial<QrSettings>;
+              return {
+                baseUrl: data.baseUrl || defaultSettings.baseUrl,
+                companyLabel: data.companyLabel || defaultSettings.companyLabel,
+                dailyTotalHeadcount: typeof data.dailyTotalHeadcount === 'number' ? data.dailyTotalHeadcount : 0,
+                updatedBy: data.updatedBy,
+                updatedAt: data.updatedAt,
+              };
+            }
             const settingsSnap = await getDoc(doc(db, 'settings', 'qr'));
             recordNetworkQuery(1, false, 'settings/qr', 'getDoc');
             if (!settingsSnap.exists()) return defaultSettings;
@@ -668,40 +741,119 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
               updatedAt: data.updatedAt,
             };
           },
-          { forceRefresh: options?.forceRefresh, persistLocal: true },
+          {
+            forceRefresh: options?.forceRefresh,
+            persistLocal: true,
+            sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+          },
         );
-        qrSettings = settingsRes.data;
+        return settingsRes.data;
       } catch (error) {
-        if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+        if (!USE_SUPABASE && isQuotaError(error)) {
+          tripQuotaCircuit(error instanceof Error ? error.message : String(error), 'firebase');
+        }
+        return peekCache<QrSettings>('settings:qr:v1') || defaultSettings;
       }
+    })();
 
-      return {
-        workers,
-        records,
-        permits,
-        portalEntries,
-        dailyCounts,
-        inventoryItems,
-        qrSettings,
-        sourceBackend: USE_SUPABASE ? ('supabase' as const) : ('firebase' as const),
-      };
-    },
+    const [workerDocs, recordDocs, permitDocs, entryDocs, countDocs, invDocs, qrSettings] =
+      await Promise.all([
+        fetchRootCol('workers', 'updatedAt', PAGE_SIZES.WORKERS),
+        fetchRootCol('records', 'createdAt', PAGE_SIZES.RECORDS),
+        fetchRootCol('permits', 'createdAt', PAGE_SIZES.PERMITS),
+        fetchRootCol('portalEntries', 'createdAt', PAGE_SIZES.PORTAL_ENTRIES),
+        fetchRootCol('dailyCounts', 'updatedAt', PAGE_SIZES.DAILY_COUNTS),
+        fetchRootCol('inventoryItems', 'updatedAt', PAGE_SIZES.INVENTORY),
+        settingsPromise,
+      ]);
+
+    const rootWorkers: Worker[] = workerDocs.map((d) => ({
+      ...(d.data() as Worker),
+      code: d.id,
+    }));
+    const rootRecords: HseRecord[] = recordDocs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<HseRecord, 'id'>),
+    }));
+    const rootPermits: Permit[] = permitDocs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<Permit, 'id'>),
+    }));
+    const rootPortalEntries: PortalEntry[] = entryDocs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<PortalEntry, 'id'>),
+    }));
+    const dailyCounts: DailyCountRecord[] = countDocs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<DailyCountRecord, 'id'>),
+    }));
+    const inventoryItems: InventoryItem[] = invDocs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<InventoryItem, 'id'>),
+    }));
+
+    const migrated = await loadMigratedDashboardBundle({
+      includeClinic: true,
+      forceRefresh: options?.forceRefresh,
+      deferHeavy: options?.deferHeavy,
+      onHeavyReady: options?.deferHeavy
+        ? (fullBundle) => {
+            const fullMerged = mergeDashboardPayload({
+              rootWorkers,
+              rootRecords,
+              rootPermits,
+              rootPortalEntries,
+              dailyCounts,
+              inventoryItems,
+              qrSettings,
+              migrated: fullBundle,
+            });
+            if (isValidAdminDashboardSnapshot(fullMerged)) {
+              setCacheEntry('dashboard:initialSnapshot:v3', fullMerged, CACHE_TTL.COLLECTION_PAGE_MS, true);
+            }
+            options.onHeavyReady?.({
+              ...fullMerged,
+              cacheSource: 'network',
+              fetchedAt: Date.now(),
+            });
+          }
+        : undefined,
+      onHeavyError: options?.onHeavyError,
+    });
+
+    return mergeDashboardPayload({
+      rootWorkers,
+      rootRecords,
+      rootPermits,
+      rootPortalEntries,
+      dailyCounts,
+      inventoryItems,
+      qrSettings,
+      migrated,
+    });
+  };
+
+  // When deferHeavy is requested on Supabase, bypass cachedFetch so we don't freeze a partial snapshot as full cache.
+  if (options?.deferHeavy && USE_SUPABASE) {
+    const partial = await loadSnapshotPayload();
+    return {
+      ...partial,
+      cacheSource: 'network',
+      fetchedAt: Date.now(),
+    };
+  }
+
+  const cached = await cachedFetch<AdminDashboardSnapshot>(
+    'dashboard:initialSnapshot:v3',
+    CACHE_TTL.COLLECTION_PAGE_MS,
+    loadSnapshotPayload,
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      isValidCache: (v) =>
-        !USE_SUPABASE ||
-        ((v as { sourceBackend?: string })?.sourceBackend === 'supabase' &&
-          ((v.workers?.length || 0) > 0 ||
-            (v.records?.length || 0) > 0 ||
-            (v.permits?.length || 0) > 0 ||
-            (v.portalEntries?.length || 0) > 0)),
+      isValidCache: (v) => isValidAdminDashboardSnapshot(v),
       shouldCache: (v) =>
         USE_SUPABASE
-          ? (v.workers?.length || 0) > 0 ||
-            (v.records?.length || 0) > 0 ||
-            (v.permits?.length || 0) > 0 ||
-            (v.portalEntries?.length || 0) > 0
+          ? isValidAdminDashboardSnapshot(v)
           : !isQuotaCircuitOpen(),
     },
   );
@@ -1944,6 +2096,11 @@ export async function loadPortalEntryById(
             }
           }
         }
+        if (USE_SUPABASE) {
+          const sbEntry = await sbGetDoc('portalEntries', cleanId, { forceRefresh, useCache: false });
+          if (!sbEntry) return null;
+          return { id: sbEntry.id, ...(sbEntry.data as Omit<PortalEntry, 'id'>) };
+        }
         const snap = await getDoc(doc(db, 'portalEntries', cleanId));
         recordNetworkQuery(1, false, `portalEntries/${cleanId}`, 'getDoc');
         if (!snap.exists()) return null;
@@ -1952,12 +2109,15 @@ export async function loadPortalEntryById(
       {
         forceRefresh,
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data;
   } catch (error) {
-    if (isQuotaError(error)) tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+    if (!USE_SUPABASE && isQuotaError(error)) {
+      tripQuotaCircuit(error instanceof Error ? error.message : String(error), 'firebase');
+    }
     return null;
   }
 }
@@ -3092,6 +3252,30 @@ export async function saveQrSettings(
 
   const ref = doc(db, 'settings', 'qr');
   try {
+    if (USE_SUPABASE) {
+      const sbExisting = await sbGetDoc('settings', 'qr', { useCache: false });
+      const currentHeadcount =
+        typeof sbExisting?.data?.dailyTotalHeadcount === 'number'
+          ? sbExisting.data.dailyTotalHeadcount
+          : 0;
+      const nextPayload: QrSettings = {
+        baseUrl: baseUrl.trim(),
+        companyLabel: companyLabel.trim(),
+        dailyTotalHeadcount:
+          typeof dailyTotalHeadcount === 'number'
+            ? Math.max(0, Math.min(50000, Math.round(dailyTotalHeadcount)))
+            : currentHeadcount,
+        updatedBy: uid,
+      };
+      await sbUpsertDoc(
+        'settings',
+        'qr',
+        { ...nextPayload, updatedAt: new Date().toISOString() },
+        uid,
+      );
+      setCacheEntry('settings:qr:v1', nextPayload, CACHE_TTL.SETTINGS_MS, true);
+      return;
+    }
     const existing = await getDoc(ref);
     const currentHeadcount = existing.exists() ? (existing.data().dailyTotalHeadcount ?? 0) : 0;
     const payload = {

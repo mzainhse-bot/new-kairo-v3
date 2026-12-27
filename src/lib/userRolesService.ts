@@ -22,6 +22,8 @@ import {
   tripQuotaCircuit,
 } from './readOptimizer';
 import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbDeleteDoc, sbGetCollection, sbGetDoc, sbUpsertDoc } from './supabaseAdapter';
 
 /**
  * V3-only Users & Roles RBAC service.
@@ -177,6 +179,31 @@ export async function registerPendingVisitorIfMissing(user: User): Promise<void>
     if (typeof localStorage !== 'undefined' && localStorage.getItem(flagKey) === '1') {
       return;
     }
+    if (USE_SUPABASE) {
+      const sbExisting = await sbGetDoc('userRoles', user.uid, { useCache: false });
+      if (sbExisting) {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(flagKey, '1');
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      await sbUpsertDoc(
+        'userRoles',
+        user.uid,
+        {
+          uid: user.uid,
+          email: user.email.trim().slice(0, 160),
+          displayName: (user.displayName || user.email.split('@')[0] || 'مستخدم جديد').trim().slice(0, 120),
+          role: 'VISITOR',
+          active: false,
+          updatedBy: user.uid,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        user.uid,
+      );
+      if (typeof localStorage !== 'undefined') localStorage.setItem(flagKey, '1');
+      return;
+    }
     const ref = doc(db, 'userRoles', user.uid);
     const snap = await getDoc(ref);
     recordNetworkQuery(1, false, `userRoles/${user.uid}`, 'getDoc');
@@ -210,14 +237,21 @@ export async function listUserRolesForAdmin(
       `users:rolesList:${safeLimit}:v2`,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
-        const q = query(collection(db, 'userRoles'), limit(safeLimit));
-        const [snap, migratedUsers] = await Promise.all([
-          getDocs(q),
+        const [rawDocs, migratedUsers] = await Promise.all([
+          USE_SUPABASE
+            ? sbGetCollection('userRoles', {
+                limit: 1000,
+                forceRefresh,
+                useCache: false,
+              }).then((rows) => rows.map((r) => ({ id: r.id, data: r.data })))
+            : getDocs(query(collection(db, 'userRoles'), limit(safeLimit))).then((snap) => {
+                recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
+                return snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+              }),
           loadMigratedUsersReadOnly(safeLimit, forceRefresh),
         ]);
-        recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
-        const items: UserRoleRecord[] = snap.docs.map((d) => {
-          const data = d.data() as Partial<UserRoleRecord>;
+        const items: UserRoleRecord[] = rawDocs.map((d) => {
+          const data = d.data as Partial<UserRoleRecord>;
           const rawRole = String(data.role || 'VISITOR').trim().toUpperCase() as AppUserRole;
           const role: AppUserRole = rawRole in ROLE_META ? rawRole : 'VISITOR';
           return {
@@ -249,13 +283,18 @@ export async function listUserRolesForAdmin(
 
         return sortUserRolesForAdmin(items);
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+      },
     );
     return result.data;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
+    if (USE_SUPABASE) return [];
     handleFirestoreError(err, OperationType.LIST, 'userRoles');
   }
 }
@@ -293,6 +332,44 @@ export async function setUserRoleAsAdmin({
   const adminRef = doc(db, 'admins', target.uid);
 
   try {
+    if (USE_SUPABASE) {
+      const nowIso = new Date().toISOString();
+      const sbPayload: Record<string, unknown> = {
+        uid: target.uid,
+        email: target.email.trim().slice(0, 160),
+        displayName: target.displayName.trim().slice(0, 120),
+        role: nextRole,
+        active: nextActive,
+        updatedBy: currentAdmin.uid,
+        updatedAt: nowIso,
+      };
+      if (target.company !== undefined) sbPayload.company = target.company.trim().slice(0, 100);
+      if (target.notes !== undefined) sbPayload.notes = target.notes.trim().slice(0, 300);
+      await sbUpsertDoc('userRoles', target.uid, sbPayload, currentAdmin.uid);
+      if (nextRole === 'ADMIN') {
+        await sbUpsertDoc(
+          'admins',
+          target.uid,
+          {
+            email: target.email.trim().slice(0, 160),
+            displayName: target.displayName.trim().slice(0, 120),
+            createdAt: nowIso,
+          },
+          currentAdmin.uid,
+        );
+      } else {
+        await sbDeleteDoc('admins', target.uid).catch(() => {});
+      }
+      invalidateCache('users:rolesList');
+      invalidateCache('users:leaderboardAux');
+      return {
+        ...target,
+        role: nextRole,
+        active: nextActive,
+        updatedBy: currentAdmin.uid,
+      };
+    }
+
     const existingAdminSnap = await getDoc(adminRef);
     const batch = writeBatch(db);
 
@@ -337,8 +414,8 @@ export async function setUserRoleAsAdmin({
       updatedBy: currentAdmin.uid,
     };
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     handleFirestoreError(err, OperationType.WRITE, `userRoles/${target.uid}`);
   }
@@ -378,6 +455,48 @@ export async function createOrAssignUserRoleAsAdmin({
   const adminRef = doc(db, 'admins', cleanUid);
 
   try {
+    if (USE_SUPABASE) {
+      const nowIso = new Date().toISOString();
+      const sbFields: Record<string, unknown> = {
+        uid: cleanUid,
+        email: cleanEmail.slice(0, 160),
+        displayName: cleanName.slice(0, 120),
+        role,
+        active,
+        updatedBy: currentAdmin.uid,
+        updatedAt: nowIso,
+      };
+      if (company?.trim()) sbFields.company = company.trim().slice(0, 100);
+      if (notes?.trim()) sbFields.notes = notes.trim().slice(0, 300);
+      await sbUpsertDoc('userRoles', cleanUid, sbFields, currentAdmin.uid);
+      if (role === 'ADMIN') {
+        await sbUpsertDoc(
+          'admins',
+          cleanUid,
+          {
+            email: cleanEmail.slice(0, 160),
+            displayName: cleanName.slice(0, 120),
+            createdAt: nowIso,
+          },
+          currentAdmin.uid,
+        );
+      } else {
+        await sbDeleteDoc('admins', cleanUid).catch(() => {});
+      }
+      invalidateCache('users:rolesList');
+      invalidateCache('users:leaderboardAux');
+      return {
+        uid: cleanUid,
+        email: cleanEmail,
+        displayName: cleanName,
+        company: company?.trim() || undefined,
+        notes: notes?.trim() || undefined,
+        role,
+        active,
+        updatedBy: currentAdmin.uid,
+      };
+    }
+
     const [existingRoleSnap, existingAdminSnap] = await Promise.all([
       getDoc(roleRef),
       getDoc(adminRef),
@@ -436,8 +555,8 @@ export async function createOrAssignUserRoleAsAdmin({
       updatedBy: currentAdmin.uid,
     };
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     handleFirestoreError(err, OperationType.WRITE, `userRoles/${cleanUid}`);
   }

@@ -5,10 +5,13 @@ import {
   CACHE_TTL,
   cachedFetch,
   isQuotaError,
+  peekCache,
   recordNetworkQuery,
   setCacheEntry,
   tripQuotaCircuit,
 } from './readOptimizer';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbGetDoc, sbUpsertDoc } from './supabaseAdapter';
 
 export type ProjectPortalStatus = 'ACTIVE' | 'PAUSED';
 
@@ -30,38 +33,50 @@ const PORTAL_STATS_CACHE_KEY = 'publicStats:portal:v1';
  * Returns null if not yet published by an Admin so the UI displays honest "—"
  * placeholders instead of fabricated numbers.
  */
+function normalizePublicPortalStats(data: Partial<PublicPortalStats>): PublicPortalStats {
+  return {
+    workersCount: typeof data.workersCount === 'number' && Number.isFinite(data.workersCount) ? Math.max(0, Math.floor(data.workersCount)) : 0,
+    permitsCount: typeof data.permitsCount === 'number' && Number.isFinite(data.permitsCount) ? Math.max(0, Math.floor(data.permitsCount)) : 0,
+    trainingCount: typeof data.trainingCount === 'number' && Number.isFinite(data.trainingCount) ? Math.max(0, Math.floor(data.trainingCount)) : 0,
+    safeManHours: typeof data.safeManHours === 'number' && Number.isFinite(data.safeManHours) ? Math.max(0, Math.floor(data.safeManHours)) : 0,
+    projectStatus: data.projectStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+    updatedAt: data.updatedAt ?? null,
+  };
+}
+
 export async function loadPublicPortalStats(forceRefresh = false): Promise<PublicPortalStats | null> {
   try {
     const res = await cachedFetch<PublicPortalStats | null>(
       PORTAL_STATS_CACHE_KEY,
       CACHE_TTL.SNAPSHOT_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbDoc = await sbGetDoc('publicStats', 'portal', {
+            forceRefresh,
+            useCache: false,
+          });
+          if (!sbDoc) return null;
+          return normalizePublicPortalStats(sbDoc.data as Partial<PublicPortalStats>);
+        }
         const snap = await getDoc(PORTAL_STATS_REF());
         recordNetworkQuery(1, false, 'publicStats/portal', 'getDoc');
         if (!snap.exists()) return null;
-        const data = snap.data() as Partial<PublicPortalStats>;
-        return {
-          workersCount: typeof data.workersCount === 'number' && Number.isFinite(data.workersCount) ? Math.max(0, Math.floor(data.workersCount)) : 0,
-          permitsCount: typeof data.permitsCount === 'number' && Number.isFinite(data.permitsCount) ? Math.max(0, Math.floor(data.permitsCount)) : 0,
-          trainingCount: typeof data.trainingCount === 'number' && Number.isFinite(data.trainingCount) ? Math.max(0, Math.floor(data.trainingCount)) : 0,
-          safeManHours: typeof data.safeManHours === 'number' && Number.isFinite(data.safeManHours) ? Math.max(0, Math.floor(data.safeManHours)) : 0,
-          projectStatus: data.projectStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
-          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
-          updatedAt: data.updatedAt ?? null,
-        };
+        return normalizePublicPortalStats(snap.data() as Partial<PublicPortalStats>);
       },
       {
         forceRefresh,
         persistLocal: true,
         shouldCache: () => true,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
-    return null;
+    return peekCache<PublicPortalStats | null>(PORTAL_STATS_CACHE_KEY) || null;
   }
 }
 
@@ -96,7 +111,6 @@ export async function savePublicPortalStats({
   };
 
   try {
-    await setDoc(PORTAL_STATS_REF(), payload);
     const saved: PublicPortalStats = {
       workersCount: payload.workersCount,
       permitsCount: payload.permitsCount,
@@ -105,11 +119,22 @@ export async function savePublicPortalStats({
       projectStatus: payload.projectStatus,
       updatedBy: payload.updatedBy,
     };
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'publicStats',
+        'portal',
+        { ...saved, updatedAt: new Date().toISOString() },
+        currentAdmin.uid,
+      );
+      setCacheEntry(PORTAL_STATS_CACHE_KEY, saved, CACHE_TTL.SETTINGS_MS, true);
+      return saved;
+    }
+    await setDoc(PORTAL_STATS_REF(), payload);
     setCacheEntry(PORTAL_STATS_CACHE_KEY, saved, CACHE_TTL.SETTINGS_MS, true);
     return saved;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     handleFirestoreError(err, OperationType.WRITE, 'publicStats/portal');
   }

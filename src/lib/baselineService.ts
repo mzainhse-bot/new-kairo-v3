@@ -13,6 +13,8 @@ import {
   tripQuotaCircuit,
 } from './readOptimizer';
 import { MIGRATED_ROOT } from './v3MigratedAdapter';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbGetDoc, sbUpsertDoc } from './supabaseAdapter';
 
 export const BASELINE_DOC_PATH = `${MIGRATED_ROOT}/settings/docs/baseline`;
 export const BASELINE_CACHE_KEY = 'v3:settings:baseline:v1';
@@ -98,6 +100,14 @@ export async function loadBaselineValues(
       BASELINE_CACHE_KEY,
       CACHE_TTL.SETTINGS_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbDoc = await sbGetDoc('settings', 'baseline', {
+            forceRefresh,
+            useCache: false,
+          });
+          if (!sbDoc) return null;
+          return parseBaselineDoc(sbDoc.data);
+        }
         const snap = await getDoc(doc(db, MIGRATED_ROOT, 'settings', 'docs', 'baseline'));
         recordNetworkQuery(1, false, `${MIGRATED_ROOT}/settings/docs/baseline`, 'getDoc');
         if (!snap.exists()) return null;
@@ -107,13 +117,14 @@ export async function loadBaselineValues(
         forceRefresh,
         persistLocal: true,
         isValidCache: (v) => v !== null && v !== undefined,
-        shouldCache: (v) => v !== null && !isQuotaCircuitOpen(),
+        shouldCache: (v) => v !== null && (USE_SUPABASE || !isQuotaCircuitOpen()),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
     }
     return peekCachedBaselineValues();
   }
@@ -157,6 +168,27 @@ export async function saveBaselineValues(
   };
 
   try {
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'settings',
+        'baseline',
+        {
+          initialSafeManHours: safeHours,
+          baselineDate,
+          previousLtiCount,
+          previousFirstAidCount,
+          previousIncidentsCount,
+          note,
+          updatedBy: input.currentUser.uid,
+          updatedByEmail: input.currentUser.email || '',
+          updatedAtIso: nowIso,
+          updatedAt: nowIso,
+        },
+        input.currentUser.uid,
+      );
+      setCacheEntry(BASELINE_CACHE_KEY, saved, CACHE_TTL.SETTINGS_MS, true);
+      return saved;
+    }
     await setDoc(
       doc(db, MIGRATED_ROOT, 'settings', 'docs', 'baseline'),
       {

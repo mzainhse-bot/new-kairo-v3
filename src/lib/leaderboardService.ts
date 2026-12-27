@@ -22,6 +22,8 @@ import {
 import { ROLE_META, type UserRoleRecord } from './userRolesService';
 import type { UserProfileDoc } from './userProfileService';
 import { loadMigratedUsersReadOnly } from './v3MigratedAdapter';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbGetCollection, sbGetDoc } from './supabaseAdapter';
 
 /**
  * V3-only Users & Activity Leaderboard calculation & loader service.
@@ -464,178 +466,235 @@ export async function loadLeaderboardData({
 
       const safeActivityPromise = (async () => {
         try {
+          if (USE_SUPABASE) {
+            const sbRows = await sbGetCollection('activityLogs', {
+              limit: 200,
+              forceRefresh,
+              useCache: false,
+            });
+            return sbRows.slice(0, 50).map((d) => {
+              const raw = d.data;
+              return {
+                id: d.id,
+                actorUid: typeof raw.actorUid === 'string' ? raw.actorUid : '',
+                actorName: typeof raw.actorName === 'string' ? raw.actorName : 'مستخدم',
+                actorEmail: typeof raw.actorEmail === 'string' ? raw.actorEmail : undefined,
+                actorRole: typeof raw.actorRole === 'string' ? raw.actorRole : 'SUPERVISOR',
+                entityType: typeof raw.entityType === 'string' ? raw.entityType : 'other',
+                entityId: typeof raw.entityId === 'string' ? raw.entityId : d.id,
+                count: typeof raw.count === 'number' && Number.isFinite(raw.count) ? raw.count : 1,
+                createdAt: (raw.createdAt as Timestamp | Date | string | null | undefined) ?? null,
+              } satisfies LeaderboardActivityRecord;
+            });
+          }
           const q = query(
             collection(db, 'activityLogs'),
             orderBy('createdAt', 'desc'),
             limit(25),
           );
-      const snap = await getDocs(q);
-      recordNetworkQuery(Math.max(1, snap.size), false, 'activityLogs', 'getDocs');
-      return snap.docs.map((d) => {
-        const raw = d.data() as Record<string, unknown>;
+          const snap = await getDocs(q);
+          recordNetworkQuery(Math.max(1, snap.size), false, 'activityLogs', 'getDocs');
+          return snap.docs.map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              actorUid: typeof raw.actorUid === 'string' ? raw.actorUid : '',
+              actorName: typeof raw.actorName === 'string' ? raw.actorName : 'مستخدم',
+              actorEmail: typeof raw.actorEmail === 'string' ? raw.actorEmail : undefined,
+              actorRole: typeof raw.actorRole === 'string' ? raw.actorRole : 'SUPERVISOR',
+              entityType: typeof raw.entityType === 'string' ? raw.entityType : 'other',
+              entityId: typeof raw.entityId === 'string' ? raw.entityId : d.id,
+              count: typeof raw.count === 'number' && Number.isFinite(raw.count) ? raw.count : 1,
+              createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : null,
+            } satisfies LeaderboardActivityRecord;
+          });
+        } catch (err) {
+          if (!USE_SUPABASE && isQuotaError(err)) {
+            tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
+          }
+          return [] as LeaderboardActivityRecord[];
+        }
+      })();
+
+      if (isAdmin) {
+        const safeRolesPromise = (async () => {
+          try {
+            const rawDocs = USE_SUPABASE
+              ? (await sbGetCollection('userRoles', { limit: 500, forceRefresh, useCache: false })).map((r) => ({ id: r.id, data: r.data }))
+              : await (async () => {
+                  const snap = await getDocs(query(collection(db, 'userRoles'), limit(25)));
+                  recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
+                  return snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+                })();
+            return rawDocs.map((d) => {
+              const data = d.data as Partial<UserRoleRecord>;
+              const role = normalizeRole(data.role);
+              return {
+                uid: d.id,
+                email: typeof data.email === 'string' ? data.email : '',
+                displayName:
+                  typeof data.displayName === 'string' && data.displayName.trim()
+                    ? data.displayName
+                    : typeof data.email === 'string'
+                      ? data.email.split('@')[0]
+                      : 'مستخدم',
+                company: typeof data.company === 'string' ? data.company : undefined,
+                notes: typeof data.notes === 'string' ? data.notes : undefined,
+                role,
+                active: data.active === true && role !== 'VISITOR',
+                updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+                createdAt: data.createdAt ?? null,
+                updatedAt: data.updatedAt ?? null,
+              } satisfies UserRoleRecord;
+            });
+          } catch (err) {
+            if (!USE_SUPABASE && isQuotaError(err)) {
+              tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
+            }
+            isPartialDirectory = true;
+            return [] as UserRoleRecord[];
+          }
+        })();
+
+        const safeProfilesPromise = (async () => {
+          try {
+            const rawDocs = USE_SUPABASE
+              ? (await sbGetCollection('userProfiles', { limit: 500, forceRefresh, useCache: false })).map((r) => ({ id: r.id, data: r.data }))
+              : await (async () => {
+                  const snap = await getDocs(query(collection(db, 'userProfiles'), limit(25)));
+                  recordNetworkQuery(Math.max(1, snap.size), false, 'userProfiles', 'getDocs');
+                  return snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+                })();
+            return rawDocs.map((d) => {
+              const data = d.data as Partial<UserProfileDoc>;
+              return {
+                uid: d.id,
+                displayName: typeof data.displayName === 'string' ? data.displayName : '',
+                email: typeof data.email === 'string' ? data.email : '',
+                phone: typeof data.phone === 'string' ? data.phone : '',
+                photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+                createdAt: data.createdAt ?? null,
+                updatedAt: data.updatedAt ?? null,
+              } satisfies UserProfileDoc;
+            });
+          } catch (err) {
+            if (!USE_SUPABASE && isQuotaError(err)) {
+              tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
+            }
+            return [] as UserProfileDoc[];
+          }
+        })();
+
+        const [liveRoles, migratedUsers, loadedProfiles, loadedLogs] = await Promise.all([
+          safeRolesPromise,
+          loadMigratedUsersReadOnly(250, forceRefresh),
+          safeProfilesPromise,
+          safeActivityPromise,
+        ]);
+        const seenEmails = new Set(liveRoles.map((r) => r.email.trim().toLowerCase()).filter(Boolean));
+        cachedRoles = [...liveRoles];
+        for (const mu of migratedUsers) {
+          const ek = mu.email.trim().toLowerCase();
+          if (ek && seenEmails.has(ek)) continue;
+          if (ek) seenEmails.add(ek);
+          cachedRoles.push(mu);
+        }
+        cachedProfiles = loadedProfiles;
+        cachedLogs = loadedLogs;
         return {
-          id: d.id,
-          actorUid: typeof raw.actorUid === 'string' ? raw.actorUid : '',
-          actorName: typeof raw.actorName === 'string' ? raw.actorName : 'مستخدم',
-          actorEmail: typeof raw.actorEmail === 'string' ? raw.actorEmail : undefined,
-          actorRole: typeof raw.actorRole === 'string' ? raw.actorRole : 'SUPERVISOR',
-          entityType: typeof raw.entityType === 'string' ? raw.entityType : 'other',
-          entityId: typeof raw.entityId === 'string' ? raw.entityId : d.id,
-          count: typeof raw.count === 'number' && Number.isFinite(raw.count) ? raw.count : 1,
-          createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : null,
-        } satisfies LeaderboardActivityRecord;
-      });
-    } catch (err) {
-      if (isQuotaError(err)) {
-        tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+          userRoles: cachedRoles,
+          userProfiles: cachedProfiles,
+          activityLogs: cachedLogs,
+          isPartialDirectory: cachedPartial,
+        };
+      } else {
+        // Non-admin Supervisor: read activityLogs + strictly their own profile/role doc
+        const safeOwnRolePromise = (async () => {
+          try {
+            let roleData: Partial<UserRoleRecord> | null = null;
+            let roleId = currentUser.uid;
+            if (USE_SUPABASE) {
+              const sbRole = await sbGetDoc('userRoles', currentUser.uid, { forceRefresh, useCache: false });
+              if (!sbRole) return [] as UserRoleRecord[];
+              roleId = sbRole.id;
+              roleData = sbRole.data as Partial<UserRoleRecord>;
+            } else {
+              const snap = await getDoc(doc(db, 'userRoles', currentUser.uid));
+              recordNetworkQuery(1, false, 'userRoles', 'getDoc');
+              if (!snap.exists()) return [] as UserRoleRecord[];
+              roleId = snap.id;
+              roleData = snap.data() as Partial<UserRoleRecord>;
+            }
+            const data = roleData;
+            const role = normalizeRole(data.role);
+            return [
+              {
+                uid: roleId,
+                email: typeof data.email === 'string' ? data.email : currentUser.email || '',
+                displayName:
+                  typeof data.displayName === 'string' && data.displayName.trim()
+                    ? data.displayName
+                    : currentUser.displayName || 'مشرف',
+                company: typeof data.company === 'string' ? data.company : undefined,
+                role,
+                active: data.active === true && role !== 'VISITOR',
+                updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+              } satisfies UserRoleRecord,
+            ];
+          } catch {
+            return [] as UserRoleRecord[];
+          }
+        })();
+
+        const safeOwnProfilePromise = (async () => {
+          try {
+            let profileData: Partial<UserProfileDoc> | null = null;
+            let profileId = currentUser.uid;
+            if (USE_SUPABASE) {
+              const sbProfile = await sbGetDoc('userProfiles', currentUser.uid, { forceRefresh, useCache: false });
+              if (!sbProfile) return [] as UserProfileDoc[];
+              profileId = sbProfile.id;
+              profileData = sbProfile.data as Partial<UserProfileDoc>;
+            } else {
+              const snap = await getDoc(doc(db, 'userProfiles', currentUser.uid));
+              recordNetworkQuery(1, false, 'userProfiles', 'getDoc');
+              if (!snap.exists()) return [] as UserProfileDoc[];
+              profileId = snap.id;
+              profileData = snap.data() as Partial<UserProfileDoc>;
+            }
+            const data = profileData;
+            return [
+              {
+                uid: profileId,
+                displayName: typeof data.displayName === 'string' ? data.displayName : '',
+                email: typeof data.email === 'string' ? data.email : '',
+                phone: typeof data.phone === 'string' ? data.phone : '',
+                photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+              } satisfies UserProfileDoc,
+            ];
+          } catch {
+            return [] as UserProfileDoc[];
+          }
+        })();
+
+        [cachedRoles, cachedProfiles, cachedLogs] = await Promise.all([
+          safeOwnRolePromise,
+          safeOwnProfilePromise,
+          safeActivityPromise,
+        ]);
+        return {
+          userRoles: cachedRoles,
+          userProfiles: cachedProfiles,
+          activityLogs: cachedLogs,
+          isPartialDirectory: cachedPartial,
+        };
       }
-      return [] as LeaderboardActivityRecord[];
-    }
-  })();
-
-  if (isAdmin) {
-    const safeRolesPromise = (async () => {
-      try {
-        const snap = await getDocs(query(collection(db, 'userRoles'), limit(25)));
-        recordNetworkQuery(Math.max(1, snap.size), false, 'userRoles', 'getDocs');
-        return snap.docs.map((d) => {
-          const data = d.data() as Partial<UserRoleRecord>;
-          const role = normalizeRole(data.role);
-          return {
-            uid: d.id,
-            email: typeof data.email === 'string' ? data.email : '',
-            displayName:
-              typeof data.displayName === 'string' && data.displayName.trim()
-                ? data.displayName
-                : typeof data.email === 'string'
-                  ? data.email.split('@')[0]
-                  : 'مستخدم',
-            company: typeof data.company === 'string' ? data.company : undefined,
-            notes: typeof data.notes === 'string' ? data.notes : undefined,
-            role,
-            active: data.active === true && role !== 'VISITOR',
-            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
-            createdAt: data.createdAt ?? null,
-            updatedAt: data.updatedAt ?? null,
-          } satisfies UserRoleRecord;
-        });
-      } catch (err) {
-        if (isQuotaError(err)) {
-          tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
-        }
-        isPartialDirectory = true;
-        return [] as UserRoleRecord[];
-      }
-    })();
-
-    const safeProfilesPromise = (async () => {
-      try {
-        const snap = await getDocs(query(collection(db, 'userProfiles'), limit(25)));
-        recordNetworkQuery(Math.max(1, snap.size), false, 'userProfiles', 'getDocs');
-        return snap.docs.map((d) => {
-          const data = d.data() as Partial<UserProfileDoc>;
-          return {
-            uid: d.id,
-            displayName: typeof data.displayName === 'string' ? data.displayName : '',
-            email: typeof data.email === 'string' ? data.email : '',
-            phone: typeof data.phone === 'string' ? data.phone : '',
-            photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-            createdAt: data.createdAt ?? null,
-            updatedAt: data.updatedAt ?? null,
-          } satisfies UserProfileDoc;
-        });
-      } catch (err) {
-        if (isQuotaError(err)) {
-          tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
-        }
-        return [] as UserProfileDoc[];
-      }
-    })();
-
-      const [liveRoles, migratedUsers, loadedProfiles, loadedLogs] = await Promise.all([
-        safeRolesPromise,
-        loadMigratedUsersReadOnly(250, forceRefresh),
-        safeProfilesPromise,
-        safeActivityPromise,
-      ]);
-      const seenEmails = new Set(liveRoles.map((r) => r.email.trim().toLowerCase()).filter(Boolean));
-      cachedRoles = [...liveRoles];
-      for (const mu of migratedUsers) {
-        const ek = mu.email.trim().toLowerCase();
-        if (ek && seenEmails.has(ek)) continue;
-        if (ek) seenEmails.add(ek);
-        cachedRoles.push(mu);
-      }
-      cachedProfiles = loadedProfiles;
-      cachedLogs = loadedLogs;
-      return {
-        userRoles: cachedRoles,
-        userProfiles: cachedProfiles,
-        activityLogs: cachedLogs,
-        isPartialDirectory: cachedPartial,
-      };
-    } else {
-      // Non-admin Supervisor: read activityLogs + strictly their own profile/role doc
-      const safeOwnRolePromise = (async () => {
-        try {
-          const snap = await getDoc(doc(db, 'userRoles', currentUser.uid));
-          recordNetworkQuery(1, false, 'userRoles', 'getDoc');
-          if (!snap.exists()) return [] as UserRoleRecord[];
-          const data = snap.data() as Partial<UserRoleRecord>;
-          const role = normalizeRole(data.role);
-          return [
-            {
-              uid: snap.id,
-              email: typeof data.email === 'string' ? data.email : currentUser.email || '',
-              displayName:
-                typeof data.displayName === 'string' && data.displayName.trim()
-                  ? data.displayName
-                  : currentUser.displayName || 'مشرف',
-              company: typeof data.company === 'string' ? data.company : undefined,
-              role,
-              active: data.active === true && role !== 'VISITOR',
-              updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
-            } satisfies UserRoleRecord,
-          ];
-        } catch {
-          return [] as UserRoleRecord[];
-        }
-      })();
-
-      const safeOwnProfilePromise = (async () => {
-        try {
-          const snap = await getDoc(doc(db, 'userProfiles', currentUser.uid));
-          recordNetworkQuery(1, false, 'userProfiles', 'getDoc');
-          if (!snap.exists()) return [] as UserProfileDoc[];
-          const data = snap.data() as Partial<UserProfileDoc>;
-          return [
-            {
-              uid: snap.id,
-              displayName: typeof data.displayName === 'string' ? data.displayName : '',
-              email: typeof data.email === 'string' ? data.email : '',
-              phone: typeof data.phone === 'string' ? data.phone : '',
-              photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-            } satisfies UserProfileDoc,
-          ];
-        } catch {
-          return [] as UserProfileDoc[];
-        }
-      })();
-
-      [cachedRoles, cachedProfiles, cachedLogs] = await Promise.all([
-        safeOwnRolePromise,
-        safeOwnProfilePromise,
-        safeActivityPromise,
-      ]);
-      return {
-        userRoles: cachedRoles,
-        userProfiles: cachedProfiles,
-        activityLogs: cachedLogs,
-        isPartialDirectory: cachedPartial,
-      };
-    }
     },
-    { forceRefresh, persistLocal: true },
+    {
+      forceRefresh,
+      persistLocal: true,
+      sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+    },
   );
 
   userRoles = [...auxResult.data.userRoles];

@@ -22,6 +22,8 @@ import {
   recordNetworkQuery,
   tripQuotaCircuit,
 } from './readOptimizer';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbGetCollection, sbUpsertDoc } from './supabaseAdapter';
 
 export const CAIRO_TIMEZONE = 'Africa/Cairo';
 
@@ -266,10 +268,22 @@ export async function logActivityEvent(input: LogActivityInput): Promise<void> {
   }
 
   try {
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'activityLogs',
+        id,
+        {
+          ...payload,
+          createdAt: now.toISOString(),
+        },
+        user.uid,
+      );
+      return;
+    }
     await setDoc(doc(db, 'activityLogs', id), payload);
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     // Non-blocking audit log: ignore errors so main write flow succeeds safely
   }
@@ -277,7 +291,11 @@ export async function logActivityEvent(input: LogActivityInput): Promise<void> {
 
 function mapDocToEntry(id: string, raw: Record<string, unknown>): ActivityLogEntry {
   const ts = raw.createdAt instanceof Timestamp ? raw.createdAt : null;
-  const createdAtDate = ts ? ts.toDate() : null;
+  let createdAtDate: Date | null = ts ? ts.toDate() : null;
+  if (!createdAtDate && typeof raw.createdAt === 'string') {
+    const d = new Date(raw.createdAt);
+    if (Number.isFinite(d.getTime())) createdAtDate = d;
+  }
   const entityType = (
     typeof raw.entityType === 'string' && raw.entityType in ACTIVITY_TYPE_META
       ? raw.entityType
@@ -336,13 +354,29 @@ export async function loadTodayActivityLogs(
       `activity:today:${todayKey}:v1`,
       CACHE_TTL.ACTIVITY_TODAY_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbRows = await sbGetCollection('activityLogs', {
+            limit: 200,
+            forceRefresh,
+            useCache: false,
+          });
+          return sbRows
+            .map((d) => mapDocToEntry(d.id, d.data))
+            .filter((e) => !e.dateKey || e.dateKey === todayKey)
+            .sort((a, b) => (b.createdAtDate?.getTime() || 0) - (a.createdAtDate?.getTime() || 0))
+            .slice(0, 25);
+        }
         const snap = await getDocs(buildTodayQuery(now));
         recordNetworkQuery(Math.max(1, snap.docs.length), false, 'activityLogs', 'getDocs');
         return snap.docs
           .map((d) => mapDocToEntry(d.id, d.data() as Record<string, unknown>))
           .filter((e) => !e.dateKey || e.dateKey === todayKey);
       },
-      { forceRefresh, persistLocal: true },
+      {
+        forceRefresh,
+        persistLocal: true,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+      },
     );
     return result.data.map((e) => ({
       ...e,
@@ -354,9 +388,10 @@ export async function loadTodayActivityLogs(
             : null,
     }));
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
+    if (USE_SUPABASE) return [];
     handleFirestoreError(err, OperationType.LIST, 'activityLogs');
   }
 }

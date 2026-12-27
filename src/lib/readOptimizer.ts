@@ -6,6 +6,8 @@
  * - Lightweight read telemetry counters for controlled before/after testing
  */
 
+import { USE_SUPABASE } from './supabaseClient';
+
 const SIXTY_MIN_MS = 60 * 60 * 1000;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
@@ -104,13 +106,17 @@ try {
   if (typeof localStorage !== 'undefined') {
     const rawQuota = localStorage.getItem(QUOTA_FLAG_KEY);
     if (rawQuota) {
-      const parsed = JSON.parse(rawQuota) as { at?: number; reason?: string };
-      if (parsed?.at && Date.now() - parsed.at < QUOTA_COOLDOWN_MS) {
-        quotaTripped = true;
-        quotaTrippedAt = parsed.at;
-        quotaReason = typeof parsed.reason === 'string' ? parsed.reason : 'Quota exceeded';
-      } else {
+      if (USE_SUPABASE) {
         localStorage.removeItem(QUOTA_FLAG_KEY);
+      } else {
+        const parsed = JSON.parse(rawQuota) as { at?: number; reason?: string };
+        if (parsed?.at && Date.now() - parsed.at < QUOTA_COOLDOWN_MS) {
+          quotaTripped = true;
+          quotaTrippedAt = parsed.at;
+          quotaReason = typeof parsed.reason === 'string' ? parsed.reason : 'Quota exceeded';
+        } else {
+          localStorage.removeItem(QUOTA_FLAG_KEY);
+        }
       }
     }
     if (!localStorage.getItem(CACHE_RESET_MARKER_KEY)) {
@@ -183,7 +189,14 @@ export function getQuotaTripInfo(): { tripped: boolean; reason: string | null; a
   return { tripped: isQuotaCircuitOpen(), reason: quotaReason, at: quotaTrippedAt };
 }
 
-export function tripQuotaCircuit(reason: string): void {
+export function tripQuotaCircuit(
+  reason: string,
+  sourceBackend?: 'firebase' | 'supabase',
+): void {
+  const effectiveBackend = sourceBackend ?? (USE_SUPABASE ? 'supabase' : 'firebase');
+  if (effectiveBackend !== 'firebase') {
+    return;
+  }
   quotaTripped = true;
   quotaReason = reason.slice(0, 200);
   quotaTrippedAt = Date.now();
@@ -385,6 +398,37 @@ export function peekCache<T>(key: string): T | null {
 }
 
 /**
+ * Returns cached entry from memory or localStorage even if TTL expired,
+ * enabling 0ms Stale-While-Revalidate rendering while refreshing in the background.
+ */
+export function peekCacheStale<T>(key: string): { value: T; fetchedAt: number; isStale: boolean } | null {
+  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
+  if (mem && mem.value !== undefined) {
+    return {
+      value: mem.value,
+      fetchedAt: mem.fetchedAt,
+      isStale: Date.now() >= mem.expiresAt,
+    };
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(STORAGE_PREFIX + key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as CacheEntry<T>;
+      if (!parsed || parsed.value === undefined) return null;
+      return {
+        value: parsed.value,
+        fetchedAt: typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : Date.now(),
+        isStale: typeof parsed.expiresAt !== 'number' || Date.now() >= parsed.expiresAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
  * Controlled TTL cache (memory + optional localStorage / sessionStorage)
  * with in-flight deduplication and quota breaker protection.
  */
@@ -398,6 +442,7 @@ export async function cachedFetch<T>(
     persistLocal?: boolean;
     isValidCache?: (value: T) => boolean;
     shouldCache?: (value: T) => boolean;
+    sourceBackend?: 'firebase' | 'supabase';
   },
 ): Promise<CachedResult<T>> {
   const now = Date.now();
@@ -478,8 +523,11 @@ export async function cachedFetch<T>(
       }
       return { data, source: 'network', fetchedAt, expiresAt };
     } catch (error) {
-      if (isQuotaError(error)) {
-        tripQuotaCircuit(error instanceof Error ? error.message : String(error));
+      if (isQuotaError(error) && (!USE_SUPABASE || options?.sourceBackend === 'firebase')) {
+        tripQuotaCircuit(
+          error instanceof Error ? error.message : String(error),
+          options?.sourceBackend || 'firebase',
+        );
       }
       throw error;
     } finally {
@@ -562,7 +610,9 @@ export function acquireDedupedListener<T>(
     },
     (err: unknown) => {
       if (isQuotaError(err)) {
-        tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+        if (!USE_SUPABASE) {
+          tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
+        }
         // Tear down immediately so Firebase SDK stops retrying on quota exhaustion
         teardownListener(key);
       }

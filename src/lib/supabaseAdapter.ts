@@ -249,7 +249,9 @@ export async function sbGetCollection(
   }
 
   const client = getSupabaseClientOrThrow();
-  let pageSize = HEAVY_IMAGE_COLLECTIONS.has(cleanCol) ? 20 : 200;
+  const isHeavy = HEAVY_IMAGE_COLLECTIONS.has(cleanCol);
+  let pageSize = isHeavy ? 20 : 200;
+  let hitTimeout = false;
   const maxRetries = 2;
   const allRawRows: SupabaseHseRecordRow[] = [];
   const seenIds = new Set<string>();
@@ -260,9 +262,11 @@ export async function sbGetCollection(
     let attemptLimit = Math.min(pageSize, maxRows - offset);
     let lastError: unknown = null;
     let pageSucceeded = false;
+    let pageElapsedMs = 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       attemptLimit = Math.min(pageSize, maxRows - offset);
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       try {
         const { data, error } = await client
           .from(SUPABASE_TABLE)
@@ -276,12 +280,14 @@ export async function sbGetCollection(
           throw error;
         }
 
+        pageElapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
         batch = (data || []) as SupabaseHseRecordRow[];
         pageSucceeded = true;
         break;
       } catch (err) {
         lastError = err;
         if (isRetryableMigrationError(err) && attempt < maxRetries) {
+          hitTimeout = true;
           if (pageSize > 5) {
             pageSize = 5;
           }
@@ -309,6 +315,11 @@ export async function sbGetCollection(
     }
     if (batch.length < attemptLimit) break;
     offset += batch.length;
+
+    // Safe gradual ramp-up for heavy collections only when Supabase responds quickly and without prior timeout
+    if (isHeavy && !hitTimeout && pageElapsedMs > 0 && pageElapsedMs < 1200 && pageSize < 40) {
+      pageSize = Math.min(40, pageSize + 10);
+    }
   }
 
   const rows = allRawRows.map(mapRow);

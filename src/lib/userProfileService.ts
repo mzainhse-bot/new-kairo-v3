@@ -24,6 +24,8 @@ import {
   setCacheEntry,
   tripQuotaCircuit,
 } from './readOptimizer';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbGetDoc, sbUpsertDoc } from './supabaseAdapter';
 
 export interface UserProfileDoc {
   uid: string;
@@ -107,7 +109,7 @@ export function compressAvatarToDataUrl(file: File): Promise<string> {
 
 export async function loadMyUserProfile(user: User, forceRefresh = false): Promise<UserProfileDoc | null> {
   const cacheKey = `userProfile:${user.uid}:v1`;
-  if (!forceRefresh && isQuotaCircuitOpen()) {
+  if (!USE_SUPABASE && !forceRefresh && isQuotaCircuitOpen()) {
     return peekCache<UserProfileDoc | null>(cacheKey);
   }
   try {
@@ -115,6 +117,23 @@ export async function loadMyUserProfile(user: User, forceRefresh = false): Promi
       cacheKey,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbDoc = await sbGetDoc('userProfiles', user.uid, {
+            forceRefresh,
+            useCache: false,
+          });
+          if (!sbDoc) return null;
+          const data = sbDoc.data as Partial<UserProfileDoc>;
+          return {
+            uid: user.uid,
+            displayName: typeof data.displayName === 'string' ? data.displayName : (user.displayName || ''),
+            email: typeof data.email === 'string' ? data.email : (user.email || ''),
+            phone: typeof data.phone === 'string' ? data.phone : '',
+            photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        }
         const snap = await getDoc(doc(db, 'userProfiles', user.uid));
         recordNetworkQuery(1, false, `userProfiles/${user.uid}`, 'getDoc');
         if (!snap.exists()) return null;
@@ -132,13 +151,14 @@ export async function loadMyUserProfile(user: User, forceRefresh = false): Promi
       {
         forceRefresh,
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     return peekCache<UserProfileDoc | null>(cacheKey);
   }
@@ -168,6 +188,32 @@ export async function saveMyUserProfile(
   const cacheKey = `userProfile:${user.uid}:v1`;
   try {
     const cachedExisting = peekCache<UserProfileDoc | null>(cacheKey);
+    const savedDoc: UserProfileDoc = {
+      uid: user.uid,
+      displayName,
+      email,
+      phone,
+      photoURL,
+      createdAt: cachedExisting?.createdAt ?? null,
+      updatedAt: cachedExisting?.updatedAt ?? null,
+    };
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        'userProfiles',
+        user.uid,
+        {
+          uid: user.uid,
+          displayName,
+          email,
+          phone,
+          photoURL,
+          updatedAt: new Date().toISOString(),
+        },
+        user.uid,
+      );
+      setCacheEntry(cacheKey, savedDoc, CACHE_TTL.USERS_ROLES_MS, true);
+      return savedDoc;
+    }
     if (cachedExisting) {
       await updateDoc(ref, {
         displayName,
@@ -190,20 +236,11 @@ export async function saveMyUserProfile(
         { merge: true },
       );
     }
-    const savedDoc: UserProfileDoc = {
-      uid: user.uid,
-      displayName,
-      email,
-      phone,
-      photoURL,
-      createdAt: cachedExisting?.createdAt ?? null,
-      updatedAt: cachedExisting?.updatedAt ?? null,
-    };
     setCacheEntry(cacheKey, savedDoc, CACHE_TTL.USERS_ROLES_MS, true);
     return savedDoc;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     handleFirestoreError(err, OperationType.WRITE, `userProfiles/${user.uid}`);
   }

@@ -23,6 +23,8 @@ import {
   tripQuotaCircuit,
 } from './readOptimizer';
 import { MIGRATED_ROOT } from './v3MigratedAdapter';
+import { USE_SUPABASE } from './supabaseClient';
+import { sbDeleteDoc, sbGetCollection, sbGetDoc, sbUpsertDoc } from './supabaseAdapter';
 import {
   listUserRolesForAdmin,
   type ManagedRole,
@@ -384,6 +386,15 @@ export async function loadPermissionsMatrix(forceRefresh = false): Promise<Permi
       PERMISSIONS_MATRIX_CACHE_KEY,
       CACHE_TTL.USERS_ROLES_MS,
       async () => {
+        if (USE_SUPABASE) {
+          const sbDoc = await sbGetDoc(USER_ROLES_MIGRATED_COL, PERMISSIONS_MATRIX_DOC_ID, {
+            forceRefresh,
+            useCache: false,
+          });
+          if (!sbDoc) return DEFAULT_PERMISSIONS_MATRIX;
+          const data = sbDoc.data as { matrix?: unknown };
+          return sanitizePermissionsMatrix(data?.matrix ?? data);
+        }
         const snap = await getDoc(
           doc(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs', PERMISSIONS_MATRIX_DOC_ID),
         );
@@ -397,12 +408,13 @@ export async function loadPermissionsMatrix(forceRefresh = false): Promise<Permi
         persistLocal: true,
         isValidCache: (m) => Boolean(m && typeof m === 'object' && m.owner),
         shouldCache: () => true,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return sanitizePermissionsMatrix(res.data);
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
     }
     return getCachedPermissionsMatrix();
   }
@@ -421,6 +433,20 @@ export async function savePermissionsMatrix(
   setCacheEntry(PERMISSIONS_MATRIX_CACHE_KEY, sanitized, CACHE_TTL.USERS_ROLES_MS, true);
 
   try {
+    if (USE_SUPABASE) {
+      await sbUpsertDoc(
+        USER_ROLES_MIGRATED_COL,
+        PERMISSIONS_MATRIX_DOC_ID,
+        {
+          docType: 'permissionsMatrix',
+          matrix: sanitized,
+          updatedBy: adminUid,
+          updatedAt: new Date().toISOString(),
+        },
+        adminUid,
+      );
+      return sanitized;
+    }
     await setDoc(
       doc(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs', PERMISSIONS_MATRIX_DOC_ID),
       {
@@ -432,8 +458,8 @@ export async function savePermissionsMatrix(
       { merge: true },
     );
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
     }
     throw err;
   }
@@ -477,18 +503,31 @@ export async function loadManagedUsersWithRoles(forceRefresh = false): Promise<{
     MANAGED_USERS_CACHE_KEY,
     CACHE_TTL.USERS_ROLES_MS,
     async () => {
-      const [baseUsers, overrideSnap] = await Promise.all([
+      const [baseUsers, overrideDocs] = await Promise.all([
         listUserRolesForAdmin(25, forceRefresh).catch(() => [] as UserRoleRecord[]),
-        getDocs(query(collection(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs'), limit(100))).catch(() => null),
+        USE_SUPABASE
+          ? sbGetCollection(USER_ROLES_MIGRATED_COL, {
+              limit: 250,
+              forceRefresh,
+              useCache: false,
+            })
+              .then((rows) => rows.map((r) => ({ id: r.id, data: r.data })))
+              .catch(() => [] as Array<{ id: string; data: Record<string, unknown> }>)
+          : getDocs(query(collection(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs'), limit(100)))
+              .then((snap) => {
+                recordNetworkQuery(Math.max(1, snap.size), false, `${MIGRATED_ROOT}/${USER_ROLES_MIGRATED_COL}/docs`, 'getDocs');
+                return snap.docs.map((d) => ({
+                  id: d.id,
+                  data: (d.data() || {}) as Record<string, unknown>,
+                }));
+              })
+              .catch(() => [] as Array<{ id: string; data: Record<string, unknown> }>),
       ]);
-      if (overrideSnap) {
-        recordNetworkQuery(Math.max(1, overrideSnap.size), false, `${MIGRATED_ROOT}/${USER_ROLES_MIGRATED_COL}/docs`, 'getDocs');
-      }
 
       const overridesByKey = new Map<string, Record<string, unknown>>();
-      overrideSnap?.docs.forEach((d) => {
+      overrideDocs.forEach((d) => {
         if (d.id === PERMISSIONS_MATRIX_DOC_ID) return;
-        const data = (d.data() || {}) as Record<string, unknown>;
+        const data = d.data || {};
         if (data.docType !== 'userRole') return;
         overridesByKey.set(d.id, data);
         if (typeof data.email === 'string' && data.email.trim()) {
@@ -538,9 +577,9 @@ export async function loadManagedUsersWithRoles(forceRefresh = false): Promise<{
       }
 
       // Include any override-only user docs not yet present in baseUsers
-      overrideSnap?.docs.forEach((d) => {
+      overrideDocs.forEach((d) => {
         if (d.id === PERMISSIONS_MATRIX_DOC_ID) return;
-        const ov = (d.data() || {}) as Record<string, unknown>;
+        const ov = d.data || {};
         if (ov.docType !== 'userRole') return;
         const email = typeof ov.email === 'string' ? ov.email.trim() : '';
         const key = email ? email.toLowerCase() : d.id;
@@ -587,6 +626,7 @@ export async function loadManagedUsersWithRoles(forceRefresh = false): Promise<{
       persistLocal: true,
       isValidCache: (arr) => Array.isArray(arr),
       shouldCache: () => true,
+      sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
     },
   );
 
@@ -635,6 +675,60 @@ export async function updateManagedUserRoleOrStatus(params: {
   setCacheEntry(MANAGED_USERS_CACHE_KEY, nextList, CACHE_TTL.USERS_ROLES_MS, true);
 
   try {
+    if (USE_SUPABASE) {
+      const ovDocId = safeRoleDocId(target.docId || target.uid);
+      await sbUpsertDoc(
+        USER_ROLES_MIGRATED_COL,
+        ovDocId,
+        {
+          docType: 'userRole',
+          uid: target.uid,
+          email: target.email,
+          displayName: target.displayName,
+          photoUrl: target.photoUrl || '',
+          company: target.company || '',
+          canonicalRole: nextRole,
+          active: nextActive,
+          registeredAt: target.registeredAt || '—',
+          updatedBy: currentAdmin.uid,
+          updatedAt: nowIso,
+        },
+        currentAdmin.uid,
+      );
+      if (target.isAuthUid && isValidAuthUidFormat(target.uid)) {
+        const rootRole: ManagedRole = !nextActive
+          ? 'VISITOR'
+          : canonicalRoleToManagedRole(nextRole);
+        const rootActive = rootRole !== 'VISITOR';
+        const rolePayload: Record<string, unknown> = {
+          uid: target.uid,
+          email: target.email.trim().slice(0, 160),
+          displayName: target.displayName.trim().slice(0, 120),
+          role: rootRole,
+          active: rootActive,
+          updatedBy: currentAdmin.uid,
+          updatedAt: nowIso,
+        };
+        if (target.company?.trim()) rolePayload.company = target.company.trim().slice(0, 100);
+        await sbUpsertDoc('userRoles', target.uid, rolePayload, currentAdmin.uid);
+        if (nextActive && nextRole === 'owner') {
+          await sbUpsertDoc(
+            'admins',
+            target.uid,
+            {
+              email: target.email.trim().slice(0, 160),
+              displayName: target.displayName.trim().slice(0, 120),
+              createdAt: nowIso,
+            },
+            currentAdmin.uid,
+          );
+        } else {
+          await sbDeleteDoc('admins', target.uid).catch(() => {});
+        }
+      }
+      return nextList;
+    }
+
     const batch = writeBatch(db);
     const migRef = doc(db, MIGRATED_ROOT, USER_ROLES_MIGRATED_COL, 'docs', safeRoleDocId(target.docId || target.uid));
     batch.set(
@@ -709,8 +803,8 @@ export async function updateManagedUserRoleOrStatus(params: {
   } catch (err) {
     // Revert optimistic update on failure
     setCacheEntry(MANAGED_USERS_CACHE_KEY, currentList, CACHE_TTL.USERS_ROLES_MS, true);
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
     }
     throw err;
   }

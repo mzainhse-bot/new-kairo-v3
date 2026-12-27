@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { USE_SUPABASE } from './supabaseClient';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -64,6 +65,7 @@ let connectionChecked = false;
 const CONN_CHECK_KEY = 'rmed_conn_check_at_v1';
 
 export async function testConnection(): Promise<void> {
+  if (USE_SUPABASE) return;
   if (connectionChecked) return;
   connectionChecked = true;
   try {

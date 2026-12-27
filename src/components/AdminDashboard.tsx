@@ -62,9 +62,11 @@ import {
   deleteWorkerAtomic,
   deriveInventoryItemsFromLogs,
   loadAdminDashboard,
+  peekCachedAdminDashboard,
   READ_ONLY_MODE,
   saveQrSettings,
   saveWorkerAtomic,
+  type AdminDashboardResult,
   type DashboardSummaryCounts,
   type SaveWorkerResult,
 } from '../lib/hseService';
@@ -730,6 +732,7 @@ export function AdminDashboard({
   });
 
   const [loading, setLoading] = useState(true);
+  const [bgSyncing, setBgSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{
@@ -808,11 +811,8 @@ export function AdminDashboard({
   } | null>(null);
   const [trainingLightboxZoom, setTrainingLightboxZoom] = useState(1);
 
-  const refreshAll = useCallback(async (forceRefresh = false) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await loadAdminDashboard({ forceRefresh });
+  const applyDashboardData = useCallback(
+    (data: AdminDashboardResult) => {
       setWorkers(data.workers);
       setRecords(data.records);
       setPermits(data.permits);
@@ -836,12 +836,82 @@ export function AdminDashboard({
         source: data.cacheSource,
         fetchedAt: data.fetchedAt,
       });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات البوابة.');
-    } finally {
-      setLoading(false);
-    }
-  }, [onQrSettingsChanged]);
+    },
+    [onQrSettingsChanged],
+  );
+
+  const refreshAll = useCallback(
+    async (forceRefresh = false) => {
+      const cachedNow = !forceRefresh ? peekCachedAdminDashboard() : null;
+      if (cachedNow) {
+        // 0ms Stale-While-Revalidate: show cached Supabase snapshot immediately with ZERO blocking spinner
+        applyDashboardData(cachedNow);
+        setLoading(false);
+        setBgSyncing(true);
+        setError(null);
+        try {
+          const freshLight = await loadAdminDashboard({
+            forceRefresh: true,
+            deferHeavy: true,
+            onHeavyReady: (fullData) => {
+              applyDashboardData(fullData);
+              setBgSyncing(false);
+            },
+            onHeavyError: () => {
+              setBgSyncing(false);
+            },
+          });
+          if (freshLight.workers.length > 0 || cachedNow.workers.length === 0) {
+            applyDashboardData(freshLight);
+          } else {
+            // Update light collections immediately without clearing already-rendered cached workers/heavy items
+            setPermits(freshLight.permits);
+            setQrSettings(freshLight.qrSettings);
+            onQrSettingsChanged(freshLight.qrSettings);
+          }
+          if (!USE_SUPABASE) setBgSyncing(false);
+        } catch (bgErr) {
+          console.warn('[SWR BG REFRESH WARNING]', bgErr);
+          setBgSyncing(false);
+        }
+        return;
+      }
+
+      if (forceRefresh) {
+        setBgSyncing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        let heavyDeferred = false;
+        const data = await loadAdminDashboard({
+          forceRefresh,
+          deferHeavy: USE_SUPABASE,
+          onHeavyReady: (fullData) => {
+            applyDashboardData(fullData);
+            setBgSyncing(false);
+          },
+          onHeavyError: () => {
+            setBgSyncing(false);
+          },
+        });
+        heavyDeferred = USE_SUPABASE;
+        applyDashboardData(data);
+        setLoading(false);
+        if (heavyDeferred) {
+          setBgSyncing(true);
+        } else {
+          setBgSyncing(false);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات البوابة.');
+        setLoading(false);
+        setBgSyncing(false);
+      }
+    },
+    [applyDashboardData],
+  );
 
   // 0-read sync from optimistic localStorage cache after inventory/store writes
   const syncDashboardFromCache = useCallback(async () => {
@@ -4926,6 +4996,14 @@ export function AdminDashboard({
               <div className="text-left text-[11px] font-bold text-[#0f223d]">
                 <div>HSE Management System</div>
                 <div className="text-slate-500 font-normal">Safety Today ... A Better Tomorrow</div>
+              </div>
+            </div>
+          )}
+          {bgSyncing && (
+            <div className="no-print flex items-center justify-center sm:justify-start">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/5 border border-slate-200 text-slate-600 text-[11px] font-semibold">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#0f223d]" />
+                <span>جاري مزامنة أحدث البيانات...</span>
               </div>
             </div>
           )}

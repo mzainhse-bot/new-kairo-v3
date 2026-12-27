@@ -11,9 +11,11 @@ import {
   Clock,
   Download,
   Eye,
+  FileText,
   Flame,
   HardHat,
   Image as ImageIcon,
+  Loader2,
   Pencil,
   Phone,
   Plus,
@@ -40,6 +42,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { jsPDF } from 'jspdf';
 import {
   ACCIDENT_CLASSES,
   EMP_VIOLATION_ACTIONS,
@@ -195,16 +198,28 @@ function SafePortraitImg({
   );
 }
 
+function isLoadableCanvasSrc(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (!s || s.startsWith('[OVERSIZED_BASE64') || s.startsWith('[base64 image')) return false;
+  return (
+    /^https?:\/\//i.test(s) ||
+    /^blob:/i.test(s) ||
+    /^data:image\/(jpeg|jpg|png|webp|svg\+xml)(;charset=utf-8)?[;,]/i.test(s) ||
+    (s.startsWith('/') && !s.startsWith('//'))
+  );
+}
+
 function loadCanvasImageSafe(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
-    if (!isValidImageUrl(src)) {
+    if (!isLoadableCanvasSrc(src)) {
       resolve(null);
       return;
     }
     const img = new Image();
     const isHttp = /^https?:\/\//i.test(src);
     if (isHttp) img.crossOrigin = 'anonymous';
-    const timer = window.setTimeout(() => resolve(null), 3500);
+    const timer = window.setTimeout(() => resolve(null), 6000);
     img.onload = () => {
       window.clearTimeout(timer);
       resolve(img);
@@ -315,32 +330,64 @@ function drawFitText(
  * Single unified Canvas PNG exporter (1050×630 print-ready CR80 horizontal card)
  * shared across `vehicles`, `heavy_equipment`, and `lifting_equipment`.
  */
-async function downloadSafetyPermitCardPng(
+function serializeQrSvgToDataUrl(svgEl: SVGElement): string {
+  const clone = svgEl.cloneNode(true) as SVGElement;
+  if (!clone.getAttribute('xmlns')) {
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  }
+  if (!clone.getAttribute('xmlns:xlink')) {
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+  }
+  clone.setAttribute('width', '420');
+  clone.setAttribute('height', '420');
+  const svgXml = new XMLSerializer().serializeToString(clone);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
+}
+
+async function renderSafetyPermitCardCanvas(
   data: SafetyPermitCardData,
   qrWrapEl: HTMLElement | null,
-): Promise<void> {
-  const svgEl = qrWrapEl?.querySelector('svg');
-  if (!svgEl) return;
+  options?: { skipPersonPhoto?: boolean },
+): Promise<HTMLCanvasElement> {
+  if (!qrWrapEl) {
+    throw new Error('لم يتم العثور على مرجع بطاقة التعريف (QR ref غير متاح).');
+  }
+  const svgEl = qrWrapEl.querySelector('svg');
+  if (!svgEl) {
+    throw new Error('لم يتم العثور على عنصر كود QR داخل البطاقة.');
+  }
 
-  const svgXml = new XMLSerializer().serializeToString(svgEl);
-  const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-  const svgUrl = URL.createObjectURL(svgBlob);
+  const svgDataUrl = serializeQrSvgToDataUrl(svgEl);
+  const svgBlob = new Blob(
+    [new XMLSerializer().serializeToString(svgEl.cloneNode(true) as SVGElement)],
+    { type: 'image/svg+xml;charset=utf-8' },
+  );
+  const svgBlobUrl = URL.createObjectURL(svgBlob);
 
   try {
-    const [qrImg, logoImg, personImg] = await Promise.all([
-      loadCanvasImageSafe(svgUrl),
+    const [qrImgDirect, logoImg, personImg] = await Promise.all([
+      loadCanvasImageSafe(svgDataUrl),
       loadCanvasImageSafe(RMED_LOGO_SRC),
-      data.personPhoto ? loadCanvasImageSafe(data.personPhoto) : Promise.resolve(null),
+      !options?.skipPersonPhoto && data.personPhoto
+        ? loadCanvasImageSafe(data.personPhoto)
+        : Promise.resolve(null),
     ]);
-    if (!qrImg) return;
+    const qrImg = qrImgDirect || (await loadCanvasImageSafe(svgBlobUrl));
+    if (!qrImg) {
+      throw new Error('تعذّر تجهيز صورة كود QR للتصدير.');
+    }
 
+    const SCALE = 2;
     const W = 1050;
     const H = 630;
     const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
+    canvas.width = W * SCALE;
+    canvas.height = H * SCALE;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      throw new Error('المتصفح لا يدعم إنشاء صورة Canvas للبطاقة.');
+    }
+    ctx.scale(SCALE, SCALE);
 
     // Pure white print-friendly card background + crisp border
     ctx.fillStyle = '#FFFFFF';
@@ -588,16 +635,126 @@ async function downloadSafetyPermitCardPng(
     ctx.direction = 'rtl';
     ctx.fillText(`${data.statusLabelAr} / ${data.statusLabelEn}`, stX + stW / 2, stY + 27);
 
-    const pngUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = pngUrl;
-    const safeFileCode = data.code.replace(/[^a-zA-Z0-9-_]/g, '_') || 'permit';
-    a.download = `rmed-${data.moduleKey}-permit-${safeFileCode}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    return canvas;
   } finally {
-    URL.revokeObjectURL(svgUrl);
+    URL.revokeObjectURL(svgBlobUrl);
+  }
+}
+
+function isCanvasSecurityError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+  return name === 'SecurityError' || /tainted|cross-origin|insecure/i.test(msg);
+}
+
+function triggerFileDownload(url: string, filename: string, revokeAfter = false): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    if (revokeAfter) URL.revokeObjectURL(url);
+  }, 1500);
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise((resolve, reject) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png', 1.0);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/**
+ * High-resolution (scale: 2 → 2100×1260) PNG exporter shared across
+ * `vehicles`, `heavy_equipment`, and `lifting_equipment`.
+ */
+async function downloadSafetyPermitCardPng(
+  data: SafetyPermitCardData,
+  qrWrapEl: HTMLElement | null,
+): Promise<void> {
+  const safeFileCode = data.code.replace(/[^a-zA-Z0-9-_]/g, '_') || 'permit';
+  const filename = `rmed-${data.moduleKey}-permit-${safeFileCode}.png`;
+
+  const exportWithCanvas = async (canvas: HTMLCanvasElement): Promise<void> => {
+    const blob = await canvasToPngBlob(canvas);
+    if (blob) {
+      const objectUrl = URL.createObjectURL(blob);
+      triggerFileDownload(objectUrl, filename, true);
+      return;
+    }
+    const pngUrl = canvas.toDataURL('image/png');
+    triggerFileDownload(pngUrl, filename, false);
+  };
+
+  try {
+    const canvas = await renderSafetyPermitCardCanvas(data, qrWrapEl);
+    await exportWithCanvas(canvas);
+  } catch (err) {
+    if (isCanvasSecurityError(err) && data.personPhoto) {
+      const safeCanvas = await renderSafetyPermitCardCanvas(data, qrWrapEl, {
+        skipPersonPhoto: true,
+      });
+      await exportWithCanvas(safeCanvas);
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Print-ready A4 Landscape PDF exporter (scale: 2 → 2100×1260 embedded cleanly on 297×210mm)
+ * shared across `vehicles`, `heavy_equipment`, and `lifting_equipment`.
+ */
+async function downloadSafetyPermitCardPdf(
+  data: SafetyPermitCardData,
+  qrWrapEl: HTMLElement | null,
+): Promise<void> {
+  const safeFileCode = data.code.replace(/[^a-zA-Z0-9-_]/g, '_') || 'permit';
+  const filename = `rmed-${data.moduleKey}-permit-${safeFileCode}.pdf`;
+
+  const saveCanvasAsA4LandscapePdf = (canvas: HTMLCanvasElement): void => {
+    const dataUrl = canvas.toDataURL('image/png');
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 10;
+    const maxW = pageW - margin * 2;
+    const maxH = pageH - margin * 2;
+    const aspect = canvas.width / canvas.height;
+    let drawW = maxW;
+    let drawH = drawW / aspect;
+    if (drawH > maxH) {
+      drawH = maxH;
+      drawW = drawH * aspect;
+    }
+    const offsetX = (pageW - drawW) / 2;
+    const offsetY = (pageH - drawH) / 2;
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, pageW, pageH, 'F');
+    doc.addImage(dataUrl, 'PNG', offsetX, offsetY, drawW, drawH, undefined, 'FAST');
+    doc.save(filename);
+  };
+
+  try {
+    const canvas = await renderSafetyPermitCardCanvas(data, qrWrapEl);
+    saveCanvasAsA4LandscapePdf(canvas);
+  } catch (err) {
+    if (isCanvasSecurityError(err) && data.personPhoto) {
+      const safeCanvas = await renderSafetyPermitCardCanvas(data, qrWrapEl, {
+        skipPersonPhoto: true,
+      });
+      saveCanvasAsA4LandscapePdf(safeCanvas);
+      return;
+    }
+    throw err;
   }
 }
 
@@ -5237,6 +5394,11 @@ export function PortalModuleView({
   const [viewingLiftingAccEntry, setViewingLiftingAccEntry] = useState<PortalEntry | null>(null);
   const [viewingLiftingEquipEntry, setViewingLiftingEquipEntry] = useState<PortalEntry | null>(null);
   const [viewingHeavyEquipEntry, setViewingHeavyEquipEntry] = useState<PortalEntry | null>(null);
+  const [cardDownloadBusy, setCardDownloadBusy] = useState<'png' | 'pdf' | null>(null);
+  const [cardDownloadNotice, setCardDownloadNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [viewingPowerToolEntry, setViewingPowerToolEntry] = useState<PortalEntry | null>(null);
   const [viewingFirstAidEntry, setViewingFirstAidEntry] = useState<PortalEntry | null>(null);
   const [viewingScaffoldEntry, setViewingScaffoldEntry] = useState<PortalEntry | null>(null);
@@ -11814,10 +11976,49 @@ export function PortalModuleView({
     }
   };
 
+  const handleDownloadPermitCard = async (
+    permitData: SafetyPermitCardData,
+    qrWrapEl: HTMLElement | null,
+    format: 'png' | 'pdf',
+  ) => {
+    if (cardDownloadBusy) return;
+    setCardDownloadBusy(format);
+    setCardDownloadNotice(null);
+    try {
+      if (format === 'pdf') {
+        await downloadSafetyPermitCardPdf(permitData, qrWrapEl);
+        setCardDownloadNotice({
+          type: 'ok',
+          text: `تم تحميل بطاقة التعريف PDF (A4 Landscape) بنجاح: ${permitData.code}`,
+        });
+      } else {
+        await downloadSafetyPermitCardPng(permitData, qrWrapEl);
+        setCardDownloadNotice({
+          type: 'ok',
+          text: `تم تحميل صورة بطاقة التعريف بدقة عالية (PNG): ${permitData.code}`,
+        });
+      }
+    } catch (err) {
+      console.error('[CARD DOWNLOAD ERROR]', err);
+      const reason =
+        err instanceof Error && err.message
+          ? err.message
+          : 'حدث خطأ غير متوقع أثناء توليد ملف البطاقة.';
+      setCardDownloadNotice({
+        type: 'err',
+        text: `تعذّر تحميل البطاقة تلقائياً (${reason}) — تم فتح نافذة الطباعة A4 Landscape كبديل.`,
+      });
+      printPermitCardLandscape();
+    } finally {
+      setCardDownloadBusy(null);
+    }
+  };
+
   const handleDownloadLiftingEquipQrPng = (
     permitData: SafetyPermitCardData,
+    format: 'png' | 'pdf' = 'png',
   ) => {
-    void downloadSafetyPermitCardPng(permitData, liftingEquipQrWrapRef.current);
+    void handleDownloadPermitCard(permitData, liftingEquipQrWrapRef.current, format);
   };
 
   const handleHeavyEquipMultiFiles = async (
@@ -12027,8 +12228,9 @@ export function PortalModuleView({
 
   const handleDownloadHeavyEquipQrPng = (
     permitData: SafetyPermitCardData,
+    format: 'png' | 'pdf' = 'png',
   ) => {
-    void downloadSafetyPermitCardPng(permitData, heavyEquipQrWrapRef.current);
+    void handleDownloadPermitCard(permitData, heavyEquipQrWrapRef.current, format);
   };
 
   const handleOpenHarnessProfile = (entry: PortalEntry) => {
@@ -12554,8 +12756,11 @@ export function PortalModuleView({
     void handleChecklistFiles(e.dataTransfer.files);
   };
 
-  const handleDownloadVehicleQrPng = (permitData: SafetyPermitCardData) => {
-    void downloadSafetyPermitCardPng(permitData, vehicleQrWrapRef.current);
+  const handleDownloadVehicleQrPng = (
+    permitData: SafetyPermitCardData,
+    format: 'png' | 'pdf' = 'png',
+  ) => {
+    void handleDownloadPermitCard(permitData, vehicleQrWrapRef.current, format);
   };
 
   const openVehicleLightbox = (
@@ -18290,14 +18495,53 @@ export function PortalModuleView({
                 />
               </div>
 
+              {cardDownloadNotice && (
+                <div
+                  role="alert"
+                  className={`no-print flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold border ${
+                    cardDownloadNotice.type === 'ok'
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                      : 'bg-red-500/20 border-red-400/50 text-red-100'
+                  }`}
+                >
+                  <span>{cardDownloadNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCardDownloadNotice(null)}
+                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => handleDownloadVehicleQrPng(permitData)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                  disabled={cardDownloadBusy !== null}
+                  onClick={() => handleDownloadVehicleQrPng(permitData, 'pdf')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
-                  <Download className="w-4 h-4" />
-                  تحميل QR (PNG)
+                  {cardDownloadBusy === 'pdf' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                  {cardDownloadBusy === 'pdf' ? 'جاري التجهيز...' : 'تحميل بطاقة PDF (A4)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cardDownloadBusy !== null}
+                  onClick={() => handleDownloadVehicleQrPng(permitData, 'png')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  {cardDownloadBusy === 'png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  {cardDownloadBusy === 'png' ? 'جاري التحميل...' : 'تحميل QR (PNG)'}
                 </button>
                 <button
                   type="button"
@@ -19234,11 +19478,29 @@ export function PortalModuleView({
                 <div className="no-print flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleDownloadLiftingEquipQrPng(permitData)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                    disabled={cardDownloadBusy !== null}
+                    onClick={() => handleDownloadLiftingEquipQrPng(permitData, 'pdf')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
-                    <Download className="w-4 h-4" />
-                    تحميل QR
+                    {cardDownloadBusy === 'pdf' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileText className="w-4 h-4" />
+                    )}
+                    {cardDownloadBusy === 'pdf' ? 'جاري التجهيز...' : 'تحميل PDF (A4)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cardDownloadBusy !== null}
+                    onClick={() => handleDownloadLiftingEquipQrPng(permitData, 'png')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    {cardDownloadBusy === 'png' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    {cardDownloadBusy === 'png' ? 'جاري التحميل...' : 'تحميل QR'}
                   </button>
                   <button
                     type="button"
@@ -19250,7 +19512,10 @@ export function PortalModuleView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewingLiftingEquipEntry(null)}
+                    onClick={() => {
+                      setCardDownloadNotice(null);
+                      setViewingLiftingEquipEntry(null);
+                    }}
                     className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
                   >
                     <X className="w-5 h-5" />
@@ -19259,6 +19524,26 @@ export function PortalModuleView({
               </div>
 
               <div className="permit-print-body p-6 space-y-5 overflow-y-auto">
+                {cardDownloadNotice && (
+                  <div
+                    role="alert"
+                    className={`no-print flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold border ${
+                      cardDownloadNotice.type === 'ok'
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                        : 'bg-red-500/20 border-red-400/50 text-red-100'
+                    }`}
+                  >
+                    <span>{cardDownloadNotice.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCardDownloadNotice(null)}
+                      className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                      aria-label="إغلاق"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 {/* Unified Print-Friendly Safety Permit Card */}
                 <UnifiedSafetyPermitCard
                   data={permitData}
@@ -19750,11 +20035,29 @@ export function PortalModuleView({
                 <div className="no-print flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleDownloadHeavyEquipQrPng(permitData)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                    disabled={cardDownloadBusy !== null}
+                    onClick={() => handleDownloadHeavyEquipQrPng(permitData, 'pdf')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
-                    <Download className="w-4 h-4" />
-                    تحميل QR
+                    {cardDownloadBusy === 'pdf' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileText className="w-4 h-4" />
+                    )}
+                    {cardDownloadBusy === 'pdf' ? 'جاري التجهيز...' : 'تحميل PDF (A4)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cardDownloadBusy !== null}
+                    onClick={() => handleDownloadHeavyEquipQrPng(permitData, 'png')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    {cardDownloadBusy === 'png' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    {cardDownloadBusy === 'png' ? 'جاري التحميل...' : 'تحميل QR'}
                   </button>
                   <button
                     type="button"
@@ -19766,7 +20069,10 @@ export function PortalModuleView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewingHeavyEquipEntry(null)}
+                    onClick={() => {
+                      setCardDownloadNotice(null);
+                      setViewingHeavyEquipEntry(null);
+                    }}
                     className="p-2 rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
                   >
                     <X className="w-5 h-5" />
@@ -19775,6 +20081,26 @@ export function PortalModuleView({
               </div>
 
               <div className="permit-print-body p-6 space-y-5 overflow-y-auto">
+                {cardDownloadNotice && (
+                  <div
+                    role="alert"
+                    className={`no-print flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold border ${
+                      cardDownloadNotice.type === 'ok'
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                        : 'bg-red-500/20 border-red-400/50 text-red-100'
+                    }`}
+                  >
+                    <span>{cardDownloadNotice.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCardDownloadNotice(null)}
+                      className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                      aria-label="إغلاق"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 {/* Unified Print-Friendly Safety Permit Card */}
                 <UnifiedSafetyPermitCard
                   data={permitData}

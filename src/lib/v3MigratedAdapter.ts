@@ -485,12 +485,13 @@ export async function fetchMigratedDocsSafe(
         isValidCache: (v) => Array.isArray(v) && (!USE_SUPABASE || v.length > 0),
         // Avoid caching empty arrays in Supabase mode so migrated/new data always appears immediately
         shouldCache: (v) => (USE_SUPABASE ? Array.isArray(v) && v.length > 0 : !isQuotaCircuitOpen()),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return sortDocsNewestFirst(res.data);
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
     } else if (typeof console !== 'undefined') {
       console.warn(`[RMED V3] Failed reading ${MIGRATED_ROOT}/${cleanCol}/docs:`, err);
     }
@@ -696,7 +697,7 @@ export async function fetchMigratedDocById(
     if (cachedHit) return cachedHit;
   }
 
-  if (isQuotaCircuitOpen()) {
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) {
     throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
   }
 
@@ -771,8 +772,8 @@ export async function fetchMigratedDocById(
 
     return null;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
       throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
     }
     throw err;
@@ -1735,7 +1736,7 @@ export async function loadPublicQrAssetByCode(
     if (cached) return cached;
   }
 
-  if (isQuotaCircuitOpen()) {
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) {
     throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
   }
 
@@ -1788,8 +1789,8 @@ export async function loadPublicQrAssetByCode(
         // Only try alternate case variants if token differs in case and first wasn't exact uppercase
         break;
       } catch (err) {
-        if (isQuotaError(err)) {
-          tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+        if (!USE_SUPABASE && isQuotaError(err)) {
+          tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
           throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
         }
         lastError = err;
@@ -1832,8 +1833,8 @@ export async function loadPublicQrAssetByCode(
             };
           }
         } catch (err) {
-          if (err instanceof QuotaExceededError || isQuotaError(err)) {
-            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          if (!USE_SUPABASE && (err instanceof QuotaExceededError || isQuotaError(err))) {
+            tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
             throw new QuotaExceededError(QUOTA_EXCEEDED_MESSAGE_AR);
           }
           lastError = err;
@@ -2119,24 +2120,145 @@ export const PORTAL_SOURCE_MAP: Array<{ col: string; module: PortalModuleId; cap
   { col: 'clinicTransactions', module: 'clinic', cap: 15 },
 ];
 
+const HEAVY_DASHBOARD_COLLECTIONS = new Set(['workers', 'induction', 'powerTools']);
+
+function buildMigratedBundleFromRaw(params: {
+  rawWorkers: Array<{ id: string; data: Record<string, unknown> }>;
+  rawPermits: Array<{ id: string; data: Record<string, unknown> }>;
+  rawTrain: Array<{ id: string; data: Record<string, unknown> }>;
+  rawInduction: Array<{ id: string; data: Record<string, unknown> }>;
+  portalDocsByCol: Map<string, Array<{ id: string; data: Record<string, unknown> }>>;
+}): MigratedDashboardBundle {
+  const workers = params.rawWorkers.map((d) => mapMigratedWorker(d.id, d.data));
+  const permits = params.rawPermits.map((d) => mapMigratedPermit(d.id, d.data));
+  const records: HseRecord[] = [
+    ...params.rawTrain.map((d) => mapMigratedTrainingToRecord('train', d.id, d.data)),
+    ...params.rawInduction.map((d) => mapMigratedTrainingToRecord('induction', d.id, d.data)),
+  ];
+
+  const portalEntries: PortalEntry[] = [];
+  PORTAL_SOURCE_MAP.forEach((spec) => {
+    const docs = params.portalDocsByCol.get(spec.col) || [];
+    for (const d of docs) {
+      portalEntries.push(mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
+    }
+  });
+
+  // Sort by date desc in memory safely (never drops docs missing createdAt!)
+  permits.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  records.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  portalEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  return {
+    workers,
+    records,
+    permits,
+    portalEntries,
+    sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
+  };
+}
+
 /**
- * Fetches & maps real migrated legacy data from V3 `migratedLegacy/{col}/docs`
- * with strict bounded queries (`limit(15)` / `limit(25)`), ZERO automatic `getCountFromServer`,
- * ZERO strict `orderBy`, and 30-minute memory + localStorage caching to prevent 429 quota exhaustion.
+ * Fetches & maps real migrated legacy data from Supabase / V3 `migratedLegacy/{col}/docs`.
+ * Supports two-phase loading (`deferHeavy: true` + `onHeavyReady`) so light collections render
+ * immediately while heavy base64-image collections (`workers`, `induction`, `powerTools`) sync
+ * silently in the background.
  */
 export async function loadMigratedDashboardBundle(options?: {
   includeClinic?: boolean;
   forceRefresh?: boolean;
+  deferHeavy?: boolean;
+  onHeavyReady?: (bundle: MigratedDashboardBundle) => void;
+  onHeavyError?: (err: unknown) => void;
 }): Promise<MigratedDashboardBundle> {
   console.log('[SB MODE]', USE_SUPABASE);
   const includeClinic = options?.includeClinic !== false;
   const cacheKey = includeClinic ? 'v3:migratedBundle:clinic:v2' : 'v3:migratedBundle:noclinic:v2';
+  const coreLimit = USE_SUPABASE ? 5000 : 25;
+
+  // Two-phase fast-first path: await light collections only, return immediately with any cached heavy docs,
+  // and finish heavy collections (`workers`, `induction`, `powerTools`) silently in the background.
+  if (options?.deferHeavy && USE_SUPABASE) {
+    const lightSpecs = PORTAL_SOURCE_MAP.filter((spec) => !HEAVY_DASHBOARD_COLLECTIONS.has(spec.col));
+    const heavySpecs = PORTAL_SOURCE_MAP.filter((spec) => HEAVY_DASHBOARD_COLLECTIONS.has(spec.col));
+
+    const [rawPermits, rawTrain, ...lightPortalResults] = await Promise.all([
+      fetchMigratedDocsSafe('permits', coreLimit, options.forceRefresh),
+      fetchMigratedDocsSafe('train', coreLimit, options.forceRefresh),
+      ...lightSpecs.map((spec) =>
+        spec.col === 'clinicTransactions' && !includeClinic
+          ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
+          : fetchMigratedDocsSafe(spec.col, USE_SUPABASE ? 5000 : spec.cap, options.forceRefresh),
+      ),
+    ]);
+
+    const portalDocsByCol = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
+    lightSpecs.forEach((spec, idx) => {
+      portalDocsByCol.set(spec.col, lightPortalResults[idx] || []);
+    });
+
+    // Seed heavy collections from existing localStorage cache if present so UI never flashes empty
+    const cachedWorkersRaw =
+      peekCache<Array<{ id: string; data: Record<string, unknown> }>>(`v3:migCol:workers:${coreLimit}:v1`) || [];
+    const cachedInductionRaw =
+      peekCache<Array<{ id: string; data: Record<string, unknown> }>>(`v3:migCol:induction:${coreLimit}:v1`) || [];
+    heavySpecs.forEach((spec) => {
+      const cap = USE_SUPABASE ? 5000 : spec.cap;
+      const cachedHeavy =
+        peekCache<Array<{ id: string; data: Record<string, unknown> }>>(`v3:migCol:${spec.col}:${cap}:v1`) || [];
+      portalDocsByCol.set(spec.col, cachedHeavy);
+    });
+
+    const initialBundle = buildMigratedBundleFromRaw({
+      rawWorkers: cachedWorkersRaw,
+      rawPermits,
+      rawTrain,
+      rawInduction: cachedInductionRaw,
+      portalDocsByCol,
+    });
+
+    // Fire heavy collections in the background (non-blocking)
+    void Promise.all([
+      fetchMigratedDocsSafe('workers', coreLimit, options.forceRefresh),
+      fetchMigratedDocsSafe('induction', coreLimit, options.forceRefresh),
+      ...heavySpecs.map((spec) =>
+        fetchMigratedDocsSafe(spec.col, USE_SUPABASE ? 5000 : spec.cap, options.forceRefresh),
+      ),
+    ])
+      .then(([rawWorkers, rawInduction, ...heavyPortalResults]) => {
+        const fullPortalDocsByCol = new Map(portalDocsByCol);
+        heavySpecs.forEach((spec, idx) => {
+          fullPortalDocsByCol.set(spec.col, heavyPortalResults[idx] || []);
+        });
+        const fullBundle = buildMigratedBundleFromRaw({
+          rawWorkers,
+          rawPermits,
+          rawTrain,
+          rawInduction,
+          portalDocsByCol: fullPortalDocsByCol,
+        });
+        if (
+          fullBundle.workers.length > 0 ||
+          fullBundle.records.length > 0 ||
+          fullBundle.permits.length > 0 ||
+          fullBundle.portalEntries.length > 0
+        ) {
+          setCacheEntry(cacheKey, fullBundle, CACHE_TTL.COLLECTION_PAGE_MS, true);
+        }
+        options.onHeavyReady?.(fullBundle);
+      })
+      .catch((heavyErr) => {
+        console.warn('[SB HEAVY BG ERROR]', heavyErr);
+        options.onHeavyError?.(heavyErr);
+      });
+
+    return initialBundle;
+  }
 
   const result = await cachedFetch<MigratedDashboardBundle>(
     cacheKey,
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
-      const coreLimit = USE_SUPABASE ? 5000 : 25;
       const [rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
         fetchMigratedDocsSafe('workers', coreLimit, options?.forceRefresh),
         fetchMigratedDocsSafe('permits', coreLimit, options?.forceRefresh),
@@ -2149,33 +2271,18 @@ export async function loadMigratedDashboardBundle(options?: {
         ),
       ]);
 
-      const workers = rawWorkers.map((d) => mapMigratedWorker(d.id, d.data));
-      const permits = rawPermits.map((d) => mapMigratedPermit(d.id, d.data));
-      const records: HseRecord[] = [
-        ...rawTrain.map((d) => mapMigratedTrainingToRecord('train', d.id, d.data)),
-        ...rawInduction.map((d) => mapMigratedTrainingToRecord('induction', d.id, d.data)),
-      ];
-
-      const portalEntries: PortalEntry[] = [];
+      const portalDocsByCol = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
       PORTAL_SOURCE_MAP.forEach((spec, idx) => {
-        const docs = portalResults[idx] || [];
-        for (const d of docs) {
-          portalEntries.push(mapMigratedPortalDoc(spec.module, spec.col, d.id, d.data));
-        }
+        portalDocsByCol.set(spec.col, portalResults[idx] || []);
       });
 
-      // Sort by date desc in memory safely (never drops docs missing createdAt!)
-      permits.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-      records.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-      portalEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-
-      return {
-        workers,
-        records,
-        permits,
-        portalEntries,
-        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
-      };
+      return buildMigratedBundleFromRaw({
+        rawWorkers,
+        rawPermits,
+        rawTrain,
+        rawInduction,
+        portalDocsByCol,
+      });
     },
     {
       forceRefresh: options?.forceRefresh,
@@ -2242,7 +2349,8 @@ export async function loadMigratedUsersReadOnly(
     {
       forceRefresh,
       persistLocal: true,
-      shouldCache: () => !isQuotaCircuitOpen(),
+      shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+      sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
     },
   );
 
@@ -2592,7 +2700,7 @@ export async function loadWorker360FromMigrated(
   }
 
   // Targeted bounded queries against migratedLegacy/{col}/docs ONLY when cache is cold
-  if (!isQuotaCircuitOpen()) {
+  if (USE_SUPABASE || !isQuotaCircuitOpen()) {
     const probeVal = (worker.code || worker.workerId || worker.nationalId || '').trim();
     const probeFieldHint = worker.code
       ? 'code'
@@ -2608,7 +2716,7 @@ export async function loadWorker360FromMigrated(
       }).slice(0, forceRefresh ? 10 : 6);
 
       for (const src of coreSources) {
-        if (isQuotaCircuitOpen()) break;
+        if (!USE_SUPABASE && isQuotaCircuitOpen()) break;
         sourcesScanned.push(src.col);
         const targetField =
           probeFieldHint && src.queryFields.includes(probeFieldHint)
@@ -2658,8 +2766,8 @@ export async function loadWorker360FromMigrated(
             }
           }
         } catch (err) {
-          if (isQuotaError(err)) {
-            tripQuotaCircuit(err instanceof Error ? err.message : String(err));
+          if (!USE_SUPABASE && isQuotaError(err)) {
+            tripQuotaCircuit(err instanceof Error ? err.message : String(err), 'firebase');
             break;
           }
         }
@@ -2682,7 +2790,7 @@ export async function loadWorker360FromMigrated(
     sourcesScanned,
   };
 
-  if (!isQuotaCircuitOpen()) {
+  if (USE_SUPABASE || !isQuotaCircuitOpen()) {
     setCacheEntry(cacheKey, result, CACHE_TTL.WORKER_PROFILE_MS, true);
   }
   return result;
@@ -3619,12 +3727,13 @@ export async function loadCompactSnapshot(options?: {
         forceRefresh: options?.forceRefresh,
         persistLocal: true,
         shouldCache: (val) => val !== null,
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data;
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     return peekCompactSnapshot();
   }
@@ -3806,7 +3915,7 @@ export async function loadMyReportsLowRead(
   forceRefresh = false,
 ): Promise<PortalEntry[]> {
   if (!uid) return [];
-  if (isQuotaCircuitOpen()) {
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) {
     return peekCache<PortalEntry[]>(myReportsCacheKey(uid)) || [];
   }
   try {
@@ -3840,13 +3949,14 @@ export async function loadMyReportsLowRead(
       {
         forceRefresh,
         persistLocal: true,
-        shouldCache: () => !isQuotaCircuitOpen(),
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
+        sourceBackend: USE_SUPABASE ? 'supabase' : 'firebase',
       },
     );
     return res.data || [];
   } catch (err) {
-    if (isQuotaError(err)) {
-      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded');
+    if (!USE_SUPABASE && isQuotaError(err)) {
+      tripQuotaCircuit(err instanceof Error ? err.message : 'Quota exceeded', 'firebase');
     }
     return peekCache<PortalEntry[]>(myReportsCacheKey(uid)) || [];
   }
