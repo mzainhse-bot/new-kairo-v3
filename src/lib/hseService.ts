@@ -1154,6 +1154,7 @@ export interface InventoryDispenseInput {
   diagnosis?: string;
   date: string;
   notes?: string;
+  dispatchBatchId?: string;
 }
 
 export async function dispenseInventoryItem(input: InventoryDispenseInput): Promise<string> {
@@ -1172,6 +1173,7 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
   const linkedWorkerId = (input.workerId || '').trim();
   const linkedName = (input.workerName || '').trim();
   const linkedNationalId = (input.nationalId || '').replace(/\s+/g, '').trim();
+  const batchId = (input.dispatchBatchId || '').trim();
   const safeDate = input.date.trim() || getTodayIso();
   const itemName = (input.itemName || input.itemId).trim();
   const unit = (input.unit || (isClinic ? 'علبة' : 'قطعة')).trim();
@@ -1186,6 +1188,7 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     unit,
     scope: input.scope,
     txType: 'outbound',
+    ...(batchId ? { dispatchBatchId: batchId } : {}),
     ...(linkedWorkerId ? { workerId: linkedWorkerId } : {}),
     ...(linkedCode ? { workerCode: linkedCode } : {}),
     ...(linkedNationalId ? { nationalId: linkedNationalId } : {}),
@@ -1204,6 +1207,7 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     workerCode: linkedCode,
     workerName: linkedName,
     nationalId: linkedNationalId,
+    ...(batchId ? { dispatchBatchId: batchId } : {}),
     status: 'Closed' as PortalEntryStatus,
     severity: 'Low' as PortalSeverity,
     quantity: qty,

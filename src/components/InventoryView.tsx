@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   Package,
+  Plus,
   Printer,
   QrCode,
   Search,
@@ -105,9 +106,11 @@ export function InventoryView({
     notes: '',
   });
 
+  const [outItems, setOutItems] = useState<Array<{ rowId: string; itemId: string; quantity: number }>>([
+    { rowId: 'row-initial-0', itemId: '', quantity: 1 },
+  ]);
+
   const [outForm, setOutForm] = useState({
-    itemId: '',
-    qty: 1,
     workerId: '',
     workerCode: '',
     workerName: '',
@@ -402,42 +405,134 @@ export function InventoryView({
     }
   };
 
+  const handleAddOutItemRow = () => {
+    setError(null);
+    setOutItems((prev) => [
+      ...prev,
+      {
+        rowId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        itemId: '',
+        quantity: 1,
+      },
+    ]);
+  };
+
+  const handleRemoveOutItemRow = (rowId: string) => {
+    setError(null);
+    setOutItems((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.rowId !== rowId)));
+  };
+
+  const handleUpdateOutItemRow = (
+    rowId: string,
+    patch: Partial<{ itemId: string; quantity: number }>,
+  ) => {
+    setError(null);
+    setOutItems((prev) =>
+      prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)),
+    );
+  };
+
   const handleOutboundSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!outForm.itemId) {
-      setError('يرجى اختيار الصنف المراد صرفه.');
+
+    if (outItems.length === 0) {
+      setError('يرجى إضافة صنف واحد على الأقل.');
       return;
     }
-    const selectedItem = scopedItems.find((i) => i.id === outForm.itemId);
-    setSaving(true);
-    try {
-      await dispenseInventoryItem({
-        scope,
-        itemId: outForm.itemId,
-        itemName: selectedItem?.name,
-        unit: selectedItem?.unit,
-        currentQty: selectedItem?.qty,
-        qty: outForm.qty,
-        workerId: outForm.workerId,
-        workerCode: outForm.workerCode,
-        workerName: outForm.workerName,
-        nationalId: outForm.nationalId,
-        contractor: outForm.contractor,
-        location: outForm.location,
-        diagnosis: outForm.diagnosis,
-        date: outForm.date,
-        notes: outForm.notes,
+
+    const seenItemIds = new Set<string>();
+    const validatedRows: Array<{
+      rowId: string;
+      itemId: string;
+      itemName: string;
+      unit: string;
+      availableQty: number;
+      qty: number;
+    }> = [];
+
+    for (const row of outItems) {
+      if (!row.itemId) {
+        setError('يرجى اختيار الصنف في جميع الصفوف أو حذف الصف الفارغ.');
+        return;
+      }
+      const selectedItem = scopedItems.find((i) => i.id === row.itemId);
+      if (!selectedItem) {
+        setError('أحد الأصناف المختارة غير موجود في القائمة الحالية.');
+        return;
+      }
+      if (seenItemIds.has(row.itemId)) {
+        setError(
+          `لا يمكن تكرار الصنف «${selectedItem.name}» مرتين في نفس الطلب — يرجى تعديل الكمية في صف واحد.`,
+        );
+        return;
+      }
+      seenItemIds.add(row.itemId);
+
+      const qty = Math.round(Number(row.quantity) || 0);
+      if (qty < 1) {
+        setError(`يرجى إدخال كمية صحيحة (1 على الأقل) للصنف «${selectedItem.name}».`);
+        return;
+      }
+      if (qty > selectedItem.qty) {
+        setError(
+          `الكمية المطلوبة من «${selectedItem.name}» (${qty}) تتجاوز الرصيد المتاح (${selectedItem.qty} ${selectedItem.unit}).`,
+        );
+        return;
+      }
+      validatedRows.push({
+        rowId: row.rowId,
+        itemId: selectedItem.id,
+        itemName: selectedItem.name,
+        unit: selectedItem.unit,
+        availableQty: selectedItem.qty,
+        qty,
       });
+    }
+
+    const dispatchBatchId = `DSP-${Date.now().toString(36).toUpperCase()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`;
+
+    setSaving(true);
+    const savedRowIds = new Set<string>();
+    try {
+      for (const line of validatedRows) {
+        await dispenseInventoryItem({
+          scope,
+          itemId: line.itemId,
+          itemName: line.itemName,
+          unit: line.unit,
+          currentQty: line.availableQty,
+          qty: line.qty,
+          workerId: outForm.workerId,
+          workerCode: outForm.workerCode,
+          workerName: outForm.workerName,
+          nationalId: outForm.nationalId,
+          contractor: outForm.contractor,
+          location: outForm.location,
+          diagnosis: outForm.diagnosis,
+          date: outForm.date,
+          notes: outForm.notes,
+          dispatchBatchId,
+        });
+        savedRowIds.add(line.rowId);
+      }
+
       await onRefresh();
+      const countLabel =
+        validatedRows.length === 1
+          ? `صنف واحد («${validatedRows[0].itemName}»)`
+          : `${validatedRows.length} أصناف`;
       flashNotice(
         isClinic
-          ? 'تم صرف الدواء وخصم الرصيد مع إخفاء التشخيص عن الـ QR العام.'
-          : 'تم صرف المهمات وخصم الرصيد وتحديث الكاش المحلي فوراً (0 قراءات إضافية).',
+          ? `تم صرف ${countLabel} وخصم الرصيد (إذن ${dispatchBatchId}) مع إخفاء التشخيص عن الـ QR العام.`
+          : `تم صرف ${countLabel} وخصم الأرصدة (إذن ${dispatchBatchId}) وتحديث الكاش المحلي فوراً.`,
       );
+      setOutItems([{ rowId: `row-${Date.now()}-0`, itemId: '', quantity: 1 }]);
       setOutForm((p) => ({
         ...p,
-        qty: 1,
         workerId: '',
         workerCode: '',
         workerName: '',
@@ -449,6 +544,15 @@ export function InventoryView({
       setWorkerDropdownOpen(false);
       setActiveTab('stock');
     } catch (err) {
+      if (savedRowIds.size > 0) {
+        await onRefresh();
+        setOutItems((prev) => {
+          const remaining = prev.filter((r) => !savedRowIds.has(r.rowId));
+          return remaining.length > 0
+            ? remaining
+            : [{ rowId: `row-${Date.now()}-0`, itemId: '', quantity: 1 }];
+        });
+      }
       setError(err instanceof Error ? err.message : 'تعذّر تسجيل الصرف.');
     } finally {
       setSaving(false);
@@ -698,7 +802,8 @@ export function InventoryView({
                             <button
                               type="button"
                               onClick={() => {
-                                setOutForm((p) => ({ ...p, itemId: it.id, qty: 1 }));
+                                setError(null);
+                                setOutItems([{ rowId: `row-${Date.now()}-0`, itemId: it.id, quantity: 1 }]);
                                 setActiveTab('outbound');
                               }}
                               disabled={it.qty <= 0}
@@ -904,37 +1009,119 @@ export function InventoryView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">اختر الصنف *</label>
-              <select
-                required
-                value={outForm.itemId}
-                onChange={(e) => setOutForm((p) => ({ ...p, itemId: e.target.value }))}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            <div className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-[#0f223d]">
+                  الأصناف المطلوب صرفها *
+                </label>
+                <span className="text-[11px] font-bold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-md">
+                  {outItems.length} {outItems.length === 1 ? 'صنف' : 'أصناف'} •{' '}
+                  {outItems.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)} وحدة
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {outItems.map((row, rowIdx) => {
+                  const selectedItem = scopedItems.find((i) => i.id === row.itemId);
+                  const qtyExceeds =
+                    Boolean(selectedItem) && Number(row.quantity) > (selectedItem?.qty ?? 0);
+                  const duplicateIds = new Set(
+                    outItems
+                      .filter((r) => r.rowId !== row.rowId && r.itemId)
+                      .map((r) => r.itemId),
+                  );
+                  return (
+                    <div key={row.rowId} className="space-y-1">
+                      <div className="flex items-end gap-2">
+                        <div className="flex-1 min-w-0">
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            {rowIdx === 0 ? 'اختر الصنف *' : `الصنف #${rowIdx + 1} *`}
+                          </label>
+                          <select
+                            required
+                            value={row.itemId}
+                            onChange={(e) =>
+                              handleUpdateOutItemRow(row.rowId, { itemId: e.target.value })
+                            }
+                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#f97316]/50"
+                          >
+                            <option value="">— اختر من الأصناف المتاحة —</option>
+                            {scopedItems.map((i) => {
+                              const alreadyPicked = duplicateIds.has(i.id);
+                              return (
+                                <option
+                                  key={i.id}
+                                  value={i.id}
+                                  disabled={i.qty <= 0 || alreadyPicked}
+                                >
+                                  {i.name} — المتاح: {i.qty} {i.unit}
+                                  {alreadyPicked ? ' (مختار بالفعل)' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+
+                        <div className="w-24 sm:w-28 shrink-0">
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            الكمية *
+                          </label>
+                          <input
+                            type="number"
+                            required
+                            min={1}
+                            max={10000}
+                            value={row.quantity}
+                            onChange={(e) =>
+                              handleUpdateOutItemRow(row.rowId, {
+                                quantity: Number(e.target.value),
+                              })
+                            }
+                            className={`w-full px-3 py-2 text-sm font-mono border rounded-lg bg-white focus:outline-none focus:ring-2 ${
+                              qtyExceeds
+                                ? 'border-rose-500 text-rose-700 focus:ring-rose-400/60'
+                                : 'border-slate-300 focus:ring-[#f97316]/50'
+                            }`}
+                          />
+                        </div>
+
+                        {outItems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveOutItemRow(row.rowId)}
+                            className="shrink-0 h-[38px] w-[38px] inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 transition-colors cursor-pointer"
+                            title="حذف هذا الصنف"
+                            aria-label="حذف الصنف"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {qtyExceeds && selectedItem && (
+                        <p className="text-[11px] font-semibold text-rose-600 flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          الكمية تتجاوز الرصيد المتاح من «{selectedItem.name}» ({selectedItem.qty}{' '}
+                          {selectedItem.unit})
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddOutItemRow}
+                disabled={scopedItems.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f223d] bg-white border border-dashed border-slate-400 rounded-lg hover:bg-orange-50 hover:border-[#f97316] hover:text-[#ea580c] transition-colors disabled:opacity-50 cursor-pointer"
               >
-                <option value="">— اختر من الأصناف المتاحة —</option>
-                {scopedItems.map((i) => (
-                  <option key={i.id} value={i.id} disabled={i.qty <= 0}>
-                    {i.name} — المتاح: {i.qty} {i.unit}
-                  </option>
-                ))}
-              </select>
+                <Plus className="w-4 h-4" />
+                <span>إضافة صنف آخر</span>
+              </button>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">الكمية المصروفة *</label>
-              <input
-                type="number"
-                required
-                min={1}
-                max={10000}
-                value={outForm.qty}
-                onChange={(e) => setOutForm((p) => ({ ...p, qty: Number(e.target.value) }))}
-                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">التاريخ *</label>
               <input
                 type="date"
