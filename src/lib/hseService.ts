@@ -1112,8 +1112,10 @@ export interface InventoryDispenseInput {
   unit?: string;
   currentQty?: number;
   qty: number;
+  workerId?: string;
   workerCode?: string;
   workerName?: string;
+  nationalId?: string;
   contractor?: string;
   location?: string;
   diagnosis?: string;
@@ -1134,7 +1136,9 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
   const targetCol = isClinic ? 'clinicTransactions' : 'storeTransactions';
   const moduleId: PortalModuleId = isClinic ? 'clinic' : 'store_stock';
   const linkedCode = normalizeWorkerCode(input.workerCode || '');
+  const linkedWorkerId = (input.workerId || '').trim();
   const linkedName = (input.workerName || '').trim();
+  const linkedNationalId = (input.nationalId || '').replace(/\s+/g, '').trim();
   const safeDate = input.date.trim() || getTodayIso();
   const itemName = (input.itemName || input.itemId).trim();
   const unit = (input.unit || (isClinic ? 'علبة' : 'قطعة')).trim();
@@ -1149,6 +1153,9 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     unit,
     scope: input.scope,
     txType: 'outbound',
+    ...(linkedWorkerId ? { workerId: linkedWorkerId } : {}),
+    ...(linkedCode ? { workerCode: linkedCode } : {}),
+    ...(linkedNationalId ? { nationalId: linkedNationalId } : {}),
     ...(isClinic && input.diagnosis?.trim() ? { diagnosis: input.diagnosis.trim() } : {}),
   });
   const nowIso = new Date().toISOString();
@@ -1160,8 +1167,10 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     location,
     contractor,
     owner: '',
+    workerId: linkedWorkerId,
     workerCode: linkedCode,
     workerName: linkedName,
+    nationalId: linkedNationalId,
     status: 'Closed' as PortalEntryStatus,
     severity: 'Low' as PortalSeverity,
     quantity: qty,
@@ -1191,8 +1200,10 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
       location: docFields.location,
       contractor: docFields.contractor,
       owner: docFields.owner,
-      workerCode: docFields.workerCode,
-      workerName: docFields.workerName,
+      workerId: docFields.workerId || undefined,
+      workerCode: docFields.workerCode || undefined,
+      workerName: docFields.workerName || undefined,
+      nationalId: docFields.nationalId || undefined,
       status: docFields.status,
       severity: docFields.severity,
       quantity: docFields.quantity,
@@ -1205,6 +1216,29 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     };
     optimisticUpsertPortalEntryInCache(savedEntry);
     optimisticAddMyReportToCache(uid, savedEntry);
+    // Invalidate targeted Worker 360 / query caches for the recipient so QR & timeline reflect this transaction immediately
+    if (typeof localStorage !== 'undefined' && (linkedCode || linkedWorkerId || linkedNationalId)) {
+      const needles = [linkedCode, linkedWorkerId, linkedNationalId]
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      try {
+        const toRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          const kl = k.toLowerCase();
+          if (
+            (kl.includes('v3:migworker360:') || kl.includes(`v3:mig360q:${targetCol.toLowerCase()}:`)) &&
+            needles.some((n) => kl.includes(n))
+          ) {
+            toRemove.push(k);
+          }
+        }
+        toRemove.forEach((k) => localStorage.removeItem(k));
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
     void logActivityEvent({
       action: 'create',
       entityType: mapPortalModuleToActivityType(moduleId),
