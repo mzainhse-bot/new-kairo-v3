@@ -429,7 +429,9 @@ export async function fetchMigratedDocsSafe(
   forceRefresh = false,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
   const cleanCol = colName.trim();
-  const safeLimit = Math.max(1, Math.min(25, maxDocs));
+  const safeLimit = USE_SUPABASE
+    ? Math.max(1, Math.min(10000, maxDocs <= 25 ? 5000 : maxDocs))
+    : Math.max(1, Math.min(25, maxDocs));
   const colCacheKey = `v3:migCol:${cleanCol}:${safeLimit}:v1`;
 
   // Unified 6-hour localStorage cache per migratedLegacy collection (0 Reads on refresh/reopen)
@@ -440,7 +442,7 @@ export async function fetchMigratedDocsSafe(
     }
   }
 
-  if (isQuotaCircuitOpen()) {
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) {
     if (typeof console !== 'undefined') {
       console.warn(`[RMED V3] Skipping ${MIGRATED_ROOT}/${cleanCol}/docs: session quota guard active.`);
     }
@@ -481,7 +483,7 @@ export async function fetchMigratedDocsSafe(
         forceRefresh,
         persistLocal: true,
         // Cache even legitimate empty collections for 6 hours so we don't re-query them on every load
-        shouldCache: () => !isQuotaCircuitOpen(),
+        shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
       },
     );
     return sortDocsNewestFirst(res.data);
@@ -2110,6 +2112,7 @@ export async function loadMigratedDashboardBundle(options?: {
   includeClinic?: boolean;
   forceRefresh?: boolean;
 }): Promise<MigratedDashboardBundle> {
+  console.log('[SB MODE]', USE_SUPABASE);
   const includeClinic = options?.includeClinic !== false;
   const cacheKey = includeClinic ? 'v3:migratedBundle:clinic:v2' : 'v3:migratedBundle:noclinic:v2';
 
@@ -2117,15 +2120,16 @@ export async function loadMigratedDashboardBundle(options?: {
     cacheKey,
     CACHE_TTL.COLLECTION_PAGE_MS,
     async () => {
+      const coreLimit = USE_SUPABASE ? 5000 : 25;
       const [rawWorkers, rawPermits, rawTrain, rawInduction, ...portalResults] = await Promise.all([
-        fetchMigratedDocsSafe('workers', 25, options?.forceRefresh),
-        fetchMigratedDocsSafe('permits', 25, options?.forceRefresh),
-        fetchMigratedDocsSafe('train', 25, options?.forceRefresh),
-        fetchMigratedDocsSafe('induction', 25, options?.forceRefresh),
+        fetchMigratedDocsSafe('workers', coreLimit, options?.forceRefresh),
+        fetchMigratedDocsSafe('permits', coreLimit, options?.forceRefresh),
+        fetchMigratedDocsSafe('train', coreLimit, options?.forceRefresh),
+        fetchMigratedDocsSafe('induction', coreLimit, options?.forceRefresh),
         ...PORTAL_SOURCE_MAP.map((spec) =>
           spec.col === 'clinicTransactions' && !includeClinic
             ? Promise.resolve([] as Array<{ id: string; data: Record<string, unknown> }>)
-            : fetchMigratedDocsSafe(spec.col, spec.cap, options?.forceRefresh),
+            : fetchMigratedDocsSafe(spec.col, USE_SUPABASE ? 5000 : spec.cap, options?.forceRefresh),
         ),
       ]);
 
@@ -2154,7 +2158,7 @@ export async function loadMigratedDashboardBundle(options?: {
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      shouldCache: () => !isQuotaCircuitOpen(),
+      shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
     },
   );
 
@@ -2170,7 +2174,9 @@ export async function loadMigratedUsersReadOnly(
   maxDocs = 25,
   forceRefresh = false,
 ): Promise<UserRoleRecord[]> {
-  const safeLimit = Math.max(1, Math.min(25, maxDocs));
+  const safeLimit = USE_SUPABASE
+    ? Math.max(1, Math.min(1000, maxDocs <= 25 ? 1000 : maxDocs))
+    : Math.max(1, Math.min(25, maxDocs));
   const result = await cachedFetch<UserRoleRecord[]>(
     `v3:migratedUsers:${safeLimit}:v2`,
     CACHE_TTL.USERS_ROLES_MS,
@@ -2582,7 +2588,7 @@ export async function loadWorker360FromMigrated(
             : null;
           if (!docs) {
             if (USE_SUPABASE) {
-              const sbRows = await sbQueryByField(src.col, targetField, probeVal, 15);
+              const sbRows = await sbQueryByField(src.col, targetField, probeVal, 100);
               docs = sbRows.map((d) => ({ id: d.id, data: d.data }));
             } else {
               const colRef = collection(db, MIGRATED_ROOT, src.col, 'docs');
@@ -3486,7 +3492,8 @@ export function searchWorkersInSnapshot(
 export async function loadCompactSnapshot(options?: {
   forceRefresh?: boolean;
 }): Promise<CompactPublicSnapshot | null> {
-  if (isQuotaCircuitOpen()) {
+  console.log('[SB MODE]', USE_SUPABASE);
+  if (!USE_SUPABASE && isQuotaCircuitOpen()) {
     return peekCompactSnapshot();
   }
   try {

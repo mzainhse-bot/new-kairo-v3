@@ -144,8 +144,8 @@ export function InventoryView({
     let active = true;
     setLoadingWorkers(true);
     void Promise.all([
-      sbGetCollection('workers', { limit: 1000 }).catch(() => []),
-      sbGetCollection('induction', { limit: 1000 }).catch(() => []),
+      sbGetCollection('workers').catch(() => []),
+      sbGetCollection('induction').catch(() => []),
     ])
       .then(([workerRows, inductionRows]) => {
         if (!active) return;

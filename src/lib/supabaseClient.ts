@@ -8,6 +8,11 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 const rawUrl = String(import.meta.env.VITE_SUPABASE_URL || '').trim();
 const rawAnonKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
+console.log('[SB INIT]', {
+  urlSet: Boolean(import.meta.env.VITE_SUPABASE_URL),
+  keySet: Boolean(import.meta.env.VITE_SUPABASE_ANON_KEY),
+});
+
 export const SUPABASE_URL = rawUrl;
 export const SUPABASE_ANON_KEY = rawAnonKey;
 

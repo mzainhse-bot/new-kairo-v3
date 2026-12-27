@@ -71,6 +71,7 @@ import {
 import {
   computeTrainingTotalHours,
   DEFAULT_TABLE_PAGE_SIZE,
+  invalidateCache,
   peekCache,
   updateCacheEntry,
 } from '../lib/readOptimizer';
@@ -4881,9 +4882,10 @@ export function AdminDashboard({
             </button>
             <button
               type="button"
-              onClick={() =>
-                void (isEmployeeLiteMode ? handleRefreshEmployeeLite(true) : refreshAll(true))
-              }
+              onClick={() => {
+                invalidateCache();
+                void (isEmployeeLiteMode ? handleRefreshEmployeeLite(true) : refreshAll(true));
+              }}
               className="p-2 rounded-lg cursor-pointer text-slate-200 hover:bg-white/10"
               title="تحديث البيانات"
             >

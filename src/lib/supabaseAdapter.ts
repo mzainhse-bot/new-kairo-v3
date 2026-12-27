@@ -128,6 +128,9 @@ function formatSupabaseError(err: unknown, context: string): string {
 function mapRow(row: SupabaseHseRecordRow): SupabaseDocResult {
   const rawData =
     row.data && typeof row.data === 'object' ? { ...row.data } : {};
+  if (!rawData.id) {
+    rawData.id = row.id;
+  }
   if (row.created_by && !rawData.createdBy) {
     rawData.createdBy = row.created_by;
   }
@@ -191,16 +194,45 @@ function removeCachedCollectionOnDelete(col: string, id: string): void {
   }
 }
 
+const CORE_UNBOUNDED_COLLECTIONS = new Set([
+  'workers',
+  'induction',
+  'train',
+  'vehicles',
+  'heavyEquipment',
+  'liftingEquipment',
+  'storeTransactions',
+  'employeeViolations',
+  'violations',
+  'permits',
+]);
+
 /**
  * Fetches all records for a given `collection_name` ordered newest first (`updated_at desc`),
- * with optional 6-hour localStorage caching.
+ * with automatic `.range()` pagination (1000 rows per page) and optional 6-hour localStorage caching.
  */
 export async function sbGetCollection(
   collectionName: string,
   options?: SupabaseReadOptions,
 ): Promise<SupabaseDocResult[]> {
   const cleanCol = assertCleanName(collectionName, 'collectionName');
-  const maxRows = Math.max(1, Math.min(5000, Math.round(options?.limit ?? 250)));
+  const requestedLimit = options?.limit;
+  const isCore = CORE_UNBOUNDED_COLLECTIONS.has(cleanCol);
+  const maxRows = Math.max(
+    1,
+    Math.min(
+      10000,
+      Math.round(
+        requestedLimit !== undefined
+          ? isCore && requestedLimit <= 25
+            ? 5000
+            : requestedLimit
+          : isCore
+            ? 5000
+            : 1000,
+      ),
+    ),
+  );
   const useCache = options?.useCache !== false;
   const forceRefresh = options?.forceRefresh === true;
   const key = colCacheKey(cleanCol, maxRows);
@@ -211,20 +243,33 @@ export async function sbGetCollection(
   }
 
   const client = getSupabaseClientOrThrow();
-  const { data, error } = await client
-    .from(SUPABASE_TABLE)
-    .select('collection_name,id,data,created_by,created_at,updated_at')
-    .eq('collection_name', cleanCol)
-    .order('updated_at', { ascending: false })
-    .limit(maxRows);
+  const pageSize = 1000;
+  const allRawRows: SupabaseHseRecordRow[] = [];
+  let offset = 0;
 
-  if (error) {
-    const msg = formatSupabaseError(error, `supabase/${cleanCol}`);
-    console.error('[READ ERROR]', msg);
-    throw new Error(msg);
+  while (offset < maxRows) {
+    const batchLimit = Math.min(pageSize, maxRows - offset);
+    const { data, error } = await client
+      .from(SUPABASE_TABLE)
+      .select('collection_name,id,data,created_by,created_at,updated_at')
+      .eq('collection_name', cleanCol)
+      .order('updated_at', { ascending: false })
+      .range(offset, offset + batchLimit - 1);
+
+    if (error) {
+      const msg = formatSupabaseError(error, `supabase/${cleanCol}`);
+      console.error('[READ ERROR]', msg);
+      throw new Error(msg);
+    }
+
+    const batch = (data || []) as SupabaseHseRecordRow[];
+    allRawRows.push(...batch);
+    if (batch.length < batchLimit) break;
+    offset += batch.length;
   }
 
-  const rows = ((data || []) as SupabaseHseRecordRow[]).map(mapRow);
+  const rows = allRawRows.map(mapRow);
+  console.log('[SB READ]', cleanCol, rows.length);
   recordNetworkQuery(
     Math.max(1, rows.length),
     false,

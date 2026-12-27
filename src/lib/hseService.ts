@@ -376,7 +376,9 @@ export async function loadWorkersPage(
   pageSize: number = PAGE_SIZES.WORKERS,
   _cursor?: QueryDocumentSnapshot | null,
 ): Promise<PaginatedResult<Worker>> {
-  const safeLimit = Math.max(1, Math.min(25, pageSize));
+  const safeLimit = USE_SUPABASE
+    ? Math.max(1, Math.min(5000, pageSize <= 25 ? 5000 : pageSize))
+    : Math.max(1, Math.min(25, pageSize));
   try {
     const res = await cachedFetch<Worker[]>(
       `v3:migPage:workers:${safeLimit}:v1`,
@@ -412,7 +414,9 @@ export async function loadWorkerRecordsTargeted(
 ): Promise<PaginatedResult<HseRecord>> {
   const code = normalizeWorkerCode(workerCode);
   if (!code) return { items: [], hasMore: false, cursor: null };
-  const safeLimit = Math.max(1, Math.min(25, pageSize));
+  const safeLimit = USE_SUPABASE
+    ? Math.max(1, Math.min(5000, pageSize <= 25 ? 5000 : pageSize))
+    : Math.max(1, Math.min(25, pageSize));
   try {
     const res = await cachedFetch<HseRecord[]>(
       `v3:migRecords:${code}:${safeLimit}:v1`,
@@ -455,7 +459,9 @@ export async function loadPortalModulePage(
 ): Promise<PaginatedResult<PortalEntry>> {
   const spec = PORTAL_SOURCE_MAP.find((s) => s.module === moduleId);
   if (!spec) return { items: [], hasMore: false, cursor: null };
-  const safeLimit = Math.max(1, Math.min(25, pageSize));
+  const safeLimit = USE_SUPABASE
+    ? Math.max(1, Math.min(5000, pageSize <= 25 ? 5000 : pageSize))
+    : Math.max(1, Math.min(25, pageSize));
   try {
     const res = await cachedFetch<PortalEntry[]>(
       `v3:migModule:${spec.col}:${safeLimit}:v1`,
@@ -503,6 +509,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
     dailyTotalHeadcount: 0,
   };
 
+  console.log('[SB MODE]', USE_SUPABASE);
   const cached = await cachedFetch(
     'dashboard:initialSnapshot:v3',
     CACHE_TTL.COLLECTION_PAGE_MS,
@@ -667,7 +674,7 @@ export async function loadAdminDashboard(options?: { forceRefresh?: boolean }): 
     {
       forceRefresh: options?.forceRefresh,
       persistLocal: true,
-      shouldCache: () => !isQuotaCircuitOpen(),
+      shouldCache: () => USE_SUPABASE || !isQuotaCircuitOpen(),
     },
   );
 
@@ -684,7 +691,7 @@ export async function loadPermitsForDate(date: string, forceRefresh = false): Pr
       `permits:date:${date}:v2`,
       CACHE_TTL.PERMITS_BY_DATE_MS,
       async () => {
-        const docs = await fetchMigratedDocsSafe('permits', 25, forceRefresh);
+        const docs = await fetchMigratedDocsSafe('permits', USE_SUPABASE ? 5000 : 25, forceRefresh);
         return docs
           .map((d) => mapMigratedPermit(d.id, d.data))
           .filter((p) => !date || p.date === date);
