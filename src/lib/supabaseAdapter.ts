@@ -206,9 +206,16 @@ const CORE_UNBOUNDED_COLLECTIONS = new Set([
   'permits',
 ]);
 
+const HEAVY_IMAGE_COLLECTIONS = new Set([
+  'workers',
+  'induction',
+  'powerTools',
+]);
+
 /**
  * Fetches all records for a given `collection_name` ordered newest first (`updated_at desc`),
- * with automatic `.range()` pagination (1000 rows per page) and optional 6-hour localStorage caching.
+ * with dynamic `.range()` pagination (20 rows/page for heavy image collections, 200 otherwise),
+ * automatic retry shrinking pageSize to 5 on 57014/500 timeouts, and optional 6-hour localStorage caching.
  */
 export async function sbGetCollection(
   collectionName: string,
@@ -242,28 +249,65 @@ export async function sbGetCollection(
   }
 
   const client = getSupabaseClientOrThrow();
-  const pageSize = 1000;
+  let pageSize = HEAVY_IMAGE_COLLECTIONS.has(cleanCol) ? 20 : 200;
+  const maxRetries = 2;
   const allRawRows: SupabaseHseRecordRow[] = [];
+  const seenIds = new Set<string>();
   let offset = 0;
 
   while (offset < maxRows) {
-    const batchLimit = Math.min(pageSize, maxRows - offset);
-    const { data, error } = await client
-      .from(SUPABASE_TABLE)
-      .select('collection_name,id,data,created_by,created_at,updated_at')
-      .eq('collection_name', cleanCol)
-      .order('updated_at', { ascending: false })
-      .range(offset, offset + batchLimit - 1);
+    let batch: SupabaseHseRecordRow[] = [];
+    let attemptLimit = Math.min(pageSize, maxRows - offset);
+    let lastError: unknown = null;
+    let pageSucceeded = false;
 
-    if (error) {
-      const msg = formatSupabaseError(error, `supabase/${cleanCol}`);
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      attemptLimit = Math.min(pageSize, maxRows - offset);
+      try {
+        const { data, error } = await client
+          .from(SUPABASE_TABLE)
+          .select('collection_name,id,data,created_by,created_at,updated_at')
+          .eq('collection_name', cleanCol)
+          .order('updated_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(offset, offset + attemptLimit - 1);
+
+        if (error) {
+          throw error;
+        }
+
+        batch = (data || []) as SupabaseHseRecordRow[];
+        pageSucceeded = true;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (isRetryableMigrationError(err) && attempt < maxRetries) {
+          if (pageSize > 5) {
+            pageSize = 5;
+          }
+          console.warn(
+            `[SB READ RETRY] ${cleanCol} offset=${offset} attempt=${attempt + 1}/${maxRetries} nextPageSize=${pageSize}`,
+          );
+          await sleepMs(450 * (attempt + 1));
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!pageSucceeded) {
+      const msg = formatSupabaseError(lastError, `supabase/${cleanCol}`);
       console.error('[READ ERROR]', msg);
       throw new Error(msg);
     }
 
-    const batch = (data || []) as SupabaseHseRecordRow[];
-    allRawRows.push(...batch);
-    if (batch.length < batchLimit) break;
+    for (const row of batch) {
+      if (!seenIds.has(row.id)) {
+        seenIds.add(row.id);
+        allRawRows.push(row);
+      }
+    }
+    if (batch.length < attemptLimit) break;
     offset += batch.length;
   }
 
