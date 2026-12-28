@@ -6,8 +6,10 @@ import {
   AlertTriangle,
   BarChart3,
   Ban,
+  Bell,
   Building2,
   Calendar,
+  CheckCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -48,6 +50,8 @@ import {
   UserCog,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
   Zap,
@@ -150,9 +154,11 @@ import {
 } from '../lib/v3MigratedAdapter';
 import {
   migrateAllFirestoreToSupabase,
+  subscribeRealtimeHseNotifications,
   USE_SUPABASE,
   type MigrationProgressReport,
   type MigrationSummary,
+  type RealtimeHseNotification,
 } from '../lib/supabaseAdapter';
 import { SUPABASE_KEY_CONFIG_ERROR } from '../lib/supabaseClient';
 import { RmedLogo } from './RmedLogo';
@@ -736,6 +742,238 @@ export function AdminDashboard({
       active = false;
     };
   }, [user.uid, user.email, user.emailVerified]);
+  const [rtNotifications, setRtNotifications] = useState<RealtimeHseNotification[]>(() => {
+    try {
+      const raw = localStorage.getItem('rmed_rt_notifications_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as RealtimeHseNotification[]).slice(0, 25) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [rtDropdownOpen, setRtDropdownOpen] = useState(false);
+  const [rtToast, setRtToast] = useState<RealtimeHseNotification | null>(null);
+  const [rtSoundMuted, setRtSoundMuted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rmed_rt_sound_muted_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [rtBrowserPerm, setRtBrowserPerm] = useState<'default' | 'granted' | 'denied' | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+  const rtBellRef = useRef<HTMLDivElement | null>(null);
+  const rtSeenKeysRef = useRef<Set<string>>(new Set());
+  const rtToastTimerRef = useRef<number | null>(null);
+  const rtSoundMutedRef = useRef<boolean>(rtSoundMuted);
+  useEffect(() => {
+    rtSoundMutedRef.current = rtSoundMuted;
+  }, [rtSoundMuted]);
+
+  const rtUnreadCount = useMemo(
+    () => rtNotifications.reduce((acc, n) => acc + (n.read ? 0 : 1), 0),
+    [rtNotifications],
+  );
+
+  const playRealtimeChime = useCallback((isCritical: boolean) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const playTone = (freq: number, startOffset: number, duration: number, gainPeak: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = isCritical ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime + startOffset);
+        gain.gain.exponentialRampToValueAtTime(gainPeak, ctx.currentTime + startOffset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + startOffset + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + startOffset);
+        osc.stop(ctx.currentTime + startOffset + duration + 0.02);
+      };
+      if (isCritical) {
+        // Clearer double chime for critical events (nearMiss, violations, ncr, observations)
+        playTone(880, 0, 0.17, 0.18);
+        playTone(1046.5, 0.21, 0.22, 0.2);
+      } else {
+        // Gentle short single chime for normal events
+        playTone(659.25, 0, 0.18, 0.12);
+      }
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 900);
+    } catch {
+      // Ignore autoplay / restricted audio context errors
+    }
+  }, []);
+
+  const persistRtNotifications = useCallback((next: RealtimeHseNotification[]) => {
+    try {
+      localStorage.setItem('rmed_rt_notifications_v1', JSON.stringify(next.slice(0, 25)));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
+
+  const handleToggleRtSound = useCallback(() => {
+    setRtSoundMuted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('rmed_rt_sound_muted_v1', next ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      if (!next) {
+        playRealtimeChime(false);
+      }
+      return next;
+    });
+  }, [playRealtimeChime]);
+
+  const handleRequestBrowserNotifPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setRtBrowserPerm('unsupported');
+      return;
+    }
+    try {
+      const res = await Notification.requestPermission();
+      setRtBrowserPerm(res);
+    } catch {
+      // Ignore blocked permission requests
+    }
+  }, []);
+
+  const handleMarkAllRtRead = useCallback(() => {
+    setRtNotifications((prev) => {
+      const next = prev.map((n) => (n.read ? n : { ...n, read: true }));
+      persistRtNotifications(next);
+      return next;
+    });
+  }, [persistRtNotifications]);
+
+  const handleClearAllRt = useCallback(() => {
+    setRtNotifications([]);
+    persistRtNotifications([]);
+  }, [persistRtNotifications]);
+
+  const formatRtTime = useCallback((iso: string): string => {
+    try {
+      const ts = new Date(iso).getTime();
+      if (!Number.isFinite(ts)) return '';
+      const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diffSec < 60) return 'الآن';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `منذ ${diffMin} د`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `منذ ${diffHr} س`;
+      return new Date(iso).toLocaleString('ar-EG', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }, []);
+
+  // Close Bell dropdown on outside click
+  useEffect(() => {
+    if (!rtDropdownOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (rtBellRef.current && !rtBellRef.current.contains(e.target as Node)) {
+        setRtDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [rtDropdownOpen]);
+
+  // Single lightweight Supabase Realtime subscription (INSERT only, zero polling)
+  useEffect(() => {
+    if (!USE_SUPABASE || !user.uid) return;
+    const seen = rtSeenKeysRef.current;
+    const unsubscribe = subscribeRealtimeHseNotifications({
+      currentUserId: user.uid,
+      currentUserEmail: user.email,
+      onNotification: (item) => {
+        if (seen.has(item.key)) return;
+        seen.add(item.key);
+        if (seen.size > 200) {
+          const first = seen.values().next().value;
+          if (first) seen.delete(first);
+        }
+
+        setRtNotifications((prev) => {
+          if (prev.some((n) => n.key === item.key)) return prev;
+          const next = [item, ...prev].slice(0, 25);
+          persistRtNotifications(next);
+          return next;
+        });
+
+        setRtToast(item);
+        if (rtToastTimerRef.current !== null) {
+          window.clearTimeout(rtToastTimerRef.current);
+        }
+        rtToastTimerRef.current = window.setTimeout(() => {
+          setRtToast((cur) => (cur?.key === item.key ? null : cur));
+          rtToastTimerRef.current = null;
+        }, 6000);
+
+        if (!rtSoundMutedRef.current) {
+          playRealtimeChime(item.isCritical);
+        }
+
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            const notif = new Notification(`🔔 ${item.labelAr} — بواسطة: ${item.actorName}`, {
+              body: item.title,
+              tag: item.key,
+            });
+            notif.onclick = () => {
+              try {
+                window.focus();
+                setRtNotifications((prev) => {
+                  const next = prev.map((n) => (n.key === item.key ? { ...n, read: true } : n));
+                  persistRtNotifications(next);
+                  return next;
+                });
+                setActiveView(item.targetView as NavViewId);
+                notif.close();
+              } catch {
+                // Ignore focus/close errors
+              }
+            };
+          } catch {
+            // Ignore restricted browser Notification contexts
+          }
+        }
+      },
+    });
+
+    return () => {
+      if (rtToastTimerRef.current !== null) {
+        window.clearTimeout(rtToastTimerRef.current);
+        rtToastTimerRef.current = null;
+      }
+      unsubscribe();
+    };
+  }, [user.uid, user.email, persistRtNotifications, playRealtimeChime]);
+
   const [publishedSafeManHours, setPublishedSafeManHours] = useState<number | null>(null);
   const [baselineValues, setBaselineValues] = useState<ProjectBaselineValues | null>(() =>
     peekCachedBaselineValues(),
@@ -5242,6 +5480,163 @@ export function AdminDashboard({
               <UserIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">الملف الشخصي</span>
             </button>
+            <div className="relative" ref={rtBellRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setRtDropdownOpen((prev) => !prev);
+                }}
+                className="relative p-2 rounded-lg cursor-pointer bg-white/10 hover:bg-white/20 border border-white/20 text-slate-100 transition-colors"
+                title="الإشعارات اللحظية"
+                aria-label="الإشعارات اللحظية"
+              >
+                <Bell className="w-4 h-4" />
+                {rtUnreadCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none flex items-center justify-center border border-slate-900 shadow">
+                    {rtUnreadCount > 9 ? '9+' : rtUnreadCount}
+                  </span>
+                )}
+              </button>
+
+              {rtDropdownOpen && (
+                <div
+                  className="absolute left-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/20 bg-slate-950/95 backdrop-blur-xl shadow-2xl overflow-hidden z-50 text-white"
+                  dir="rtl"
+                >
+                  <div className="px-4 py-3 border-b border-white/15 flex items-center justify-between gap-2 bg-slate-900/70">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Bell className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-xs font-extrabold truncate">
+                        الإشعارات اللحظية
+                      </span>
+                      {rtUnreadCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
+                          {rtUnreadCount} جديد
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleRtSound}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
+                        rtSoundMuted
+                          ? 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                          : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25'
+                      }`}
+                      title={rtSoundMuted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                    >
+                      {rtSoundMuted ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{rtSoundMuted ? 'مكتوم' : 'الصوت'}</span>
+                    </button>
+                  </div>
+
+                  <div className="px-3 py-2 border-b border-white/10 flex flex-wrap items-center gap-1.5 bg-slate-900/40">
+                    <button
+                      type="button"
+                      onClick={handleMarkAllRtRead}
+                      disabled={rtUnreadCount === 0}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 text-[10px] font-bold text-slate-100 cursor-pointer"
+                    >
+                      <CheckCheck className="w-3 h-3" />
+                      تحديد الكل كمقروء
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearAllRt}
+                      disabled={rtNotifications.length === 0}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-rose-500/25 disabled:opacity-40 text-[10px] font-bold text-rose-200 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      مسح الكل
+                    </button>
+                    {rtBrowserPerm !== 'granted' && rtBrowserPerm !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestBrowserNotifPermission()}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/35 text-[10px] font-bold text-amber-200 cursor-pointer mr-auto"
+                      >
+                        <Bell className="w-3 h-3" />
+                        {rtBrowserPerm === 'denied'
+                          ? 'تم حظر إشعارات المتصفح'
+                          : 'تفعيل إشعارات المتصفح'}
+                      </button>
+                    )}
+                    {rtBrowserPerm === 'granted' && (
+                      <span className="text-[10px] font-semibold text-emerald-300 mr-auto">
+                        إشعارات المتصفح مفعّلة
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-white/10">
+                    {rtNotifications.length === 0 ? (
+                      <div className="py-10 px-4 text-center text-xs text-slate-400">
+                        لا توجد إشعارات جديدة حالياً.
+                      </div>
+                    ) : (
+                      rtNotifications.map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => {
+                            setRtNotifications((prev) => {
+                              const next = prev.map((n) =>
+                                n.key === item.key ? { ...n, read: true } : n,
+                              );
+                              persistRtNotifications(next);
+                              return next;
+                            });
+                            setRtDropdownOpen(false);
+                            navigate(item.targetView as NavViewId);
+                          }}
+                          className={`w-full text-right px-4 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                            item.read
+                              ? 'hover:bg-white/5 opacity-75'
+                              : item.isCritical
+                                ? 'bg-rose-500/10 hover:bg-rose-500/20'
+                                : 'bg-amber-500/10 hover:bg-amber-500/15'
+                          }`}
+                        >
+                          <span
+                            className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                              item.read
+                                ? 'bg-slate-600'
+                                : item.isCritical
+                                  ? 'bg-rose-400'
+                                  : 'bg-amber-400'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`text-[11px] font-extrabold truncate ${
+                                  item.isCritical ? 'text-rose-200' : 'text-amber-200'
+                                }`}
+                              >
+                                {item.labelAr}
+                              </span>
+                              <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                                {formatRtTime(item.createdAt)}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-100 truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              بواسطة: {item.actorName}
+                            </div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -5649,6 +6044,70 @@ export function AdminDashboard({
         onClose={() => setQrScannerOpen(false)}
         onScan={(token) => onOpenProfile(token)}
       />
+
+      {rtToast && (
+        <div
+          role="status"
+          dir="rtl"
+          className={`no-print fixed bottom-5 left-5 z-[80] w-[calc(100vw-2.5rem)] max-w-sm rounded-2xl border backdrop-blur-xl shadow-2xl p-4 text-white transition-all ${
+            rtToast.isCritical
+              ? 'bg-rose-950/95 border-rose-400/50'
+              : 'bg-slate-900/95 border-amber-400/45'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                const target = rtToast;
+                setRtToast(null);
+                if (rtToastTimerRef.current !== null) {
+                  window.clearTimeout(rtToastTimerRef.current);
+                  rtToastTimerRef.current = null;
+                }
+                setRtNotifications((prev) => {
+                  const next = prev.map((n) => (n.key === target.key ? { ...n, read: true } : n));
+                  persistRtNotifications(next);
+                  return next;
+                });
+                navigate(target.targetView as NavViewId);
+              }}
+              className="flex-1 min-w-0 text-right space-y-1 cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                <Bell
+                  className={`w-4 h-4 shrink-0 ${
+                    rtToast.isCritical ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                />
+                <span className="truncate">
+                  {rtToast.labelAr} — بواسطة: {rtToast.actorName}
+                </span>
+              </div>
+              <div className="text-xs text-slate-200 line-clamp-2">
+                {rtToast.title}
+              </div>
+              <div className="text-[10px] text-amber-200/90 font-semibold">
+                اضغط للانتقال مباشرةً إلى القسم
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRtToast(null);
+                if (rtToastTimerRef.current !== null) {
+                  window.clearTimeout(rtToastTimerRef.current);
+                  rtToastTimerRef.current = null;
+                }
+              }}
+              className="p-1 rounded-lg hover:bg-white/15 text-slate-300 shrink-0 cursor-pointer"
+              aria-label="إغلاق الإشعار"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

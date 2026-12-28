@@ -19,7 +19,7 @@ import {
   recordNetworkQuery,
   setCacheEntry,
 } from './readOptimizer';
-import { getSupabaseClientOrThrow, USE_SUPABASE } from './supabaseClient';
+import { getSupabaseClientOrThrow, supabase, USE_SUPABASE } from './supabaseClient';
 
 export const SUPABASE_TABLE = 'hse_records';
 
@@ -1033,6 +1033,151 @@ export async function migrateAllFirestoreToSupabase(
     perCollectionCounts,
     errors,
     durationMs: Date.now() - startedAt,
+  };
+}
+
+export interface RealtimeNotificationMeta {
+  labelAr: string;
+  targetView: string;
+  isCritical: boolean;
+}
+
+export const REALTIME_NOTIFICATION_META: Record<string, RealtimeNotificationMeta> = {
+  violations: { labelAr: 'مخالفة مقاول جديدة', targetView: 'contractor_violation', isCritical: true },
+  employeeViolations: { labelAr: 'مخالفة عامل جديدة', targetView: 'employee_violation', isCritical: false },
+  ncr: { labelAr: 'تقرير عدم مطابقة (NCR) جديد', targetView: 'ncr', isCritical: true },
+  nearMiss: { labelAr: 'حادث وشيك (Near Miss) جديد', targetView: 'near_miss', isCritical: true },
+  observations: { labelAr: 'ملاحظة سلامة جديدة', targetView: 'observation', isCritical: true },
+  permits: { labelAr: 'تصريح عمل جديد', targetView: 'permits', isCritical: false },
+  storeTransactions: { labelAr: 'حركة مخزن جديدة', targetView: 'store_stock', isCritical: false },
+  induction: { labelAr: 'محاضرة أولية جديدة', targetView: 'induction', isCritical: false },
+  workers: { labelAr: 'تسجيل عامل جديد', targetView: 'workers', isCritical: false },
+  clinicTransactions: { labelAr: 'حركة عيادة جديدة', targetView: 'clinic', isCritical: false },
+};
+
+export interface RealtimeHseNotification {
+  key: string;
+  collectionName: string;
+  recordId: string;
+  labelAr: string;
+  title: string;
+  actorName: string;
+  targetView: string;
+  isCritical: boolean;
+  createdAt: string;
+  read: boolean;
+}
+
+function safeNotifyText(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  const cleaned = val.replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.startsWith('data:image/')) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
+/**
+ * Single lightweight Supabase Realtime channel listening ONLY to INSERT events
+ * on `public.hse_records` for key HSE collections. Zero polling, zero refetching.
+ * Returns a cleanup function that calls `supabase.removeChannel(channel)`.
+ */
+export function subscribeRealtimeHseNotifications(params: {
+  currentUserId: string;
+  currentUserEmail?: string | null;
+  onNotification: (item: RealtimeHseNotification) => void;
+}): () => void {
+  if (!USE_SUPABASE || !supabase) {
+    return () => {};
+  }
+
+  const client = supabase;
+  const uidNorm = String(params.currentUserId || '').trim().toLowerCase();
+  const emailNorm = String(params.currentUserEmail || '').trim().toLowerCase();
+
+  const channel = client
+    .channel('hse-realtime-notifications')
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: SUPABASE_TABLE,
+      },
+      (payload) => {
+        try {
+          const row = (payload?.new || {}) as SupabaseHseRecordRow;
+          const col = String(row.collection_name || '').trim();
+          const meta = REALTIME_NOTIFICATION_META[col];
+          if (!meta) return;
+
+          const recordId = String(row.id || '').trim();
+          if (!recordId) return;
+
+          const data = row.data && typeof row.data === 'object' ? row.data : {};
+
+          // Ignore records created by the currently logged-in user
+          const ownerCandidates = [
+            row.created_by,
+            data.created_by,
+            data.createdByUid,
+            data.createdByEmail,
+            data.createdBy,
+            data.userId,
+            data.email,
+            data.ownerEmail,
+          ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+
+          if (uidNorm && ownerCandidates.includes(uidNorm)) return;
+          if (emailNorm && ownerCandidates.includes(emailNorm)) return;
+
+          const actorRaw =
+            safeNotifyText(data.createdByName, 60) ||
+            safeNotifyText(data.reporter, 60) ||
+            safeNotifyText(data.safetyOfficer, 60) ||
+            safeNotifyText(data.supervisor, 60) ||
+            safeNotifyText(data.owner, 60) ||
+            (typeof data.createdByEmail === 'string' && data.createdByEmail.includes('@')
+              ? safeNotifyText(data.createdByEmail.split('@')[0], 60)
+              : '') ||
+            'موظف';
+
+          const titleRaw =
+            safeNotifyText(data.title, 90) ||
+            safeNotifyText(data.workerName, 90) ||
+            safeNotifyText(data.name, 90) ||
+            safeNotifyText(data.permitNo, 90) ||
+            safeNotifyText(data.description, 90) ||
+            safeNotifyText(data.workType, 90) ||
+            safeNotifyText(data.location, 90) ||
+            recordId;
+
+          const createdAt =
+            typeof row.created_at === 'string' && row.created_at
+              ? row.created_at
+              : new Date().toISOString();
+
+          params.onNotification({
+            key: `${col}:${recordId}`,
+            collectionName: col,
+            recordId,
+            labelAr: meta.labelAr,
+            title: titleRaw,
+            actorName: actorRaw,
+            targetView: meta.targetView,
+            isCritical: meta.isCritical,
+            createdAt,
+            read: false,
+          });
+        } catch {
+          // Never crash the UI on malformed realtime payloads
+        }
+      },
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
   };
 }
 
