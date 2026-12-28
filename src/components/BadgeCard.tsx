@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileDown, ImageDown, Loader2 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { HSE_INSTRUCTIONS_BILINGUAL, type PublicCard, type Worker } from '../types';
@@ -247,9 +247,16 @@ export function BadgeCard({
  * Official dark-navy & gold ID Card Back reproducing legacy #cardBack
  * with the 10 numbered bilingual HSE safety instructions.
  */
-export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: { companyLabel?: string }) {
+export const BadgeBackCard = forwardRef<
+  HTMLDivElement,
+  { companyLabel?: string }
+>(function BadgeBackCard(
+  { companyLabel = 'RMED HSE MANAGEMENT SYSTEM' },
+  ref,
+) {
   return (
     <div
+      ref={ref}
       className="badge-print-card w-full max-w-[440px] rounded-xl overflow-hidden border-[1.5px] border-[#e2bc4b] bg-[#0c2342] text-white flex flex-col select-none shadow-md"
       style={{
         backgroundImage: 'linear-gradient(155deg, #102d54 0%, #0a1e39 60%, #08182e 100%)',
@@ -300,7 +307,7 @@ export function BadgeBackCard({ companyLabel = 'RMED HSE MANAGEMENT SYSTEM' }: {
       </div>
     </div>
   );
-}
+});
 
 interface BadgeDownloadButtonProps {
   worker: Worker | PublicCard;
@@ -325,7 +332,8 @@ export function BadgeDownloadButton({
   align = 'left',
 }: BadgeDownloadButtonProps) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<'png' | 'pdf' | 'pdf_side' | null>(null);
+  const [busy, setBusy] = useState<'png' | 'png_back' | 'pdf' | 'pdf_side' | null>(null);
+  const [isDownloadingBack, setIsDownloadingBack] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -340,19 +348,23 @@ export function BadgeDownloadButton({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [open]);
 
-  const handleExport = async (mode: 'png' | 'pdf' | 'pdf_side') => {
+  const handleExport = async (mode: 'png' | 'png_back' | 'pdf' | 'pdf_side') => {
+    if (mode === 'png_back' && isDownloadingBack) return;
     setBusy(mode);
+    if (mode === 'png_back') setIsDownloadingBack(true);
     setFeedback(null);
     try {
       const opts = { qrBaseUrl, companyLabel };
       const fileName =
         mode === 'png'
           ? await downloadWorkerBadgePng(worker, { ...opts, sideMode: 'front' })
-          : await downloadWorkerBadgePdf(worker, {
-              ...opts,
-              sideMode: 'both',
-              pdfLayout: mode === 'pdf_side' ? 'side-by-side' : 'pages',
-            });
+          : mode === 'png_back'
+            ? await downloadWorkerBadgePng(worker, { ...opts, sideMode: 'back' })
+            : await downloadWorkerBadgePdf(worker, {
+                ...opts,
+                sideMode: 'both',
+                pdfLayout: mode === 'pdf_side' ? 'side-by-side' : 'pages',
+              });
       setFeedback({ type: 'ok', text: `تم تحميل: ${fileName}` });
       setOpen(false);
       window.setTimeout(() => setFeedback(null), 3500);
@@ -363,28 +375,46 @@ export function BadgeDownloadButton({
       });
     } finally {
       setBusy(null);
+      if (mode === 'png_back') setIsDownloadingBack(false);
     }
   };
 
   return (
     <div ref={menuRef} className="relative inline-flex flex-col items-stretch no-print">
-      <button
-        type="button"
-        disabled={busy !== null}
-        onClick={() => setOpen((p) => !p)}
-        className={
-          className ||
-          'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shadow-xs transition-colors'
-        }
-      >
-        {busy ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        ) : (
-          <Download className="w-3.5 h-3.5" />
-        )}
-        <span>{busy ? 'جاري التجهيز...' : label}</span>
-        <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-      </button>
+      <div className="inline-flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={busy !== null || isDownloadingBack}
+          onClick={() => setOpen((p) => !p)}
+          className={
+            className ||
+            'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f223d] bg-[#f5d878] hover:bg-[#e8c65c] border border-[#d4af37] rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shadow-xs transition-colors'
+          }
+        >
+          {busy && busy !== 'png_back' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5" />
+          )}
+          <span>{busy && busy !== 'png_back' ? 'جاري التجهيز...' : label}</span>
+          <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+        </button>
+
+        <button
+          type="button"
+          disabled={busy !== null || isDownloadingBack}
+          onClick={() => void handleExport('png_back')}
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#0f2a4d] hover:bg-[#0a1f3a] border border-[#d4af37]/70 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shadow-xs transition-colors"
+          title="تحميل ضهر الكارنيه كصورة عالية الجودة (PNG — 300 DPI)"
+        >
+          {isDownloadingBack ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f5d878]" />
+          ) : (
+            <ImageDown className="w-3.5 h-3.5 text-[#f5d878]" />
+          )}
+          <span>{isDownloadingBack ? 'جاري التحميل...' : 'تحميل الضهر (صورة)'}</span>
+        </button>
+      </div>
 
       {open && (
         <div
@@ -400,14 +430,14 @@ export function BadgeDownloadButton({
           <div className="p-1.5 space-y-1">
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || isDownloadingBack}
               onClick={() => void handleExport('png')}
               className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
             >
               <ImageDown className="w-4 h-4 text-[#0f2a4d] shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <div className="text-xs font-extrabold text-[#0f2a4d]">
-                  صورة عالية الجودة (PNG — 300 DPI)
+                  صورة الوش عالية الجودة (PNG — 300 DPI)
                 </div>
                 <div className="text-[10.5px] text-slate-500 mt-0.5">
                   مقاس 1011 × 638 بكسل للطباعة الفورية والوضوح الكامل
@@ -417,7 +447,24 @@ export function BadgeDownloadButton({
 
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || isDownloadingBack}
+              onClick={() => void handleExport('png_back')}
+              className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <ImageDown className="w-4 h-4 text-[#0c2342] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[#0f2a4d]">
+                  صورة الضهر عالية الجودة (PNG — 300 DPI)
+                </div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">
+                  تعليمات السلامة ثنائية اللغة بمقاس 1011 × 638 بكسل
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null || isDownloadingBack}
               onClick={() => void handleExport('pdf')}
               className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
             >
@@ -434,7 +481,7 @@ export function BadgeDownloadButton({
 
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || isDownloadingBack}
               onClick={() => void handleExport('pdf_side')}
               className="w-full text-right px-3 py-2.5 rounded-lg hover:bg-slate-100 flex items-start gap-2.5 cursor-pointer transition-colors disabled:opacity-50"
             >

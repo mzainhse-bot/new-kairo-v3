@@ -51,9 +51,13 @@ function sanitizeFileSegment(raw: string, fallback: string): string {
 export function buildBadgeFileName(
   worker: Worker | PublicCard,
   ext: 'png' | 'pdf',
+  side?: BadgeSideMode,
 ): string {
   const idPart = sanitizeFileSegment(worker.code || worker.docId || 'worker', 'worker');
   const namePart = sanitizeFileSegment(worker.name || worker.nameEn || 'ID', 'ID');
+  if (ext === 'png' && side === 'back') {
+    return `ID-Card-Back-${idPart}-${namePart}.png`;
+  }
   return `ID-Card-${idPart}-${namePart}.${ext}`;
 }
 
@@ -1048,7 +1052,7 @@ export async function downloadWorkerBadgePng(
     side === 'back'
       ? await renderCr80BackPng(companyLabel)
       : await renderWorkerCr80FrontPng(worker, options.qrBaseUrl, companyLabel);
-  const fileName = buildBadgeFileName(worker, 'png');
+  const fileName = buildBadgeFileName(worker, 'png', side);
   triggerDownloadDataUrl(pngUrl, fileName);
   return fileName;
 }
