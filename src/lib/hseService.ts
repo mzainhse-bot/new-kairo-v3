@@ -91,6 +91,7 @@ import {
 } from './v3MigratedAdapter';
 import {
   sbDeleteDoc,
+  sbGetCollection,
   sbGetDoc,
   sbQueryByField,
   sbUpsertDoc,
@@ -794,7 +795,14 @@ export async function loadAdminDashboard(options?: {
       }
     })();
 
-    const [workerDocs, recordDocs, permitDocs, entryDocs, countDocs, invDocs, qrSettings] =
+    const dailyCountsPromise = USE_SUPABASE
+      ? loadDailyCountsFromSupabase(options?.forceRefresh === true).catch((err) => {
+          console.warn('[DAILY COUNTS READ WARN]', err);
+          return [] as DailyCountRecord[];
+        })
+      : Promise.resolve([] as DailyCountRecord[]);
+
+    const [workerDocs, recordDocs, permitDocs, entryDocs, countDocs, invDocs, qrSettings, sbDailyCounts] =
       await Promise.all([
         fetchRootCol('workers', 'updatedAt', PAGE_SIZES.WORKERS),
         fetchRootCol('records', 'createdAt', PAGE_SIZES.RECORDS),
@@ -803,6 +811,7 @@ export async function loadAdminDashboard(options?: {
         fetchRootCol('dailyCounts', 'updatedAt', PAGE_SIZES.DAILY_COUNTS),
         fetchRootCol('inventoryItems', 'updatedAt', PAGE_SIZES.INVENTORY),
         settingsPromise,
+        dailyCountsPromise,
       ]);
 
     const rootWorkers: Worker[] = workerDocs.map((d) => ({
@@ -821,10 +830,9 @@ export async function loadAdminDashboard(options?: {
       id: d.id,
       ...(d.data() as Omit<PortalEntry, 'id'>),
     }));
-    const dailyCounts: DailyCountRecord[] = countDocs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<DailyCountRecord, 'id'>),
-    }));
+    const dailyCounts: DailyCountRecord[] = USE_SUPABASE
+      ? sbDailyCounts
+      : countDocs.map((d) => mapRawDailyCount(d.id, d.data() as Record<string, unknown>));
     const inventoryItems: InventoryItem[] = invDocs.map((d) => ({
       id: d.id,
       ...(d.data() as Omit<InventoryItem, 'id'>),
@@ -1156,42 +1164,178 @@ export interface DailyCountInput {
   notes?: string;
 }
 
-function makeCompanyDateId(company: string, date: string): string {
+export function parseSafeCount(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0;
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[,،\s]/g, '').trim();
+    if (!cleaned) return 0;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+  }
+  return 0;
+}
+
+function firstNonEmptyCount(raw: Record<string, unknown>, keys: string[]): number {
+  for (const k of keys) {
+    if (
+      Object.prototype.hasOwnProperty.call(raw, k) &&
+      raw[k] !== null &&
+      raw[k] !== undefined &&
+      String(raw[k]).trim() !== ''
+    ) {
+      return parseSafeCount(raw[k]);
+    }
+  }
+  return 0;
+}
+
+export function mapRawDailyCount(
+  id: string,
+  raw: Record<string, unknown>,
+  rowMeta?: { created_by?: string | null; createdBy?: string | null },
+): DailyCountRecord {
+  const total = firstNonEmptyCount(raw, [
+    'total',
+    'count',
+    'manpower',
+    'workersCount',
+    'headcount',
+    'workers',
+  ]);
+  const safety = firstNonEmptyCount(raw, [
+    'safety',
+    'safetyCount',
+    'hseCount',
+    'safetyTeam',
+  ]);
+  const rawDate = String(raw.date ?? raw.reportDate ?? raw.day ?? '').trim();
+  const date = rawDate ? rawDate.slice(0, 10) : getTodayIso();
+  const company =
+    String(raw.company ?? raw.contractor ?? raw.companyName ?? '').trim() || 'غير محدد';
+  const createdByUid =
+    typeof raw.createdByUid === 'string' && raw.createdByUid.trim()
+      ? raw.createdByUid.trim()
+      : undefined;
+  const createdByEmail =
+    typeof raw.createdByEmail === 'string' && raw.createdByEmail.trim()
+      ? raw.createdByEmail.trim()
+      : undefined;
+  const createdByName =
+    typeof raw.createdByName === 'string' && raw.createdByName.trim()
+      ? raw.createdByName.trim()
+      : undefined;
+  const createdBy =
+    (typeof raw.createdBy === 'string' && raw.createdBy.trim()) ||
+    (rowMeta?.created_by ? String(rowMeta.created_by).trim() : '') ||
+    (rowMeta?.createdBy ? String(rowMeta.createdBy).trim() : '') ||
+    createdByUid ||
+    createdByEmail ||
+    createdByName ||
+    '';
+
+  return {
+    id,
+    date,
+    company,
+    safety,
+    total,
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    createdBy,
+    created_by:
+      rowMeta?.created_by ?? (typeof raw.created_by === 'string' ? raw.created_by : null),
+    createdByUid,
+    createdByEmail,
+    createdByName,
+    updatedAt: null,
+  };
+}
+
+export async function loadDailyCountsFromSupabase(
+  forceRefresh = false,
+): Promise<DailyCountRecord[]> {
+  if (!USE_SUPABASE) return [];
+  const rows = await sbGetCollection('dailyCounts', {
+    forceRefresh,
+    useCache: !forceRefresh,
+    limit: PAGE_SIZES.DAILY_COUNTS,
+  });
+  return rows.map((r) =>
+    mapRawDailyCount(r.id, (r.data || {}) as Record<string, unknown>, {
+      created_by: r.created_by ?? null,
+      createdBy: r.createdBy ?? null,
+    }),
+  );
+}
+
+function makeCompanyDateId(company: string, date: string, makeUnique = false): string {
   const ascii = company
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 20);
-  // Deterministic hash so Arabic company names remain unique and match Firestore ID regex
+    .slice(0, 16);
+  // Deterministic hash so Arabic company names remain unique and match ID regex
   let hash = 0;
   for (let i = 0; i < company.trim().length; i++) {
     hash = ((hash << 5) - hash + company.trim().charCodeAt(i)) | 0;
   }
   const h = Math.abs(hash).toString(36).slice(0, 8);
   const safeDate = (date || getTodayIso()).replace(/[^0-9-]/g, '');
+  if (makeUnique) {
+    const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    return `dc-${ascii || 'co'}-${h}-${safeDate}-${uniq}`.slice(0, 64);
+  }
   return `dc-${ascii || 'co'}-${h}-${safeDate}`.slice(0, 64);
 }
 
 export async function saveDailyCount(input: DailyCountInput, editId?: string): Promise<string> {
   assertWritesAllowed('save daily count');
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('يجب تسجيل الدخول بحساب مشرف أولاً.');
+  if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
   const company = input.company.trim();
   if (!company) throw new Error('اسم الشركة مطلوب.');
-  const total = Math.max(0, Math.min(50000, Math.round(Number(input.total) || 0)));
-  const safety = Math.max(0, Math.min(5000, Math.round(Number(input.safety) || 0)));
+  const total = Math.max(0, Math.min(50000, parseSafeCount(input.total)));
+  const safety = Math.max(0, Math.min(5000, parseSafeCount(input.safety)));
   if (safety > total) {
     throw new Error('عدد أفراد السلامة لا يمكن أن يتجاوز إجمالي العمال.');
   }
-  const date = input.date.trim() || getTodayIso();
-  const id = editId || makeCompanyDateId(company, date);
+  const date = (input.date.trim() || getTodayIso()).slice(0, 10);
+  const cleanEditId = editId && editId.trim() && !editId.startsWith('local-dc-') ? editId.trim() : '';
+  const id = cleanEditId || makeCompanyDateId(company, date, true);
+
+  if (USE_SUPABASE) {
+    const nowIso = new Date().toISOString();
+    const basePayload: Record<string, unknown> = {
+      date,
+      company,
+      safety,
+      safetyCount: safety,
+      total,
+      count: total,
+      notes: (input.notes || '').trim().slice(0, 500),
+      updatedAt: nowIso,
+    };
+    const fullPayload = cleanEditId
+      ? basePayload
+      : {
+          ...basePayload,
+          ...creatorIdentityFields(),
+          createdAt: nowIso,
+        };
+    await sbUpsertDoc('dailyCounts', id, fullPayload, uid, { merge: Boolean(cleanEditId) });
+    return id;
+  }
+
   const ref = doc(db, 'dailyCounts', id);
   const payload = {
     date,
     company,
     safety,
+    safetyCount: safety,
     total,
+    count: total,
     notes: (input.notes || '').trim().slice(0, 500),
     updatedAt: serverTimestamp(),
   };
@@ -1199,11 +1343,12 @@ export async function saveDailyCount(input: DailyCountInput, editId?: string): P
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      await assertCurrentUserCanModify(snap.data() as RecordOwnershipRef);
       await updateDoc(ref, payload);
     } else {
       await setDoc(ref, {
         ...payload,
-        createdBy: uid,
+        ...creatorIdentityFields(),
       });
     }
     return id;
@@ -1214,8 +1359,17 @@ export async function saveDailyCount(input: DailyCountInput, editId?: string): P
 
 export async function deleteDailyCount(id: string): Promise<void> {
   assertWritesAllowed('delete daily count');
+  if (USE_SUPABASE) {
+    await sbDeleteDoc('dailyCounts', id);
+    return;
+  }
   try {
-    await deleteDoc(doc(db, 'dailyCounts', id));
+    const ref = doc(db, 'dailyCounts', id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await assertCurrentUserCanModify(snap.data() as RecordOwnershipRef);
+    }
+    await deleteDoc(ref);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `dailyCounts/${id}`);
   }

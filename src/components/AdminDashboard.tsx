@@ -1145,6 +1145,7 @@ export function AdminDashboard({
           } else {
             // Update light collections immediately without clearing already-rendered cached workers/heavy items
             setPermits(freshLight.permits);
+            setDailyCounts(freshLight.dailyCounts);
             setQrSettings(freshLight.qrSettings);
             onQrSettingsChanged(freshLight.qrSettings);
           }
@@ -2898,6 +2899,7 @@ export function AdminDashboard({
           globalSearch={globalSearch}
           onSaveDailyHeadcount={handleSaveDailyHeadcount}
           onRefresh={isEmployeeLiteMode ? () => handleRefreshEmployeeLite(false) : refreshAll}
+          onDailyCountsChanged={setDailyCounts}
         />
       );
     }

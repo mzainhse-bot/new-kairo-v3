@@ -21,14 +21,18 @@ import {
   type PermitStatus,
 } from '../types';
 import {
+  creatorIdentityFields,
   deleteDailyCount,
   deletePermit,
+  loadDailyCountsFromSupabase,
+  parseSafeCount,
   saveDailyCount,
   savePermit,
   seedSamplePermits,
   updatePermitStatus,
   type PermitFormInput,
 } from '../lib/hseService';
+import { USE_SUPABASE } from '../lib/v3MigratedAdapter';
 import { getTodayIso } from '../lib/validation';
 import { UNAUTHORIZED_MODIFY_MESSAGE, usePermissions } from '../lib/permissionsService';
 
@@ -40,6 +44,7 @@ interface DailyCountViewProps {
   globalSearch: string;
   onSaveDailyHeadcount: (count: number) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onDailyCountsChanged?: (next: DailyCountRecord[]) => void;
 }
 
 const LOCAL_DAILY_HEADCOUNTS_KEY = 'rmed_daily_headcounts_by_date_v1';
@@ -114,6 +119,7 @@ export function DailyCountView({
   globalSearch,
   onSaveDailyHeadcount,
   onRefresh,
+  onDailyCountsChanged,
 }: DailyCountViewProps) {
   const perms = usePermissions();
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
@@ -129,15 +135,45 @@ export function DailyCountView({
     Record<string, DailyCountRecord[]>
   >(() => readLocalDailyCompanyCounts());
 
+  // Synced list of ALL employees' daily counts (Supabase authoritative when USE_SUPABASE is true)
+  const [syncedDailyCounts, setSyncedDailyCounts] = useState<DailyCountRecord[]>(dailyCounts);
+  const [loadingCounts, setLoadingCounts] = useState(false);
+
+  useEffect(() => {
+    setSyncedDailyCounts(dailyCounts);
+  }, [dailyCounts]);
+
+  useEffect(() => {
+    if (!USE_SUPABASE) return;
+    let cancelled = false;
+    setLoadingCounts(true);
+    void loadDailyCountsFromSupabase(true)
+      .then((rows) => {
+        if (cancelled) return;
+        setSyncedDailyCounts(rows);
+        onDailyCountsChanged?.(rows);
+      })
+      .catch((err) => {
+        console.warn('[DAILY COUNTS SYNC WARN]', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCounts(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onDailyCountsChanged]);
+
   // Selected date's independent headcount (ZERO carryover from other dates!)
   const selectedDateSavedHeadcount =
     Object.prototype.hasOwnProperty.call(headcountsByDate, selectedDate)
-      ? Math.max(0, Number(headcountsByDate[selectedDate]) || 0)
+      ? parseSafeCount(headcountsByDate[selectedDate])
       : 0;
 
   const [headcountInput, setHeadcountInput] = useState(String(selectedDateSavedHeadcount));
   const [savingHeadcount, setSavingHeadcount] = useState(false);
 
+  const [editingCompanyCount, setEditingCompanyCount] = useState<DailyCountRecord | null>(null);
   const [companyForm, setCompanyForm] = useState({ company: '', safety: 1, total: 10, notes: '' });
   const [savingCompany, setSavingCompany] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -145,7 +181,7 @@ export function DailyCountView({
   // Synchronize headcount input strictly to the selected date (never leaks other days!)
   useEffect(() => {
     const val = Object.prototype.hasOwnProperty.call(headcountsByDate, selectedDate)
-      ? Math.max(0, Number(headcountsByDate[selectedDate]) || 0)
+      ? parseSafeCount(headcountsByDate[selectedDate])
       : 0;
     setHeadcountInput(String(val));
   }, [selectedDate, headcountsByDate]);
@@ -174,31 +210,94 @@ export function DailyCountView({
     return datePermits.filter((p) => p.status === 'Open' || p.status === 'Delivered');
   }, [datePermits]);
 
-  // Strictly scoped to selectedDate only (merges Firestore cache + local records for THAT date only)
+  // All entries for selectedDate keyed strictly by record ID (so multiple employees' submissions NEVER overwrite each other!)
   const dateCompanyCounts = useMemo<DailyCountRecord[]>(() => {
-    const remoteForDate = dailyCounts.filter((d) => d.date === selectedDate);
-    const localForDate = (companyCountsByDate[selectedDate] || []).filter(
-      (d) => d.date === selectedDate,
-    );
-    const byCompany = new Map<string, DailyCountRecord>();
-    for (const r of remoteForDate) {
-      const key = (r.company || '').trim().toLowerCase() || r.id;
-      byCompany.set(key, r);
+    const byId = new Map<string, DailyCountRecord>();
+    for (const r of syncedDailyCounts) {
+      if ((r.date || '').slice(0, 10) !== selectedDate) continue;
+      byId.set(r.id, {
+        ...r,
+        total: parseSafeCount(r.total),
+        safety: parseSafeCount(r.safety),
+      });
     }
-    for (const l of localForDate) {
-      const key = (l.company || '').trim().toLowerCase() || l.id;
-      byCompany.set(key, l);
+    if (!USE_SUPABASE) {
+      const localForDate = companyCountsByDate[selectedDate] || [];
+      for (const l of localForDate) {
+        if ((l.date || '').slice(0, 10) !== selectedDate) continue;
+        if (!byId.has(l.id)) {
+          byId.set(l.id, {
+            ...l,
+            total: parseSafeCount(l.total),
+            safety: parseSafeCount(l.safety),
+          });
+        }
+      }
+    } else {
+      // Only include unsynced local-only rows if any exist
+      const localForDate = companyCountsByDate[selectedDate] || [];
+      for (const l of localForDate) {
+        if (l.id.startsWith('local-dc-') && (l.date || '').slice(0, 10) === selectedDate && !byId.has(l.id)) {
+          byId.set(l.id, {
+            ...l,
+            total: parseSafeCount(l.total),
+            safety: parseSafeCount(l.safety),
+          });
+        }
+      }
     }
-    return Array.from(byCompany.values());
-  }, [dailyCounts, companyCountsByDate, selectedDate]);
+    return Array.from(byId.values());
+  }, [syncedDailyCounts, companyCountsByDate, selectedDate]);
 
   const companyCountsTotal = useMemo(
-    () => dateCompanyCounts.reduce((s, d) => s + (Number(d.total) || 0), 0),
+    () => dateCompanyCounts.reduce((s, d) => s + parseSafeCount(d.total), 0),
     [dateCompanyCounts],
   );
   const companySafetyTotal = useMemo(
-    () => dateCompanyCounts.reduce((s, d) => s + (Number(d.safety) || 0), 0),
+    () => dateCompanyCounts.reduce((s, d) => s + parseSafeCount(d.safety), 0),
     [dateCompanyCounts],
+  );
+
+  // Per-company aggregated totals for selectedDate (sums all employee rows for each company!)
+  const companyTotalsSummary = useMemo(() => {
+    const map = new Map<string, { company: string; total: number; safety: number; entries: number }>();
+    for (const d of dateCompanyCounts) {
+      const key = (d.company || '').trim().toLowerCase() || d.id;
+      const prev = map.get(key) || {
+        company: (d.company || '').trim() || 'غير محدد',
+        total: 0,
+        safety: 0,
+        entries: 0,
+      };
+      map.set(key, {
+        company: prev.company,
+        total: prev.total + parseSafeCount(d.total),
+        safety: prev.safety + parseSafeCount(d.safety),
+        entries: prev.entries + 1,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [dateCompanyCounts]);
+
+  // Overall totals grouped by date across ALL uploaded records
+  const dailyTotalsAcrossDates = useMemo(() => {
+    const map = new Map<string, { date: string; total: number; safety: number; entries: number }>();
+    for (const d of syncedDailyCounts) {
+      const dt = (d.date || '').slice(0, 10) || getTodayIso();
+      const prev = map.get(dt) || { date: dt, total: 0, safety: 0, entries: 0 };
+      map.set(dt, {
+        date: dt,
+        total: prev.total + parseSafeCount(d.total),
+        safety: prev.safety + parseSafeCount(d.safety),
+        entries: prev.entries + 1,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [syncedDailyCounts]);
+
+  const allDatesWorkersTotal = useMemo(
+    () => syncedDailyCounts.reduce((s, d) => s + parseSafeCount(d.total), 0),
+    [syncedDailyCounts],
   );
 
   const contractors = useMemo(() => {
@@ -211,7 +310,7 @@ export function DailyCountView({
   }, [datePermits, dateCompanyCounts]);
 
   const coveredWorkers = useMemo(() => {
-    return openDatePermits.reduce((sum, p) => sum + (p.workerCount || 0), 0);
+    return openDatePermits.reduce((sum, p) => sum + parseSafeCount(p.workerCount), 0);
   }, [openDatePermits]);
 
   // Strictly independent per day: if nothing recorded on selectedDate, shows 0 (no carryover!)
@@ -224,6 +323,16 @@ export function DailyCountView({
       : coveredWorkers > 0
         ? 100
         : 0;
+
+  // Keep Card 1's headcount display synced with the aggregated sum when company records exist
+  const totalPermitWorkersForDate = useMemo(() => {
+    const matchedCompanies = new Set(
+      dateCompanyCounts.map((c) => (c.company || '').trim().toLowerCase()).filter(Boolean),
+    );
+    return openDatePermits
+      .filter((p) => matchedCompanies.has((p.contractor || '').trim().toLowerCase()))
+      .reduce((s, p) => s + parseSafeCount(p.workerCount), 0);
+  }, [dateCompanyCounts, openDatePermits]);
 
   const filteredPermits = useMemo(() => {
     const q = (localSearch || globalSearch).trim().toLowerCase();
@@ -245,7 +354,10 @@ export function DailyCountView({
     const map = new Map<string, { permits: number; workers: number }>();
     for (const p of openDatePermits) {
       const prev = map.get(p.zone) || { permits: 0, workers: 0 };
-      map.set(p.zone, { permits: prev.permits + 1, workers: prev.workers + p.workerCount });
+      map.set(p.zone, {
+        permits: prev.permits + 1,
+        workers: prev.workers + parseSafeCount(p.workerCount),
+      });
     }
     return Array.from(map.entries()).sort((a, b) => b[1].workers - a[1].workers);
   }, [openDatePermits]);
@@ -254,14 +366,17 @@ export function DailyCountView({
     const map = new Map<string, { permits: number; workers: number }>();
     for (const p of openDatePermits) {
       const prev = map.get(p.contractor) || { permits: 0, workers: 0 };
-      map.set(p.contractor, { permits: prev.permits + 1, workers: prev.workers + p.workerCount });
+      map.set(p.contractor, {
+        permits: prev.permits + 1,
+        workers: prev.workers + parseSafeCount(p.workerCount),
+      });
     }
     return Array.from(map.entries()).sort((a, b) => b[1].workers - a[1].workers);
   }, [openDatePermits]);
 
   const handleSaveHeadcount = async (e: FormEvent) => {
     e.preventDefault();
-    const num = Math.max(0, Math.min(50000, Math.round(Number(headcountInput) || 0)));
+    const num = Math.max(0, Math.min(50000, parseSafeCount(headcountInput)));
     setSavingHeadcount(true);
     setError(null);
     try {
@@ -269,7 +384,6 @@ export function DailyCountView({
       setHeadcountsByDate(next);
       writeLocalDailyHeadcounts(next);
       setHeadcountInput(String(num));
-      // Attempt remote sync gracefully (never breaks local independent day save under READ_ONLY_RECONNECTION_MODE)
       try {
         await onSaveDailyHeadcount(num);
       } catch {
@@ -283,12 +397,32 @@ export function DailyCountView({
     }
   };
 
+  const handleStartEditCompanyCount = (rec: DailyCountRecord) => {
+    if (!perms.canEditRecord(rec)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
+    setError(null);
+    setEditingCompanyCount(rec);
+    setCompanyForm({
+      company: rec.company || '',
+      safety: parseSafeCount(rec.safety),
+      total: parseSafeCount(rec.total),
+      notes: rec.notes || '',
+    });
+  };
+
+  const handleCancelEditCompanyCount = () => {
+    setEditingCompanyCount(null);
+    setCompanyForm({ company: '', safety: 1, total: 10, notes: '' });
+  };
+
   const handleSaveCompanyCount = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     const cleanCompany = companyForm.company.trim();
-    const totalNum = Math.max(0, Math.round(Number(companyForm.total) || 0));
-    const safetyNum = Math.max(0, Math.round(Number(companyForm.safety) || 0));
+    const totalNum = Math.max(0, parseSafeCount(companyForm.total));
+    const safetyNum = Math.max(0, parseSafeCount(companyForm.safety));
 
     if (!cleanCompany) {
       setError('يرجى إدخال اسم الشركة / المقاول.');
@@ -299,51 +433,123 @@ export function DailyCountView({
       return;
     }
 
+    const editTarget = editingCompanyCount;
+    if (editTarget && !perms.canEditRecord(editTarget)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
+
+    const targetDate = editTarget ? (editTarget.date || selectedDate).slice(0, 10) : selectedDate;
     setSavingCompany(true);
     try {
-      const existingForDate = companyCountsByDate[selectedDate] || [];
-      const companyKey = cleanCompany.toLowerCase();
-      const existingIdx = existingForDate.findIndex(
-        (item) => (item.company || '').trim().toLowerCase() === companyKey,
-      );
-      const record: DailyCountRecord = {
-        id:
-          existingIdx >= 0
-            ? existingForDate[existingIdx].id
-            : `local-dc-${selectedDate}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: selectedDate,
-        company: cleanCompany,
-        safety: safetyNum,
-        total: totalNum,
-        notes: companyForm.notes.trim(),
-        createdBy: 'local',
-      };
-      const updatedDateList =
-        existingIdx >= 0
-          ? existingForDate.map((item, idx) => (idx === existingIdx ? record : item))
-          : [record, ...existingForDate];
-      const nextMap = { ...companyCountsByDate, [selectedDate]: updatedDateList };
-      setCompanyCountsByDate(nextMap);
-      writeLocalDailyCompanyCounts(nextMap);
+      const creator = creatorIdentityFields();
 
-      // Try Firestore save only when writes are allowed; ignore READ_ONLY errors gracefully
-      try {
-        await saveDailyCount({
-          date: selectedDate,
-          company: cleanCompany,
-          safety: safetyNum,
-          total: totalNum,
-          notes: companyForm.notes.trim(),
-        });
-        await onRefresh();
-      } catch {
-        // Local-first independent day record remains saved safely
+      if (USE_SUPABASE) {
+        const savedId = await saveDailyCount(
+          {
+            date: targetDate,
+            company: cleanCompany,
+            safety: safetyNum,
+            total: totalNum,
+            notes: companyForm.notes.trim(),
+          },
+          editTarget?.id,
+        );
+
+        const nextRecord: DailyCountRecord = editTarget
+          ? {
+              ...editTarget,
+              id: savedId,
+              date: targetDate,
+              company: cleanCompany,
+              safety: safetyNum,
+              total: totalNum,
+              notes: companyForm.notes.trim(),
+            }
+          : {
+              id: savedId,
+              date: targetDate,
+              company: cleanCompany,
+              safety: safetyNum,
+              total: totalNum,
+              notes: companyForm.notes.trim(),
+              ...creator,
+            };
+
+        const nextList = editTarget
+          ? syncedDailyCounts.map((item) => (item.id === editTarget.id ? nextRecord : item))
+          : [nextRecord, ...syncedDailyCounts.filter((item) => item.id !== savedId)];
+
+        setSyncedDailyCounts(nextList);
+        onDailyCountsChanged?.(nextList);
+
+        // Clean up any stale local-only copy with same ID
+        if (editTarget?.id.startsWith('local-dc-')) {
+          const curLocal = companyCountsByDate[targetDate] || [];
+          const nextMap = {
+            ...companyCountsByDate,
+            [targetDate]: curLocal.filter((item) => item.id !== editTarget.id),
+          };
+          setCompanyCountsByDate(nextMap);
+          writeLocalDailyCompanyCounts(nextMap);
+        }
+      } else {
+        const savedId = await saveDailyCount(
+          {
+            date: targetDate,
+            company: cleanCompany,
+            safety: safetyNum,
+            total: totalNum,
+            notes: companyForm.notes.trim(),
+          },
+          editTarget?.id,
+        );
+
+        const nextRecord: DailyCountRecord = editTarget
+          ? {
+              ...editTarget,
+              id: savedId,
+              date: targetDate,
+              company: cleanCompany,
+              safety: safetyNum,
+              total: totalNum,
+              notes: companyForm.notes.trim(),
+            }
+          : {
+              id: savedId,
+              date: targetDate,
+              company: cleanCompany,
+              safety: safetyNum,
+              total: totalNum,
+              notes: companyForm.notes.trim(),
+              ...creator,
+            };
+
+        const existingForDate = companyCountsByDate[targetDate] || [];
+        const updatedDateList = editTarget
+          ? existingForDate.map((item) => (item.id === editTarget.id ? nextRecord : item))
+          : [nextRecord, ...existingForDate.filter((item) => item.id !== savedId)];
+        const nextMap = { ...companyCountsByDate, [targetDate]: updatedDateList };
+        setCompanyCountsByDate(nextMap);
+        writeLocalDailyCompanyCounts(nextMap);
+
+        const nextList = editTarget
+          ? syncedDailyCounts.map((item) => (item.id === editTarget.id ? nextRecord : item))
+          : [nextRecord, ...syncedDailyCounts.filter((item) => item.id !== savedId)];
+        setSyncedDailyCounts(nextList);
+        onDailyCountsChanged?.(nextList);
       }
 
+      setEditingCompanyCount(null);
       setCompanyForm({ company: '', safety: 1, total: 10, notes: '' });
-      showNotice(`تم حفظ سجل "${cleanCompany}" ليوم ${selectedDate} بنجاح.`);
+      showNotice(
+        editTarget
+          ? `تم تعديل سجل "${cleanCompany}" ليوم ${targetDate} بنجاح وتحديث الإجماليات.`
+          : `تم حفظ سجل "${cleanCompany}" ليوم ${targetDate} بنجاح وتحديث الإجماليات.`,
+      );
+      void onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر حفظ عدد الشركة.');
+      setError(err instanceof Error ? err.message : 'تعذّر حفظ عدد الشركة في قاعدة البيانات.');
     } finally {
       setSavingCompany(false);
     }
@@ -354,35 +560,56 @@ export function DailyCountView({
       setError(UNAUTHORIZED_MODIFY_MESSAGE);
       return;
     }
-    if (!window.confirm(`حذف سجل شركة "${rec.company}" ليوم ${selectedDate}؟`)) return;
-    const currentForDate = companyCountsByDate[selectedDate] || [];
-    const nextForDate = currentForDate.filter(
-      (item) =>
-        item.id !== rec.id &&
-        (item.company || '').trim().toLowerCase() !== (rec.company || '').trim().toLowerCase(),
-    );
-    const nextMap = { ...companyCountsByDate, [selectedDate]: nextForDate };
-    setCompanyCountsByDate(nextMap);
-    writeLocalDailyCompanyCounts(nextMap);
-
-    if (!rec.id.startsWith('local-dc-')) {
-      try {
-        await deleteDailyCount(rec.id);
-        await onRefresh();
-      } catch {
-        // Ignored under READ_ONLY_RECONNECTION_MODE
-      }
+    const recDate = (rec.date || selectedDate).slice(0, 10);
+    if (
+      !window.confirm(
+        `هل أنت متأكد من حذف سجل "${rec.company}" (${parseSafeCount(rec.total)} عامل) ليوم ${recDate}؟`,
+      )
+    ) {
+      return;
     }
-    showNotice(`تم حذف سجل "${rec.company}" من يوم ${selectedDate}.`);
+
+    setError(null);
+    try {
+      if (!rec.id.startsWith('local-dc-')) {
+        await deleteDailyCount(rec.id);
+      }
+
+      const nextList = syncedDailyCounts.filter((item) => item.id !== rec.id);
+      setSyncedDailyCounts(nextList);
+      onDailyCountsChanged?.(nextList);
+
+      const currentForDate = companyCountsByDate[recDate] || [];
+      if (currentForDate.some((item) => item.id === rec.id)) {
+        const nextMap = {
+          ...companyCountsByDate,
+          [recDate]: currentForDate.filter((item) => item.id !== rec.id),
+        };
+        setCompanyCountsByDate(nextMap);
+        writeLocalDailyCompanyCounts(nextMap);
+      }
+
+      if (editingCompanyCount?.id === rec.id) {
+        handleCancelEditCompanyCount();
+      }
+
+      showNotice(`تم حذف سجل "${rec.company}" من يوم ${recDate} وتحديث الإجماليات.`);
+      void onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر حذف السجل من قاعدة البيانات.');
+    }
   };
 
   const handleExportCsv = () => {
-    const header = 'Date,Company,Safety,Total,PermitWorkers,Gap';
+    const header = 'Date,Company,Safety,Total,PermitWorkers,Gap,CreatedBy';
     const rows = dateCompanyCounts.map((c) => {
       const pWorkers = openDatePermits
         .filter((p) => p.contractor.trim().toLowerCase() === c.company.trim().toLowerCase())
-        .reduce((s, p) => s + p.workerCount, 0);
-      return [c.date, c.company, c.safety, c.total, pWorkers, c.total - pWorkers]
+        .reduce((s, p) => s + parseSafeCount(p.workerCount), 0);
+      const t = parseSafeCount(c.total);
+      const sf = parseSafeCount(c.safety);
+      const creator = c.createdByName || c.createdByEmail || c.createdBy || '';
+      return [c.date, c.company, sf, t, pWorkers, t - pWorkers, creator]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(',');
     });
@@ -582,26 +809,39 @@ export function DailyCountView({
             <span>إجمالي عمال اليوم</span>
             <Users className="w-4 h-4 text-[#f97316]" />
           </div>
-          <form onSubmit={handleSaveHeadcount} className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={50000}
-              value={headcountInput}
-              onChange={(e) => setHeadcountInput(e.target.value)}
-              className="w-24 text-2xl font-extrabold font-mono tabular-nums text-white border-b border-white/25 focus:border-[#f97316] focus:outline-none bg-transparent"
-              aria-label="إجمالي عمال اليوم"
-            />
-            <button
-              type="submit"
-              disabled={savingHeadcount}
-              className="px-2.5 py-1 text-[11px] font-bold text-white bg-[#f97316]/80 hover:bg-[#f97316] rounded-lg cursor-pointer whitespace-nowrap transition-colors"
-            >
-              {savingHeadcount ? '...' : 'حفظ'}
-            </button>
-          </form>
+          {companyCountsTotal > 0 ? (
+            <div className="text-3xl font-extrabold font-mono tabular-nums text-white mt-0.5">
+              {companyCountsTotal}
+            </div>
+          ) : (
+            <form onSubmit={handleSaveHeadcount} className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={50000}
+                value={headcountInput}
+                onChange={(e) => setHeadcountInput(e.target.value)}
+                className="w-24 text-2xl font-extrabold font-mono tabular-nums text-white border-b border-white/25 focus:border-[#f97316] focus:outline-none bg-transparent"
+                aria-label="إجمالي عمال اليوم"
+              />
+              <button
+                type="submit"
+                disabled={savingHeadcount}
+                className="px-2.5 py-1 text-[11px] font-bold text-white bg-[#f97316]/80 hover:bg-[#f97316] rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+              >
+                {savingHeadcount ? '...' : 'حفظ'}
+              </button>
+            </form>
+          )}
           <div className="text-[11px] text-slate-300">
-            العدد الكلي ليوم {selectedDate} فقط
+            {companyCountsTotal > 0
+              ? `مجموع ${dateCompanyCounts.length} سجل ليوم ${selectedDate}`
+              : `العدد الكلي ليوم ${selectedDate} فقط`}
+            {allDatesWorkersTotal > companyCountsTotal && (
+              <span className="block text-[10px] text-amber-200/90 mt-0.5 font-mono">
+                إجمالي كل الأيام: {allDatesWorkersTotal}
+              </span>
+            )}
           </div>
         </div>
 
@@ -707,13 +947,33 @@ export function DailyCountView({
       {mode === 'daily_count' && (
         <section className="bg-slate-900/55 backdrop-blur-md border border-white/20 rounded-2xl p-5 space-y-4 shadow-xl">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
-            <h2 className="text-base font-extrabold text-white">
-              تسجيل عدد العمال لكل شركة — <span className="font-mono text-[#f97316]">{selectedDate}</span>
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-extrabold text-white">
+                تسجيل عدد العمال لكل شركة — <span className="font-mono text-[#f97316]">{selectedDate}</span>
+              </h2>
+              {loadingCounts && (
+                <span className="text-[11px] text-sky-300">جاري المزامنة...</span>
+              )}
+            </div>
             <span className="text-xs font-semibold text-amber-200 bg-amber-500/15 border border-amber-400/35 px-2.5 py-1 rounded-full">
               يُمنع تسجيل عدد فريق السلامة أكبر من إجمالي عمال الشركة
             </span>
           </div>
+
+          {editingCompanyCount && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-100">
+              <span>
+                وضع التعديل: <strong>{editingCompanyCount.company}</strong> — سيتم تحديث نفس السجل دون إنشاء سجل مكرر
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelEditCompanyCount}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+              >
+                إلغاء التعديل
+              </button>
+            </div>
+          )}
 
           <form
             onSubmit={handleSaveCompanyCount}
@@ -757,7 +1017,9 @@ export function DailyCountView({
                 min={0}
                 max={50000}
                 value={companyForm.total}
-                onChange={(e) => setCompanyForm((p) => ({ ...p, total: Number(e.target.value) }))}
+                onChange={(e) =>
+                  setCompanyForm((p) => ({ ...p, total: parseSafeCount(e.target.value) }))
+                }
                 placeholder="إجمالي العمال"
                 className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-950/60 border border-white/20 text-white focus:outline-none focus:border-[#f97316]"
               />
@@ -777,7 +1039,9 @@ export function DailyCountView({
                 min={0}
                 max={5000}
                 value={companyForm.safety}
-                onChange={(e) => setCompanyForm((p) => ({ ...p, safety: Number(e.target.value) }))}
+                onChange={(e) =>
+                  setCompanyForm((p) => ({ ...p, safety: parseSafeCount(e.target.value) }))
+                }
                 placeholder="عدد فريق السلامة"
                 className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-950/60 border border-emerald-400/35 text-white focus:outline-none focus:border-emerald-400"
               />
@@ -800,13 +1064,29 @@ export function DailyCountView({
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={savingCompany}
-              className="w-full px-4 py-2 text-xs font-bold text-white bg-[#f97316] hover:bg-[#ea580c] rounded-xl disabled:opacity-60 cursor-pointer transition-colors h-[34px]"
-            >
-              {savingCompany ? 'جاري الحفظ...' : 'حفظ عدد الشركة'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingCompany}
+                className="flex-1 px-4 py-2 text-xs font-bold text-white bg-[#f97316] hover:bg-[#ea580c] rounded-xl disabled:opacity-60 cursor-pointer transition-colors h-[34px] whitespace-nowrap"
+              >
+                {savingCompany
+                  ? 'جاري الحفظ...'
+                  : editingCompanyCount
+                    ? 'حفظ التعديل'
+                    : 'حفظ عدد الشركة'}
+              </button>
+              {editingCompanyCount && (
+                <button
+                  type="button"
+                  onClick={handleCancelEditCompanyCount}
+                  className="px-2.5 py-2 text-xs font-bold text-slate-200 bg-white/10 hover:bg-white/20 rounded-xl h-[34px] cursor-pointer"
+                  aria-label="إلغاء التعديل"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </form>
 
           {dateCompanyCounts.length === 0 ? (
@@ -814,74 +1094,179 @@ export function DailyCountView({
               لم يتم تسجيل أي شركة في يوم {selectedDate} بعد (الأرقام مستقلة لكل يوم).
             </div>
           ) : (
-            <div className="overflow-x-auto border-t border-white/15 pt-3">
-              <table className="w-full text-xs text-right">
-                <thead className="bg-slate-950/60 text-slate-200 font-bold border-b border-white/15">
-                  <tr>
-                    <th className="py-2.5 px-3">الشركة / المقاول</th>
-                    <th className="py-2.5 px-3 text-center">عدد العمال</th>
-                    <th className="py-2.5 px-3 text-center">فريق السلامة</th>
-                    <th className="py-2.5 px-3 text-center">عمال التصاريح</th>
-                    <th className="py-2.5 px-3 text-center">المطابقة</th>
-                    <th className="py-2.5 px-3">ملاحظات</th>
-                    <th className="py-2.5 px-3 text-left">حذف</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {dateCompanyCounts.map((c) => {
-                    const permitWorkers = openDatePermits
-                      .filter(
-                        (p) =>
-                          p.contractor.trim().toLowerCase() === c.company.trim().toLowerCase(),
-                      )
-                      .reduce((s, p) => s + p.workerCount, 0);
-                    const diff = c.total - permitWorkers;
-                    return (
-                      <tr key={c.id} className="hover:bg-white/5 transition-colors">
-                        <td className="py-2.5 px-3 font-bold text-white">{c.company}</td>
-                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-white">
-                          {c.total}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-emerald-300">
-                          {c.safety}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-sky-300">
-                          {permitWorkers}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-bold whitespace-nowrap">
-                          {diff === 0 ? (
-                            <span className="text-emerald-300">متطابق</span>
-                          ) : diff > 0 ? (
-                            <span className="text-amber-300">بدون تصريح ({diff})</span>
-                          ) : (
-                            <span className="text-sky-300">زيادة بالتصاريح (+{Math.abs(diff)})</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-300">{c.notes || '—'}</td>
-                        <td className="py-2.5 px-3 text-left">
-                          {perms.canEditRecord(c) ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteCompanyCount(c)}
-                              className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
-                              title="حذف"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <span
-                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded"
-                              title="للعرض فقط — خاص بموظف آخر"
-                            >
-                              للعرض فقط
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="space-y-4">
+              {companyTotalsSummary.some((s) => s.entries > 1) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                  {companyTotalsSummary.map((item) => (
+                    <div
+                      key={item.company}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-950/45 border border-white/10 text-xs"
+                    >
+                      <div className="font-bold text-white truncate">
+                        {item.company}
+                        <span className="text-[10px] font-normal text-slate-400 mr-1.5">
+                          ({item.entries} {item.entries === 1 ? 'سجل' : 'سجلات'})
+                        </span>
+                      </div>
+                      <div className="font-mono tabular-nums whitespace-nowrap flex items-center gap-2">
+                        <span className="font-bold text-amber-300">{item.total}</span>
+                        <span className="text-emerald-300">سلامة: {item.safety}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="overflow-x-auto border-t border-white/15 pt-3">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-950/60 text-slate-200 font-bold border-b border-white/15">
+                    <tr>
+                      <th className="py-2.5 px-3">الشركة / المقاول</th>
+                      <th className="py-2.5 px-3 text-center">عدد العمال</th>
+                      <th className="py-2.5 px-3 text-center">فريق السلامة</th>
+                      <th className="py-2.5 px-3 text-center">عمال التصاريح</th>
+                      <th className="py-2.5 px-3 text-center">المطابقة</th>
+                      <th className="py-2.5 px-3">ملاحظات</th>
+                      <th className="py-2.5 px-3 text-left">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {dateCompanyCounts.map((c) => {
+                      const totalVal = parseSafeCount(c.total);
+                      const safetyVal = parseSafeCount(c.safety);
+                      const permitWorkers = openDatePermits
+                        .filter(
+                          (p) =>
+                            p.contractor.trim().toLowerCase() === c.company.trim().toLowerCase(),
+                        )
+                        .reduce((s, p) => s + parseSafeCount(p.workerCount), 0);
+                      const diff = totalVal - permitWorkers;
+                      const creatorLabel =
+                        c.createdByName || c.createdByEmail || (c.createdBy !== 'local' ? c.createdBy : '');
+                      const isEditingRow = editingCompanyCount?.id === c.id;
+                      return (
+                        <tr
+                          key={c.id}
+                          className={`transition-colors ${isEditingRow ? 'bg-amber-500/15' : 'hover:bg-white/5'}`}
+                        >
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-white">{c.company}</div>
+                            {creatorLabel && (
+                              <div className="text-[10px] text-slate-400 truncate max-w-[180px]">
+                                بواسطة: {creatorLabel}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-white">
+                            {totalVal}
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-emerald-300">
+                            {safetyVal}
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-sky-300">
+                            {permitWorkers}
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-bold whitespace-nowrap">
+                            {diff === 0 ? (
+                              <span className="text-emerald-300">متطابق</span>
+                            ) : diff > 0 ? (
+                              <span className="text-amber-300">بدون تصريح ({diff})</span>
+                            ) : (
+                              <span className="text-sky-300">زيادة بالتصاريح (+{Math.abs(diff)})</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-300">{c.notes || '—'}</td>
+                          <td className="py-2.5 px-3 text-left whitespace-nowrap">
+                            {perms.canEditRecord(c) ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditCompanyCount(c)}
+                                  className="p-1.5 text-amber-200 hover:bg-amber-500/20 rounded-lg cursor-pointer"
+                                  title="تعديل"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteCompanyCount(c)}
+                                  className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded"
+                                title="للعرض فقط — خاص بموظف آخر"
+                              >
+                                للعرض فقط
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-slate-950/75 border-t border-white/20 font-extrabold text-white">
+                    <tr>
+                      <td className="py-2.5 px-3">الإجمالي ({dateCompanyCounts.length} سجل)</td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums text-amber-300">
+                        {companyCountsTotal}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums text-emerald-300">
+                        {companySafetyTotal}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums text-sky-300">
+                        {totalPermitWorkersForDate}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums">
+                        {companyCountsTotal - totalPermitWorkersForDate === 0 ? (
+                          <span className="text-emerald-300">متطابق</span>
+                        ) : companyCountsTotal - totalPermitWorkersForDate > 0 ? (
+                          <span className="text-amber-300">
+                            فارق ({companyCountsTotal - totalPermitWorkersForDate})
+                          </span>
+                        ) : (
+                          <span className="text-sky-300">
+                            +{Math.abs(companyCountsTotal - totalPermitWorkersForDate)}
+                          </span>
+                        )}
+                      </td>
+                      <td colSpan={2} className="py-2.5 px-3" />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {dailyTotalsAcrossDates.length > 1 && (
+            <div className="pt-3 border-t border-white/10">
+              <div className="text-[11px] font-bold text-slate-300 mb-2">
+                إجمالي الأعداد المسجلة حسب اليوم (إجمالي كل الأيام: {allDatesWorkersTotal} عامل)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {dailyTotalsAcrossDates.slice(0, 12).map((d) => (
+                  <button
+                    key={d.date}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(d.date);
+                      setEditingCompanyCount(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-mono border cursor-pointer transition-colors ${
+                      d.date === selectedDate
+                        ? 'bg-[#f97316]/25 border-[#f97316] text-white font-bold'
+                        : 'bg-slate-950/50 border-white/15 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {d.date}: <strong className="text-amber-300">{d.total}</strong> · سلامة:{' '}
+                    <span className="text-emerald-300">{d.safety}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </section>
