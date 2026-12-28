@@ -32,10 +32,17 @@ export interface SupabaseHseRecordRow {
   updated_at?: string | null;
 }
 
+export const SUPABASE_UNAUTHORIZED_MODIFY_MESSAGE =
+  'غير مصرح لك بتعديل أو حذف سجل قام موظف آخر بإنشائه';
+
 export interface SupabaseDocResult {
   id: string;
   data: Record<string, unknown>;
+  created_by?: string | null;
   createdBy?: string | null;
+  createdByUid?: string | null;
+  createdByEmail?: string | null;
+  createdByName?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   [key: string]: unknown;
@@ -132,6 +139,7 @@ function mapRow(row: SupabaseHseRecordRow): SupabaseDocResult {
   const unpacked: Record<string, unknown> = {
     ...baseData,
     id: row.id,
+    created_by: row.created_by ?? baseData.created_by ?? null,
     createdAt: row.created_at ?? baseData.createdAt,
     updatedAt: row.updated_at ?? baseData.updatedAt,
   };
@@ -142,10 +150,66 @@ function mapRow(row: SupabaseHseRecordRow): SupabaseDocResult {
     ...unpacked,
     id: row.id,
     data: unpacked,
-    createdBy: row.created_by,
+    created_by: row.created_by ?? null,
+    createdBy: row.created_by ?? (typeof baseData.createdBy === 'string' ? baseData.createdBy : null),
+    createdByUid: typeof baseData.createdByUid === 'string' ? baseData.createdByUid : row.created_by ?? null,
+    createdByEmail: typeof baseData.createdByEmail === 'string' ? baseData.createdByEmail : null,
+    createdByName: typeof baseData.createdByName === 'string' ? baseData.createdByName : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+interface SupabaseActor {
+  uid: string;
+  email: string;
+  displayName: string;
+  isAdmin: boolean;
+}
+
+function getCurrentSupabaseActor(): SupabaseActor | null {
+  const u = auth.currentUser;
+  if (!u) return null;
+  const uid = String(u.uid || '').trim();
+  const email = String(u.email || '').trim().toLowerCase();
+  const displayName = String(u.displayName || '').trim() || (email ? email.split('@')[0] : uid);
+  const verifiedOwner =
+    Boolean(email) &&
+    u.emailVerified === true &&
+    email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  const cachedAdmin = uid ? peekCache<boolean>(`auth:isAdmin:${uid}:v1`) === true : false;
+  const cachedRole = uid
+    ? String(peekCache<string>(`auth:role:${uid}:${u.emailVerified ? 'v' : 'u'}:v1`) || '')
+        .trim()
+        .toLowerCase()
+    : '';
+  const isAdmin = verifiedOwner || cachedAdmin || cachedRole === 'admin' || cachedRole === 'owner';
+  return { uid, email, displayName, isAdmin };
+}
+
+function matchesSupabaseRecordOwner(
+  actor: SupabaseActor,
+  existing: SupabaseDocResult,
+): boolean {
+  const d = existing.data || {};
+  const candidates = [
+    existing.created_by,
+    existing.createdBy,
+    existing.createdByUid,
+    existing.createdByEmail,
+    d.created_by,
+    d.createdByUid,
+    d.createdByEmail,
+    d.createdBy,
+    d.userId,
+    d.email,
+    d.ownerEmail,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (actor.uid && candidates.includes(actor.uid.toLowerCase())) return true;
+  if (actor.email && candidates.includes(actor.email)) return true;
+  return false;
 }
 
 function colCacheKey(col: string, maxRows: number): string {
@@ -435,26 +499,87 @@ export async function sbUpsertDoc(
   id: string,
   data: Record<string, unknown>,
   createdBy?: string | null,
-  options?: { merge?: boolean },
+  options?: { merge?: boolean; skipOwnershipCheck?: boolean },
 ): Promise<SupabaseDocResult> {
   const cleanCol = assertCleanName(collectionName, 'collectionName');
   const cleanId = assertCleanName(id, 'id');
   const nowIso = new Date().toISOString();
   const sanitizedPatch = (sanitizeForJsonb(data) || {}) as Record<string, unknown>;
+  const actor = getCurrentSupabaseActor();
 
-  let finalData: Record<string, unknown> = sanitizedPatch;
-  if (options?.merge) {
+  let existing: SupabaseDocResult | null = null;
+  if (cleanCol !== 'activityLog') {
     try {
-      const existing = await sbGetDoc(cleanCol, cleanId, {
+      existing = await sbGetDoc(cleanCol, cleanId, {
         forceRefresh: true,
         useCache: false,
       });
-      if (existing?.data) {
-        finalData = { ...existing.data, ...sanitizedPatch };
-      }
     } catch {
-      // Proceed with patch if merge pre-read fails (e.g. strict RLS)
+      // Proceed if pre-read fails (e.g. network blip or strict RLS)
     }
+  }
+
+  // Enforce ownership on updates to existing records
+  if (existing && !options?.skipOwnershipCheck && cleanCol !== 'activityLog') {
+    const isOwnProfile = cleanCol === 'userProfiles' && actor && cleanId === actor.uid;
+    if (!actor || (!actor.isAdmin && !isOwnProfile && !matchesSupabaseRecordOwner(actor, existing))) {
+      throw new Error(SUPABASE_UNAUTHORIZED_MODIFY_MESSAGE);
+    }
+  }
+
+  let finalData: Record<string, unknown> = options?.merge && existing?.data
+    ? { ...existing.data, ...sanitizedPatch }
+    : sanitizedPatch;
+
+  let resolvedCreatedBy: string | null = null;
+  if (existing) {
+    // Preserve original creator attribution on update so ownership cannot be hijacked
+    const origData = existing.data || {};
+    resolvedCreatedBy =
+      (typeof existing.created_by === 'string' && existing.created_by.trim()
+        ? existing.created_by.trim()
+        : null) ||
+      (typeof origData.createdByUid === 'string' && origData.createdByUid.trim()
+        ? origData.createdByUid.trim()
+        : null) ||
+      (typeof origData.createdBy === 'string' && origData.createdBy.trim()
+        ? origData.createdBy.trim()
+        : null) ||
+      (actor?.uid || null);
+    finalData = {
+      ...finalData,
+      createdBy: origData.createdBy ?? finalData.createdBy ?? resolvedCreatedBy,
+      createdByUid: origData.createdByUid ?? finalData.createdByUid ?? resolvedCreatedBy,
+      createdByEmail: origData.createdByEmail ?? finalData.createdByEmail ?? undefined,
+      createdByName: origData.createdByName ?? finalData.createdByName ?? undefined,
+      createdAt: origData.createdAt ?? existing.createdAt ?? finalData.createdAt ?? nowIso,
+    };
+  } else {
+    // Stamp creator identity on every newly created record
+    const explicitCreatedBy =
+      createdBy !== undefined && createdBy !== null && String(createdBy).trim()
+        ? String(createdBy).trim()
+        : typeof finalData.createdBy === 'string' && finalData.createdBy.trim()
+          ? finalData.createdBy.trim()
+          : '';
+    resolvedCreatedBy =
+      actor?.uid || explicitCreatedBy || null;
+    finalData = {
+      ...finalData,
+      createdBy: explicitCreatedBy || actor?.email || actor?.displayName || actor?.uid || 'system',
+      createdByUid:
+        typeof finalData.createdByUid === 'string' && finalData.createdByUid.trim()
+          ? finalData.createdByUid.trim()
+          : actor?.uid || explicitCreatedBy || undefined,
+      createdByEmail:
+        typeof finalData.createdByEmail === 'string' && finalData.createdByEmail.trim()
+          ? finalData.createdByEmail.trim()
+          : actor?.email || undefined,
+      createdByName:
+        typeof finalData.createdByName === 'string' && finalData.createdByName.trim()
+          ? finalData.createdByName.trim()
+          : actor?.displayName || undefined,
+    };
   }
 
   const payload = {
@@ -464,12 +589,7 @@ export async function sbUpsertDoc(
       ...finalData,
       updatedAt: finalData.updatedAt || nowIso,
     },
-    created_by:
-      createdBy !== undefined && createdBy !== null && String(createdBy).trim()
-        ? String(createdBy).trim()
-        : typeof finalData.createdBy === 'string' && finalData.createdBy.trim()
-          ? finalData.createdBy.trim()
-          : null,
+    created_by: resolvedCreatedBy,
     updated_at: nowIso,
   };
 
@@ -491,6 +611,7 @@ export async function sbUpsertDoc(
       : {
           id: cleanId,
           data: payload.data,
+          created_by: payload.created_by,
           createdBy: payload.created_by,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -507,14 +628,32 @@ export async function sbUpsertDoc(
 }
 
 /**
- * Deletes a record from `public.hse_records` (Owner-only enforced by Supabase RLS).
+ * Deletes a record from `public.hse_records`.
+ * Admins/owners can delete any record; regular employees can only delete their own.
  */
 export async function sbDeleteDoc(
   collectionName: string,
   id: string,
+  options?: { skipOwnershipCheck?: boolean },
 ): Promise<void> {
   const cleanCol = assertCleanName(collectionName, 'collectionName');
   const cleanId = assertCleanName(id, 'id');
+
+  if (!options?.skipOwnershipCheck && cleanCol !== 'activityLog') {
+    const actor = getCurrentSupabaseActor();
+    let existing: SupabaseDocResult | null = null;
+    try {
+      existing = await sbGetDoc(cleanCol, cleanId, {
+        forceRefresh: true,
+        useCache: false,
+      });
+    } catch {
+      // If pre-read fails, let server RLS decide
+    }
+    if (existing && (!actor || (!actor.isAdmin && !matchesSupabaseRecordOwner(actor, existing)))) {
+      throw new Error(SUPABASE_UNAUTHORIZED_MODIFY_MESSAGE);
+    }
+  }
 
   try {
     const client = getSupabaseClientOrThrow();

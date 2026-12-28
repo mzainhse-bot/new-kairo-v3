@@ -78,7 +78,7 @@ import {
 } from '../lib/v3MigratedAdapter';
 import { DEFAULT_TABLE_PAGE_SIZE, peekCache } from '../lib/readOptimizer';
 import { getTodayIso } from '../lib/validation';
-import { usePermissions } from '../lib/permissionsService';
+import { UNAUTHORIZED_MODIFY_MESSAGE, usePermissions } from '../lib/permissionsService';
 import { RmedLogo, RMED_LOGO_SRC } from './RmedLogo';
 
 interface PortalModuleViewProps {
@@ -7903,7 +7903,7 @@ export function PortalModuleView({
 
   const openEdit = (entry: PortalEntry) => {
     if (!isPublicGuestMode && !perms.canEditRecord(entry)) {
-      setError('صلاحيتك تتيح لك تعديل تقاريرك وسجلاتك الخاصة فقط.');
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
       return;
     }
     setEditing(entry);
@@ -12837,8 +12837,8 @@ export function PortalModuleView({
   };
 
   const handleDelete = async (entry: PortalEntry) => {
-    if (!perms.canManageRolesAndDelete) {
-      setError('صلاحية حذف السجلات متاحة للأدوار المصرح لها فقط.');
+    if (!perms.canEditRecord(entry)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
       return;
     }
     if (!window.confirm(`هل تريد حذف "${entry.title}"؟`)) return;
@@ -15416,22 +15416,33 @@ export function PortalModuleView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -15602,22 +15613,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -15801,22 +15823,33 @@ export function PortalModuleView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني وQR
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16020,22 +16053,33 @@ export function PortalModuleView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني وQR
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16194,22 +16238,33 @@ export function PortalModuleView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16381,22 +16436,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16538,22 +16604,33 @@ export function PortalModuleView({
                             <QrCode className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني وQR
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16652,22 +16729,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض التفاصيل
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16808,22 +16896,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض التفاصيل
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -16958,22 +17057,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض التفاصيل
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -17108,22 +17218,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض التفاصيل
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -17323,22 +17444,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             عرض التفاصيل
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -17464,22 +17596,33 @@ export function PortalModuleView({
                             <Eye className="w-3.5 h-3.5" />
                             عرض
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -17631,22 +17774,33 @@ export function PortalModuleView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             عرض الملف والخط الزمني
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -17787,22 +17941,33 @@ export function PortalModuleView({
                             <Printer className="w-3.5 h-3.5" />
                             طباعة
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -18031,22 +18196,33 @@ export function PortalModuleView({
                             <QrCode className="w-4 h-4" />
                             QR
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -18141,22 +18317,33 @@ export function PortalModuleView({
                       </td>
                       <td className="py-3 px-4 text-left whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-200 hover:bg-white/15 rounded-lg cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-rose-300 hover:bg-rose-500/20 rounded-lg cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-md whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -18291,22 +18478,33 @@ export function PortalModuleView({
                               <Printer className="w-4 h-4" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {perms.canEditRecord(item) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(item)}
+                                className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item)}
+                                className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-400 bg-slate-100 rounded whitespace-nowrap"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -65,6 +65,10 @@ export function BadgePrintStudio({
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canRegenerateQr) {
+      setStatusMsg({ type: 'err', text: 'تعديل إعدادات رابط الـ QR متاح للمشرف العام (Admin) فقط.' });
+      return;
+    }
     setStatusMsg(null);
     const err = validateQrSettings(baseUrl, companyLabel);
     if (err) {
@@ -294,6 +298,7 @@ export function BadgePrintStudio({
                   : 'تحديث وتوليد أكواد QR الجديدة'}
               </button>
             )}
+            {canRegenerateQr && (
             <button
               type="submit"
               disabled={saving}
@@ -302,6 +307,7 @@ export function BadgePrintStudio({
               <Save className="w-3.5 h-3.5" />
               {saving ? 'جاري الحفظ...' : 'حفظ رابط الـ QR'}
             </button>
+            )}
           </div>
         </div>
 

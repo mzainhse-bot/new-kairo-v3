@@ -30,7 +30,7 @@ import {
   type PermitFormInput,
 } from '../lib/hseService';
 import { getTodayIso } from '../lib/validation';
-import { usePermissions } from '../lib/permissionsService';
+import { UNAUTHORIZED_MODIFY_MESSAGE, usePermissions } from '../lib/permissionsService';
 
 interface DailyCountViewProps {
   mode: 'daily_count' | 'permits';
@@ -350,6 +350,10 @@ export function DailyCountView({
   };
 
   const handleDeleteCompanyCount = async (rec: DailyCountRecord) => {
+    if (!perms.canEditRecord(rec)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
     if (!window.confirm(`حذف سجل شركة "${rec.company}" ليوم ${selectedDate}؟`)) return;
     const currentForDate = companyCountsByDate[selectedDate] || [];
     const nextForDate = currentForDate.filter(
@@ -407,6 +411,10 @@ export function DailyCountView({
   };
 
   const openEditModal = (p: Permit) => {
+    if (!perms.canEditRecord(p)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
     setEditingPermit(p);
     setForm({
       permitNo: p.permitNo,
@@ -448,6 +456,10 @@ export function DailyCountView({
   };
 
   const handleStatusChange = async (p: Permit, status: PermitStatus) => {
+    if (!perms.canEditRecord(p)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
     try {
       await updatePermitStatus(p.id, status);
       await onRefresh();
@@ -457,6 +469,10 @@ export function DailyCountView({
   };
 
   const handleDelete = async (p: Permit) => {
+    if (!perms.canEditRecord(p)) {
+      setError(UNAUTHORIZED_MODIFY_MESSAGE);
+      return;
+    }
     if (!window.confirm(`هل تريد حذف التصريح ${p.permitNo}؟`)) return;
     try {
       await deletePermit(p.id);
@@ -843,14 +859,23 @@ export function DailyCountView({
                         </td>
                         <td className="py-2.5 px-3 text-slate-300">{c.notes || '—'}</td>
                         <td className="py-2.5 px-3 text-left">
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteCompanyCount(c)}
-                            className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {perms.canEditRecord(c) ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCompanyCount(c)}
+                              className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
+                              title="حذف"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded"
+                              title="للعرض فقط — خاص بموظف آخر"
+                            >
+                              للعرض فقط
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -997,39 +1022,50 @@ export function DailyCountView({
                     </td>
                     <td className="py-3 px-4 text-left whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
-                        {p.status === 'Open' ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleStatusChange(p, 'Closed')}
-                            className="px-2 py-1 text-[11px] font-bold text-slate-200 border border-white/20 rounded-lg hover:bg-white/10 cursor-pointer"
-                          >
-                            إغلاق
-                          </button>
+                        {perms.canEditRecord(p) ? (
+                          <>
+                            {p.status === 'Open' ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleStatusChange(p, 'Closed')}
+                                className="px-2 py-1 text-[11px] font-bold text-slate-200 border border-white/20 rounded-lg hover:bg-white/10 cursor-pointer"
+                              >
+                                إغلاق
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleStatusChange(p, 'Open')}
+                                className="px-2 py-1 text-[11px] font-bold text-emerald-300 border border-emerald-400/40 rounded-lg hover:bg-emerald-500/15 cursor-pointer"
+                              >
+                                فتح
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              className="p-1.5 text-slate-200 hover:bg-white/10 rounded-lg cursor-pointer"
+                              title="تعديل"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(p)}
+                              className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
+                              title="حذف"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => void handleStatusChange(p, 'Open')}
-                            className="px-2 py-1 text-[11px] font-bold text-emerald-300 border border-emerald-400/40 rounded-lg hover:bg-emerald-500/15 cursor-pointer"
+                          <span
+                            className="px-2 py-1 text-[10px] text-slate-300 bg-white/5 border border-white/10 rounded-lg whitespace-nowrap"
+                            title="للعرض فقط — خاص بموظف آخر"
                           >
-                            فتح
-                          </button>
+                            للعرض فقط
+                          </span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(p)}
-                          className="p-1.5 text-slate-200 hover:bg-white/10 rounded-lg cursor-pointer"
-                          title="تعديل"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(p)}
-                          className="p-1.5 text-red-300 hover:bg-red-500/20 rounded-lg cursor-pointer"
-                          title="حذف"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </td>
                   </tr>

@@ -836,6 +836,10 @@ export function mapMigratedWorker(docId: string, raw: Record<string, unknown>): 
     incidentCount: asNum(pick(raw, ['incidentCount', 'incidents']), 0),
     ppeCount: asNum(pick(raw, ['ppeCount', 'ppe']), 0),
     createdBy: asStr(pick(raw, ['createdBy', 'by', 'reporter', '_migratedBy']), 120) || 'migrated',
+    created_by: asStr(pick(raw, ['created_by']), 120) || undefined,
+    createdByUid: asStr(pick(raw, ['createdByUid', 'created_by']), 120) || undefined,
+    createdByEmail: asStr(pick(raw, ['createdByEmail']), 160) || undefined,
+    createdByName: asStr(pick(raw, ['createdByName']), 120) || undefined,
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
     updatedAt: normalizeTimestamp(pick(raw, ['updatedAt', 'createdAt', '_migratedAt'])),
   };
@@ -869,6 +873,10 @@ export function mapMigratedPermit(docId: string, raw: Record<string, unknown>): 
     status: normalizePermitStatus(pick(raw, ['status', 'state'])),
     notes: asStr(pick(raw, ['notes', 'desc', 'description']), 500) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'reporterUid', 'uid']), 120) || safetyOfficer || supervisor || engineer || 'migrated',
+    created_by: asStr(pick(raw, ['created_by']), 120) || undefined,
+    createdByUid: asStr(pick(raw, ['createdByUid', 'created_by']), 120) || undefined,
+    createdByEmail: asStr(pick(raw, ['createdByEmail']), 160) || undefined,
+    createdByName: asStr(pick(raw, ['createdByName']), 120) || undefined,
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
     updatedAt: normalizeTimestamp(pick(raw, ['updatedAt', 'createdAt', '_migratedAt'])),
   };
@@ -913,6 +921,10 @@ export function mapMigratedTrainingToRecord(
     date: normalizeDateStr(pick(raw, ['date', 'trainingDate', 'createdAt', '_migratedAt'])),
     notes: asStr(pick(raw, ['notes', 'remarks', 'desc']), 1000) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
+    created_by: asStr(pick(raw, ['created_by']), 120) || undefined,
+    createdByUid: asStr(pick(raw, ['createdByUid', 'created_by']), 120) || undefined,
+    createdByEmail: asStr(pick(raw, ['createdByEmail']), 160) || undefined,
+    createdByName: asStr(pick(raw, ['createdByName']), 120) || undefined,
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
   };
 }
@@ -2092,6 +2104,10 @@ export function mapMigratedPortalDoc(
     contactNumber: asStr(pick(raw, ['contactNumber']), 40) || undefined,
     inductionDate: normalizeDateStr(pick(raw, ['inductionDate', 'awarenessDate', 'trainingDate', 'orientationDate', 'safetyDate', 'lectureDate'])) || undefined,
     createdBy: asStr(pick(raw, ['createdBy', 'uid']), 120) || owner || 'migrated',
+    created_by: asStr(pick(raw, ['created_by']), 120) || undefined,
+    createdByUid: asStr(pick(raw, ['createdByUid', 'created_by']), 120) || undefined,
+    createdByEmail: asStr(pick(raw, ['createdByEmail']), 160) || undefined,
+    createdByName: asStr(pick(raw, ['createdByName']), 120) || undefined,
     createdAt: normalizeTimestamp(pick(raw, ['createdAt', '_migratedAt'])),
   };
 }

@@ -547,35 +547,37 @@ export function InductionView({
                         >
                           <QrCode className="w-4 h-4" />
                         </button>
-                        {(perms.isOwner ||
-                          perms.canManageOthersRecords ||
-                          perms.canCreateReports ||
-                          perms.canEditRecord({ createdBy: worker.createdBy })) && (
-                          <button
-                            type="button"
-                            onClick={() => onEditWorker(worker)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[#0f223d] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer transition-colors"
-                            title="تعديل بيانات العامل بالكامل"
+                        {perms.canEditRecord(worker) ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onEditWorker(worker)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-[#0f223d] bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer transition-colors"
+                              title="تعديل بيانات العامل بالكامل"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>تعديل</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(worker);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer transition-colors"
+                              title="حذف من المحاضرة الأولية أو حذف العامل بالكامل"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className="inline-flex items-center px-2 py-1 text-[10px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap"
+                            title="للعرض فقط — خاص بموظف آخر"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>تعديل</span>
-                          </button>
-                        )}
-                        {(perms.isOwner ||
-                          perms.canManageRolesAndDelete ||
-                          perms.canManageOthersRecords) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget(worker);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer transition-colors"
-                            title="حذف من المحاضرة الأولية أو حذف العامل بالكامل"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>حذف</span>
-                          </button>
+                            للعرض فقط
+                          </span>
                         )}
                       </div>
                     </td>

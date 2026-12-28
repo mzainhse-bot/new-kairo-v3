@@ -95,6 +95,11 @@ import {
   sbQueryByField,
   sbUpsertDoc,
 } from './supabaseAdapter';
+import {
+  canModifyRecord,
+  UNAUTHORIZED_MODIFY_MESSAGE,
+  type RecordOwnershipRef,
+} from './permissionsService';
 export {
   buildAndSaveCompactSnapshot,
   compactSnapshotWorkerToWorker,
@@ -228,6 +233,36 @@ function assertWritesAllowed(operation: string): void {
     throw new Error(
       `وضع القراءة فقط مفعّل أثناء إعادة ربط البيانات التاريخية (${operation}). تم منع عمليات الإضافة والتعديل والحذف لحماية قاعدة البيانات.`,
     );
+  }
+}
+
+export function creatorIdentityFields(): {
+  created_by: string;
+  createdBy: string;
+  createdByUid: string;
+  createdByEmail: string;
+  createdByName: string;
+} {
+  const u = auth.currentUser;
+  const uid = String(u?.uid || '').trim();
+  const email = String(u?.email || '').trim().toLowerCase();
+  const name = String(u?.displayName || '').trim() || (email ? email.split('@')[0] : uid);
+  return {
+    created_by: uid,
+    createdBy: uid || email || name || 'unknown',
+    createdByUid: uid,
+    createdByEmail: email,
+    createdByName: name,
+  };
+}
+
+async function assertCurrentUserCanModify(record: RecordOwnershipRef | null | undefined): Promise<void> {
+  const u = auth.currentUser;
+  if (!u) throw new Error('يجب تسجيل الدخول أولاً.');
+  const isAdmin = await checkIsAdmin(u.uid, u.email, u.emailVerified);
+  if (isAdmin) return;
+  if (!record || !canModifyRecord({ uid: u.uid, email: u.email, emailVerified: u.emailVerified, isAdmin: false }, record)) {
+    throw new Error(UNAUTHORIZED_MODIFY_MESSAGE);
   }
 }
 
@@ -957,6 +992,7 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
     updatedAt: now,
   };
 
+  const creator = creatorIdentityFields();
   try {
     if (USE_SUPABASE) {
       await sbUpsertDoc(
@@ -964,18 +1000,24 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
         rawId,
         {
           ...payload,
-          ...(editId ? {} : { createdBy: uid, createdAt: new Date().toISOString() }),
+          ...(editId ? {} : { ...creator, createdAt: new Date().toISOString() }),
           updatedAt: new Date().toISOString(),
         },
         uid,
         { merge: true },
       );
     } else {
+      if (editId) {
+        const existingSnap = await getDoc(migRef).catch(() => null);
+        if (existingSnap?.exists()) {
+          await assertCurrentUserCanModify(existingSnap.data() as RecordOwnershipRef);
+        }
+      }
       await setDoc(
         migRef,
         {
           ...payload,
-          ...(editId ? {} : { createdBy: uid, createdAt: now }),
+          ...(editId ? {} : { ...creator, createdAt: now }),
           ...migratedMeta(uid),
         },
         { merge: true },
@@ -1003,7 +1045,7 @@ export async function savePermit(input: PermitFormInput, editId?: string): Promi
       endTime: payload.endTime,
       status: payload.status,
       notes: payload.notes,
-      createdBy: uid,
+      ...(editId ? { createdBy: uid } : creator),
     });
     void logActivityEvent({
       action: editId ? 'update' : 'create',
@@ -1036,6 +1078,10 @@ export async function updatePermitStatus(id: string, status: PermitStatus): Prom
         { merge: true },
       );
     } else {
+      const existingSnap = await getDoc(doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId)).catch(() => null);
+      if (existingSnap?.exists()) {
+        await assertCurrentUserCanModify(existingSnap.data() as RecordOwnershipRef);
+      }
       await setDoc(
         doc(db, MIGRATED_ROOT, 'permits', 'docs', rawId),
         {
@@ -1083,6 +1129,10 @@ export async function deletePermit(id: string): Promise<void> {
         { merge: true },
       );
     } else {
+      const existingSnap = await getDoc(doc(db, 'permits', id)).catch(() => null);
+      if (existingSnap?.exists()) {
+        await assertCurrentUserCanModify(existingSnap.data() as RecordOwnershipRef);
+      }
       await deleteDoc(doc(db, 'permits', id));
     }
     void logActivityEvent({
@@ -1226,6 +1276,7 @@ export async function saveInventoryInbound(input: InventoryInboundInput): Promis
   const extraJson = JSON.stringify(extraObj);
   const nowIso = new Date().toISOString();
 
+  const creator = creatorIdentityFields();
   const docFields = {
     module: moduleId,
     title: `وارد: ${name}`,
@@ -1244,7 +1295,7 @@ export async function saveInventoryInbound(input: InventoryInboundInput): Promis
     subType: category,
     calExpiry: expiryDate,
     extraJson,
-    createdBy: uid,
+    ...creator,
     createdAt: nowIso,
     updatedAt: nowIso,
     _migratedAt: nowIso,
@@ -1374,7 +1425,7 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
     txType: 'outbound',
     subType: unit,
     extraJson,
-    createdBy: uid,
+    ...creatorIdentityFields(),
     createdAt: nowIso,
     updatedAt: nowIso,
     _migratedAt: nowIso,
@@ -1407,7 +1458,11 @@ export async function dispenseInventoryItem(input: InventoryDispenseInput): Prom
       txType: docFields.txType,
       subType: docFields.subType,
       extraJson: docFields.extraJson,
-      createdBy: uid,
+      createdBy: docFields.createdBy,
+      created_by: docFields.created_by,
+      createdByUid: docFields.createdByUid,
+      createdByEmail: docFields.createdByEmail,
+      createdByName: docFields.createdByName,
     };
     optimisticUpsertPortalEntryInCache(savedEntry);
     optimisticAddMyReportToCache(uid, savedEntry);
@@ -1669,6 +1724,7 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
     if (input.operatorPhoto !== undefined) photoPatch.operatorPhoto = topOperatorPhoto;
     if (input.photoUrl !== undefined || topPhotoUrl) photoPatch.photoUrl = topPhotoUrl;
 
+    const creator = creatorIdentityFields();
     try {
       if (USE_SUPABASE) {
         const nowIso = new Date().toISOString();
@@ -1679,20 +1735,26 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
             ...fields,
             ...photoPatch,
             module: input.module,
-            ...(editId ? {} : { createdBy: uid, createdAt: nowIso }),
+            ...(editId ? {} : { ...creator, createdAt: nowIso }),
             updatedAt: nowIso,
           },
           uid,
           { merge: true },
         );
       } else {
+        if (editId) {
+          const existingSnap = await getDoc(migRef).catch(() => null);
+          if (existingSnap?.exists()) {
+            await assertCurrentUserCanModify(existingSnap.data() as RecordOwnershipRef);
+          }
+        }
         await setDoc(
           migRef,
           {
             ...fields,
             ...photoPatch,
             module: input.module,
-            ...(editId ? {} : { createdBy: uid, createdAt: now }),
+            ...(editId ? {} : { ...creator, createdAt: now }),
             ...migratedMeta(uid),
           },
           { merge: true },
@@ -1704,7 +1766,7 @@ export async function savePortalEntry(input: PortalEntryInput, editId?: string):
         module: input.module,
         ...fields,
         ...photoPatch,
-        createdBy: uid,
+        ...(editId ? { createdBy: uid } : creator),
       };
       optimisticUpsertPortalEntryInCache(savedPortalEntry);
       optimisticAddMyReportToCache(uid, savedPortalEntry);
@@ -1886,6 +1948,9 @@ export async function deletePortalEntry(id: string): Promise<void> {
   try {
     const entryRef = doc(db, 'portalEntries', id);
     const snap = await getDoc(entryRef);
+    if (snap.exists()) {
+      await assertCurrentUserCanModify(snap.data() as RecordOwnershipRef);
+    }
     const batch = writeBatch(db);
     batch.delete(entryRef);
     if (snap.exists()) {
@@ -2793,6 +2858,10 @@ export async function saveWorkerAtomic(
               ? cleanMedicalImages
               : existingCachedForEdit?.medicalQuestionnaireImages,
           createdBy: existingCachedForEdit?.createdBy || uid,
+          created_by: existingCachedForEdit?.created_by,
+          createdByUid: existingCachedForEdit?.createdByUid,
+          createdByEmail: existingCachedForEdit?.createdByEmail,
+          createdByName: existingCachedForEdit?.createdByName,
         },
         oldCode,
       );
@@ -2866,7 +2935,7 @@ export async function saveWorkerAtomic(
       ...(cleanMedicalImages && cleanMedicalImages.length > 0
         ? { medicalQuestionnaireImages: cleanMedicalImages }
         : {}),
-      createdBy: uid,
+      ...creatorIdentityFields(),
       createdAt: now,
       ...migratedMeta(uid),
     };
@@ -2895,6 +2964,7 @@ export async function saveWorkerAtomic(
     const inductionDocId = `ind-${newCode}`;
     const inductionRef = doc(db, MIGRATED_ROOT, 'induction', 'docs', inductionDocId);
     try {
+      const creator = creatorIdentityFields();
       const inductionDocData = {
         code: newCode,
         workerCode: newCode,
@@ -2914,7 +2984,7 @@ export async function saveWorkerAtomic(
         durationHours: 0.25,
         date: input.hireDate.trim() || getTodayIso(),
         notes: input.notes.trim(),
-        createdBy: uid,
+        ...creator,
       };
       if (USE_SUPABASE) {
         const nowIso = new Date().toISOString();
@@ -2995,7 +3065,7 @@ export async function saveWorkerAtomic(
       ...(cleanMedicalImages !== undefined
         ? { medicalQuestionnaireImages: cleanMedicalImages }
         : {}),
-      createdBy: uid,
+      ...creatorIdentityFields(),
     });
 
     return {
@@ -3039,6 +3109,7 @@ export async function deleteWorkerFromInductionAtomic(
   scope: InductionDeleteScope,
 ): Promise<InductionDeleteResult> {
   assertWritesAllowed('delete worker from induction');
+  await assertCurrentUserCanModify(worker);
   const code = normalizeWorkerCode(worker.code || worker.docId || worker.workerId || '');
   const targetIdentity = {
     code: code || worker.code,
@@ -3324,6 +3395,7 @@ export async function addRecordAtomic(input: RecordFormInput, workerName: string
 
 export async function deleteRecordAtomic(record: HseRecord): Promise<void> {
   assertWritesAllowed('delete worker record');
+  await assertCurrentUserCanModify(record);
   const code = normalizeWorkerCode(record.workerCode);
   const counterKey = counterFieldForKind(record.kind);
   const now = serverTimestamp();

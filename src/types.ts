@@ -89,6 +89,10 @@ export interface Worker {
   incidentCount: number;
   ppeCount: number;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -125,6 +129,10 @@ export interface HseRecord {
   date: string;
   notes?: string;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   createdAt?: Timestamp | null;
 }
 
@@ -150,6 +158,10 @@ export interface Permit {
   status: PermitStatus;
   notes?: string;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -162,6 +174,10 @@ export interface DailyCountRecord {
   total: number;
   notes?: string;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   updatedAt?: Timestamp | null;
 }
 
@@ -177,6 +193,10 @@ export interface InventoryItem {
   lastSupplier?: string;
   lastInboundDate?: string;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   updatedAt?: Timestamp | null;
 }
 
@@ -263,6 +283,10 @@ export interface PortalEntry {
   contactNumber?: string;
   inductionDate?: string;
   createdBy: string;
+  created_by?: string | null;
+  createdByUid?: string;
+  createdByEmail?: string;
+  createdByName?: string;
   createdAt?: Timestamp | null;
 }
 

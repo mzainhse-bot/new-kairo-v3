@@ -210,12 +210,76 @@ export interface ManagedUserAccount {
   updatedAt?: string;
 }
 
+export const UNAUTHORIZED_MODIFY_MESSAGE =
+  'غير مصرح لك بتعديل أو حذف سجل قام موظف آخر بإنشائه';
+
 export interface RecordOwnershipRef {
+  created_by?: string | null;
   createdBy?: string | null;
+  createdByUid?: string | null;
+  createdByEmail?: string | null;
+  createdByName?: string | null;
   userId?: string | null;
   email?: string | null;
   ownerEmail?: string | null;
   owner?: string | null;
+}
+
+export interface AuthUserIdentity {
+  id?: string | null;
+  uid?: string | null;
+  email?: string | null;
+  emailVerified?: boolean | null;
+  role?: CanonicalRole | AppUserRole | string | null;
+  isAdmin?: boolean;
+  isOwner?: boolean;
+}
+
+/**
+ * Central RBAC helper:
+ * - Admin / owner / verified primary owner -> always true.
+ * - Regular authenticated employee/user -> true ONLY if they created the record.
+ */
+export function canModifyRecord(
+  currentUser: AuthUserIdentity | null | undefined,
+  record: RecordOwnershipRef | null | undefined,
+): boolean {
+  if (!currentUser || !record) return false;
+  const userEmail = String(currentUser.email || '').trim().toLowerCase();
+  const userUid = String(currentUser.uid || currentUser.id || '').trim().toLowerCase();
+  const roleNorm = String(currentUser.role || '').trim().toLowerCase();
+  const isVerifiedOwnerEmail =
+    Boolean(userEmail) &&
+    currentUser.emailVerified === true &&
+    userEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+  if (
+    currentUser.isOwner ||
+    currentUser.isAdmin ||
+    isVerifiedOwnerEmail ||
+    roleNorm === 'owner' ||
+    roleNorm === 'admin'
+  ) {
+    return true;
+  }
+
+  if (!userUid && !userEmail) return false;
+
+  const candidates = [
+    record.created_by,
+    record.createdByUid,
+    record.createdByEmail,
+    record.createdBy,
+    record.userId,
+    record.email,
+    record.ownerEmail,
+  ]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (userUid && candidates.includes(userUid)) return true;
+  if (userEmail && candidates.includes(userEmail)) return true;
+  return false;
 }
 
 export interface ActivePermissionsContextValue {
@@ -320,21 +384,19 @@ export function buildActivePermissions(
   const userEmail = (user?.email || '').trim().toLowerCase();
 
   const canEditRecord = (owner: RecordOwnershipRef): boolean => {
-    if (isOwner || row.manageOthersRecords) return true;
-    if (!row.editOwnRecords) return false;
-    if (!userUid && !userEmail) return false;
-    const candidates = [
-      owner.createdBy,
-      owner.userId,
-      owner.email,
-      owner.ownerEmail,
-      owner.owner,
-    ]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .filter(Boolean);
-    if (userUid && candidates.includes(userUid.toLowerCase())) return true;
-    if (userEmail && candidates.includes(userEmail)) return true;
-    return false;
+    if (isOwner || row.manageRolesAndDelete) return true;
+    if (!effectiveRole || effectiveRole === 'visitor') return false;
+    return canModifyRecord(
+      {
+        uid: userUid,
+        email: userEmail,
+        emailVerified: user?.emailVerified,
+        role: effectiveRole,
+        isOwner,
+        isAdmin: isOwner || row.manageRolesAndDelete,
+      },
+      owner,
+    );
   };
 
   return {

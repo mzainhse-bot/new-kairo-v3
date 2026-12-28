@@ -32,6 +32,7 @@ import {
 import { getTodayIso } from '../lib/validation';
 import { normalizeArabicName } from '../lib/v3MigratedAdapter';
 import { sbGetCollection, USE_SUPABASE } from '../lib/supabaseAdapter';
+import { UNAUTHORIZED_MODIFY_MESSAGE, usePermissions } from '../lib/permissionsService';
 
 interface SearchableWorkerOption {
   workerId: string;
@@ -83,6 +84,7 @@ export function InventoryView({
   onOpenProfile,
   onRefresh,
 }: InventoryViewProps) {
+  const perms = usePermissions();
   const isClinic = scope === 'clinic';
   const moduleId = isClinic ? 'clinic' : 'store_stock';
   const categories = isClinic ? CLINIC_CATEGORIES : STORE_CATEGORIES;
@@ -821,24 +823,37 @@ export function InventoryView({
                             >
                               + وارد
                             </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!window.confirm(`حذف الصنف "${it.name}"؟`)) return;
-                                setError(null);
-                                try {
-                                  await deleteInventoryItem(it.id, { scope, name: it.name });
-                                  await onRefresh();
-                                  flashNotice(`تم حذف الصنف "${it.name}" وتحديث الرصيد محلياً.`);
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : 'تعذّر حذف الصنف.');
-                                }
-                              }}
-                              className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
-                              title="حذف"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {perms.canEditRecord(it) ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!perms.canEditRecord(it)) {
+                                    setError(UNAUTHORIZED_MODIFY_MESSAGE);
+                                    return;
+                                  }
+                                  if (!window.confirm(`حذف الصنف "${it.name}"؟`)) return;
+                                  setError(null);
+                                  try {
+                                    await deleteInventoryItem(it.id, { scope, name: it.name });
+                                    await onRefresh();
+                                    flashNotice(`تم حذف الصنف "${it.name}" وتحديث الرصيد محلياً.`);
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : 'تعذّر حذف الصنف.');
+                                  }
+                                }}
+                                className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <span
+                                className="px-2 py-0.5 text-[10px] text-slate-400 bg-slate-100 rounded whitespace-nowrap"
+                                title="للعرض فقط — خاص بموظف آخر"
+                              >
+                                للعرض فقط
+                              </span>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1332,23 +1347,37 @@ export function InventoryView({
                       <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap" dir="ltr">{l.date}</td>
                       <td className="py-3 px-4 text-xs text-slate-500 max-w-xs truncate">{l.notes || '—'}</td>
                       <td className="py-3 px-4 text-left no-print">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (!window.confirm('حذف سجل الحركة فقط (لا يعكس الرصيد تلقائياً)؟')) return;
-                            setError(null);
-                            try {
-                              await deletePortalEntry(l.id);
-                              optimisticRemovePortalEntryInCache(l.id, l.module);
-                              await onRefresh();
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : 'تعذّر حذف السجل.');
-                            }
-                          }}
-                          className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {perms.canEditRecord(l) ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!perms.canEditRecord(l)) {
+                                setError(UNAUTHORIZED_MODIFY_MESSAGE);
+                                return;
+                              }
+                              if (!window.confirm('حذف سجل الحركة فقط (لا يعكس الرصيد تلقائياً)؟')) return;
+                              setError(null);
+                              try {
+                                await deletePortalEntry(l.id);
+                                optimisticRemovePortalEntryInCache(l.id, l.module);
+                                await onRefresh();
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'تعذّر حذف السجل.');
+                              }
+                            }}
+                            className="p-1.5 text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                            title="حذف"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <span
+                            className="px-2 py-0.5 text-[10px] text-slate-400 bg-slate-100 rounded whitespace-nowrap"
+                            title="للعرض فقط — خاص بموظف آخر"
+                          >
+                            للعرض فقط
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
